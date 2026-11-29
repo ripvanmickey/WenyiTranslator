@@ -446,21 +446,18 @@ struct MediaWorkspaceTests {
         #expect(!model.isPreparing)
     }
 
-    @Test func manualLanguageChoiceSurvivesTitleRefreshUntilExplicitlyReenabled() async {
+    @Test func manualLanguageChoiceAppliesOnlyToTheSelectedVideo() async {
         let tabs = ScriptedBrowserTabReader(url: "https://www.youtube.com/watch?v=PMGSdzyRZUw",
             title: "How to understand the world through stories and everyday conversations")
         let model = VideoSubtitlePreloadStore(browserTabs: tabs)
-        let japanese = LanguageOption.supported.first { $0.id == "ja-JP" }!
-        model.setSourceLanguageManually(japanese)
         await model.refreshCurrentBrowserTab()
-        #expect(model.sourceLanguage == japanese)
-        #expect(!model.automaticallySelectsSourceLanguageFromTitle)
-        model.setTitleLanguageSelectionEnabled(true)
         #expect(model.sourceLanguage == .english)
-        model.setVideoURLManually("https://www.youtube.com/watch?v=abcdefghijk")
-        model.setSourceLanguageManually(japanese)
-        model.setTitleLanguageSelectionEnabled(true)
-        #expect(model.sourceLanguage == japanese)
+        model.setSourceLanguageManually(.korean)
+        await model.refreshCurrentBrowserTab()
+        #expect(model.sourceLanguage == .korean)
+        await tabs.setVideoURL("https://www.youtube.com/watch?v=abcdefghijk")
+        await model.refreshCurrentBrowserTab()
+        #expect(model.sourceLanguage == .english)
     }
 
     @Test func firstConnectedTitleSelectsLanguageBeforeCachedPreparation() async throws {
@@ -505,9 +502,7 @@ struct MediaWorkspaceTests {
         #expect(model.titleLanguageSuggestion == nil)
         model.isConnected = true
         model.setSourceLanguageManually(.english)
-        model.setTitleLanguageSelectionEnabled(false)
         #expect(model.sourceLanguage == .korean)
-        #expect(model.automaticallySelectsSourceLanguageFromTitle)
     }
 
     @Test func currentTabDiscoveryFillsVideoURLAndRestoresCacheWithoutStartingPreparation() async throws {
@@ -994,7 +989,7 @@ private func waitForPlayback(_ condition: () -> Bool) async throws {
 }
 
 private actor ScriptedBrowserTabReader: VideoBrowserTabReading {
-    let url: String?
+    private var url: String?
     let title: String
     let failure: VideoPlaybackReadError?
     var holdResponse: Bool
@@ -1010,6 +1005,7 @@ private actor ScriptedBrowserTabReader: VideoBrowserTabReading {
         return url.map { VideoBrowserTabSnapshot(url: $0, title: title) }
     }
     func release() { holdResponse = false; pending?.resume(); pending = nil }
+    func setVideoURL(_ value: String) { url = value }
 }
 
 private func waitForTabRequest(_ reader: ScriptedBrowserTabReader) async throws {

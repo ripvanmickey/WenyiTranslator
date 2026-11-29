@@ -45,11 +45,6 @@ struct VideoSubtitlePreloadView: View {
                     }
                 }.font(.system(size: 12)).disabled(model.isConfigurationLocked)
 
-                Toggle(AppText.ui("根据标题自动选择原文语言", "Select original language from the title", "タイトルから原文言語を自動選択"),
-                       isOn: Binding(get: { model.automaticallySelectsSourceLanguageFromTitle }, set: { model.setTitleLanguageSelectionEnabled($0) }))
-                    .toggleStyle(.checkbox).disabled(model.isConfigurationLocked)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("mediaSourceLanguageFromTitle")
                 note(model.titleLanguageStatus)
 
                 VStack(alignment: .leading, spacing: 8) {

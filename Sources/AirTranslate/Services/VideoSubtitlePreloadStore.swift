@@ -63,15 +63,32 @@ struct VideoSubtitlePlaybackPart: Identifiable {
 final class VideoSubtitlePreloadStore {
     typealias AudioReviewEvidence = @MainActor (VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence
 
-    var videoURL = ""
+    private enum SourceLanguageOverride {
+        case nextVideo
+        case video(String)
+    }
+
+    var videoURL = "" {
+        didSet {
+            guard let sourceLanguageOverride, let video = try? YouTubeVideoReference(videoURL) else { return }
+            switch sourceLanguageOverride {
+            case .nextVideo:
+                self.sourceLanguageOverride = .video(video.id)
+            case let .video(id) where id != video.id:
+                self.sourceLanguageOverride = nil
+            case .video:
+                break
+            }
+        }
+    }
     var sourceLanguage = LanguageOption.supported.first { $0.id == "ja-JP" }!
-    private(set) var automaticallySelectsSourceLanguageFromTitle = true
+    private var sourceLanguageOverride: SourceLanguageOverride?
     private(set) var detectedVideoTitle = ""
     private(set) var titleLanguageSuggestion: LanguageOption?
     @ObservationIgnored private var titleVideoID: String?
     var titleLanguageStatus: String {
-        if !automaticallySelectsSourceLanguageFromTitle {
-            return AppText.ui("已手动选择原文语言；重新勾选可恢复标题推测。", "Original language selected manually. Re-enable this option to use title hints.", "原文言語を手動で選択しました。再度オンにするとタイトルから推測します。")
+        if sourceLanguageOverride != nil {
+            return AppText.ui("已手动选择原文语言。切换视频后会再次根据标题推测。", "Original language selected manually. Title detection resumes when you switch videos.", "原文言語を手動で選択しました。動画を切り替えるとタイトルから推測します。")
         }
         guard titleVideoID == (try? YouTubeVideoReference(videoURL))?.id, !detectedVideoTitle.isEmpty else {
             return AppText.ui("读取视频标题后推测原文语言，可手动更改。", "The video title suggests the original language. You can change it manually.", "動画タイトルから原文言語を推測します。手動でも変更できます。")
@@ -158,15 +175,8 @@ final class VideoSubtitlePreloadStore {
 
     func setSourceLanguageManually(_ language: LanguageOption) {
         guard !isConfigurationLocked else { return }
-        automaticallySelectsSourceLanguageFromTitle = false
+        sourceLanguageOverride = (try? YouTubeVideoReference(videoURL)).map { .video($0.id) } ?? .nextVideo
         sourceLanguage = language
-    }
-
-    func setTitleLanguageSelectionEnabled(_ enabled: Bool) {
-        guard !isConfigurationLocked else { return }
-        automaticallySelectsSourceLanguageFromTitle = enabled
-        if enabled, titleVideoID == (try? YouTubeVideoReference(videoURL))?.id,
-           let language = titleLanguageSuggestion { sourceLanguage = language }
     }
 
     private func updateVideoTitle(_ title: String, video: YouTubeVideoReference) {
@@ -176,7 +186,7 @@ final class VideoSubtitlePreloadStore {
             detectedVideoTitle = boundedTitle
             titleLanguageSuggestion = VideoTitleLanguage.infer(from: boundedTitle)
         }
-        if automaticallySelectsSourceLanguageFromTitle, let language = titleLanguageSuggestion {
+        if sourceLanguageOverride == nil, let language = titleLanguageSuggestion {
             sourceLanguage = language
         }
     }
