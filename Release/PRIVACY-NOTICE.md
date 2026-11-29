@@ -37,7 +37,7 @@ Live GPT transcription uses GPT-Live-Transcribe. Media audio transcription uses 
 
 When using existing YouTube captions, the selected translation provider receives the caption text and available video context. Audio recognition is skipped in that workflow.
 
-When the user enables media advanced review, AirTranslate sends the video title, source captions, translations, and nearby caption text to OpenAI GPT-6.2 Astra. To check proposed changes to source captions, AirTranslate cuts short audio excerpts locally and sends them to OpenAI Whisper-1. The selected translation provider receives the text needed to retranslate affected captions. Standard media review sends the text needed to review and retranslate captions to the selected translation provider.
+When the user enables media advanced review, AirTranslate sends the video title, source captions, translations, and nearby caption text to OpenAI GPT-6.2 Astra. To check proposed changes to source captions, AirTranslate cuts short audio excerpts locally and sends them to OpenAI GPT-Transcribe. The selected translation provider receives the text needed to retranslate affected captions. Standard media review sends the text needed to review and retranslate captions to the selected translation provider.
 
 OpenAI API keys are user-provided runtime data. AirTranslate stores them in macOS Keychain and does not include API keys in the source tree, release scripts, or generated release bundles.
 

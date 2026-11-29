@@ -20,10 +20,13 @@ public struct VideoSubtitleAudioReviewEvidence: Sendable {
     public let text: String
     /// If available, word or token times are absolute video times and correspond to `text`.
     public let words: [VideoSubtitleWord]
+    /// Source interval exported for a recognizer that returns text without timestamps.
+    public let clipRange: VideoAudioRange?
 
-    public init(text: String, words: [VideoSubtitleWord] = []) {
+    public init(text: String, words: [VideoSubtitleWord] = [], clipRange: VideoAudioRange? = nil) {
         self.text = text
         self.words = words
+        self.clipRange = clipRange
     }
 }
 
@@ -40,7 +43,12 @@ public enum VideoSubtitleAudioReview {
         guard !lexical(replacement).isEmpty, lexical(original) != lexical(replacement) else { return false }
 
         let wordByCharacter = evidence.words.isEmpty ? nil : alignWords(evidence.words, to: transcript)
-        guard evidence.words.isEmpty || wordByCharacter != nil else { return false }
+        if evidence.words.isEmpty {
+            guard let clip = evidence.clipRange, clip.start >= candidate.start,
+                  clip.end <= candidate.end, clip.end > clip.start else { return false }
+        } else if wordByCharacter == nil {
+            return false
+        }
 
         func fallsInCandidate(_ match: Range<String.Index>) -> Bool {
             guard let words = wordByCharacter else { return true }
@@ -56,6 +64,10 @@ public enum VideoSubtitleAudioReview {
 
         guard matches(of: replacement, in: transcript).filter(fallsInCandidate).count == 1 else { return false }
         return !matches(of: original, in: transcript).contains(where: fallsInCandidate)
+    }
+
+    static func occurrences(of term: String, in text: String) -> Int {
+        matches(of: normalize(term), in: normalize(text)).count
     }
 
     private static func normalize(_ text: String) -> String {

@@ -87,10 +87,12 @@ actor VideoAudioTranscription {
             throw VideoSubtitleError.invalidAudio
         }
         try Task.checkCancellation()
-        let request = try Self.openAIRequest(audio: Data(contentsOf: clip), language: language, key: apiKey)
+        // Keep evidence independent of the video title and proposed correction.
+        let request = try Self.gptTranscribeRequest(
+            audio: Data(contentsOf: clip), language: language, context: nil, key: apiKey)
         let recognized = try await recognize(request)
         try Task.checkCancellation()
-        return Self.reviewEvidence(from: recognized, range: selected)
+        return .init(text: recognized.text, clipRange: selected)
     }
 
     static func reviewClipRange(_ range: VideoAudioRange, duration: Double) throws -> VideoAudioRange {
@@ -99,19 +101,6 @@ actor VideoAudioTranscription {
             throw VideoSubtitleError.invalidAudio
         }
         return .init(start: range.start, end: min(range.end, duration))
-    }
-
-    static func reviewEvidence(from recognition: VideoAudioRecognition, range: VideoAudioRange) -> VideoSubtitleAudioReviewEvidence {
-        let duration = range.end - range.start
-        // Untimed text cannot locate a match inside the target rather than in the clip padding.
-        guard !recognition.words.isEmpty, recognition.words.allSatisfy({ word in
-            word.start.isFinite && word.end.isFinite && word.start >= 0 && word.end >= word.start
-                && word.start < duration && word.end <= duration + 0.1
-        }) else { return .init(text: "") }
-        let words = recognition.words.map { word in
-            VideoSubtitleWord(text: word.text, start: range.start + word.start, end: min(range.end, range.start + word.end))
-        }
-        return .init(text: recognition.text, words: words)
     }
 
     private func exportClip(from asset: AVAsset, range: VideoAudioRange, to destination: URL) async throws {
@@ -142,16 +131,7 @@ actor VideoAudioTranscription {
         guard (200..<300).contains(http.statusCode) else {
             throw VideoPreloadProblem(message: AppText.ui("OpenAI 音轨识别失败（\(http.statusCode)）。请检查 API 密钥、额度和网络。", "OpenAI audio recognition failed (\(http.statusCode)). Check your API key, quota, and network.", "OpenAI 音声認識に失敗しました（\(http.statusCode)）。API キー、利用枠、ネットワークを確認してください。"))
         }
-        return try Self.decodeTimedOpenAITranscript(data)
-    }
-
-    static func openAIRequest(audio: Data, language: LanguageOption, key: String) throws -> URLRequest {
-        try multipartRequest(audio: audio, key: key, fields: [
-            ("model", "whisper-1"),
-            ("language", String(language.id.prefix(2))),
-            ("response_format", "verbose_json"),
-            ("timestamp_granularities[]", "word")
-        ])
+        return try Self.decodeOpenAITranscript(data)
     }
 
     static func gptTranscribeRequest(audio: Data, language: LanguageOption,
@@ -185,20 +165,11 @@ actor VideoAudioTranscription {
         return request
     }
 
-    static func decodeTimedOpenAITranscript(_ data: Data) throws -> VideoAudioRecognition {
+    static func decodeOpenAITranscript(_ data: Data) throws -> VideoAudioRecognition {
         struct Response: Decodable {
-            struct Word: Decodable {
-                let word: String
-                let start: Double
-                let end: Double
-            }
             let text: String
-            let words: [Word]?
         }
-        let response = try JSONDecoder().decode(Response.self, from: data)
-        return .init(text: response.text, words: (response.words ?? []).map {
-            .init(text: $0.word, start: $0.start, end: $0.end)
-        })
+        return .init(text: try JSONDecoder().decode(Response.self, from: data).text)
     }
 
     private func speechRanges(_ asset: AVAsset, duration: Double) async throws -> (ranges: [ClosedRange<Double>], usedVoiceDetection: Bool) {

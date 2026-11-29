@@ -7,7 +7,7 @@
 3. 填写 Account ID，选择 Llama 3.1 8B Fast、Llama 3.3 70B Fast，或填写 Cloudflare 的 `@cf/...` 文字聊天模型 ID。
 4. 勾选允许发送字幕文字，点击「保存配置」。Token 与配置分别保存；只有明确点击「测试翻译」才会发送固定 Hello 文本消耗少量用量。
 5. 设置 → 通用 → 处理模式选择 Cloudflare Workers AI，沿用本机 Nemotron、Apple Speech 或其他已配置本地引擎识别语音。语音不发送给 Cloudflare，仅发送待翻译字幕文字。
-6. 媒体模式也可在「翻译模型」中选择 Cloudflare，右侧「配置」打开相同设置。音轨识别来源独立选择。开启高级审查后，OpenAI GPT-6.2 Astra 核对原文与译文，OpenAI Whisper-1 复听需要确认的短音频，Cloudflare 负责字幕翻译和重译。
+6. 媒体模式也可在「翻译模型」中选择 Cloudflare，右侧「配置」打开相同设置。音轨识别来源独立选择。开启高级审查后，OpenAI GPT-6.2 Astra 核对原文与译文，OpenAI GPT-Transcribe 复听需要确认的短音频，Cloudflare 负责字幕翻译和重译。
 
 每天有免费 Neurons 额度，部分模型要求付费。不能把“Cloudflare 有免费额度”当成所有模型都永久免费。应用不切换付费备用模型，Cloudflare 请求本身无自动重试；连续字幕会产生多个独立请求。
 

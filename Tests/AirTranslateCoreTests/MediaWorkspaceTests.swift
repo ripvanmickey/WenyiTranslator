@@ -239,13 +239,12 @@ struct MediaWorkspaceTests {
 
     @Test func timedAudioUsesSpeechBoundariesAndStaysBlankDuringThePause() async throws {
         let window = VideoAudioRange(start: 116.4, end: 131.42)
-        let response = Data("""
-        {"text":"まず確認します。次に進みましょう。","words":[
-        {"word":"まず","start":5.68,"end":5.92},{"word":"確認します","start":5.92,"end":6.55},
-        {"word":"次に","start":10.28,"end":10.53},{"word":"進みましょう","start":10.53,"end":11.40}
-        ]}
-        """.utf8)
-        let recognition = try VideoAudioTranscription.decodeTimedOpenAITranscript(response)
+        let recognition = VideoAudioRecognition(text: "まず確認します。次に進みましょう。", words: [
+            .init(text: "まず", start: 5.68, end: 5.92),
+            .init(text: "確認します", start: 5.92, end: 6.55),
+            .init(text: "次に", start: 10.28, end: 10.53),
+            .init(text: "進みましょう", start: 10.53, end: 11.40)
+        ])
         var cue: VideoSubtitleCue?
         try await VideoSubtitleProgressivePipeline.runTimed(ranges: [window], from: 0) { _, _ in
             recognition
@@ -288,10 +287,11 @@ struct MediaWorkspaceTests {
         #expect(recovered.start == old.start && recovered.end == old.end && recovered.speechWords == nil)
     }
 
-    @Test func advancedAudioReviewSendsOnlyTheWhisperClipAndAnchorsWordEvidence() throws {
+    @Test func advancedAudioReviewSendsOnlyTheGPTTranscribeClipWithoutContextHints() throws {
         let japanese = try #require(LanguageOption.supported.first { $0.id == "ja-JP" })
         let clipBytes = Data([0x00, 0x13, 0xFF, 0x5A])
-        let request = try VideoAudioTranscription.openAIRequest(audio: clipBytes, language: japanese, key: "fixture-key")
+        let request = try VideoAudioTranscription.gptTranscribeRequest(
+            audio: clipBytes, language: japanese, context: nil, key: "fixture-key")
         #expect(request.httpMethod == "POST")
         #expect(request.url?.scheme == "https")
         #expect(request.url?.host == "api.openai.com")
@@ -304,12 +304,14 @@ struct MediaWorkspaceTests {
         let fileHeader = try #require(body.range(of: Data(#"name="file""#.utf8)))
         let delimiter = try #require(body.range(of: Data("\r\n\r\n".utf8), in: fileHeader.upperBound..<body.endIndex))
         let fields = String(decoding: body[..<delimiter.upperBound], as: UTF8.self)
-        #expect(fields.components(separatedBy: "--\(boundary)\r\n").count == 6)
+        #expect(fields.components(separatedBy: "--\(boundary)\r\n").count == 5)
         #expect(fields.components(separatedBy: "filename=").count == 2)
-        #expect(fields.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"))
-        #expect(fields.contains("name=\"language\"\r\n\r\nja\r\n"))
-        #expect(fields.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"))
-        #expect(fields.contains("name=\"timestamp_granularities[]\"\r\n\r\nword\r\n"))
+        #expect(fields.contains("name=\"model\"\r\n\r\ngpt-transcribe\r\n"))
+        #expect(fields.contains("name=\"languages[]\"\r\n\r\nja\r\n"))
+        #expect(fields.contains("name=\"response_format\"\r\n\r\njson\r\n"))
+        #expect(!fields.contains("timestamp_granularities"))
+        #expect(!fields.contains("name=\"prompt\"") && !fields.contains("name=\"keywords[]\""))
+        #expect(!fields.contains("fixture-key"))
         #expect(fields.contains("name=\"file\"; filename=\"speech.m4a\"\r\nContent-Type: audio/mp4\r\n"))
         let expectedUpload = clipBytes + Data("\r\n--\(boundary)--\r\n".utf8)
         #expect(Data(body[delimiter.upperBound...]) == expectedUpload)
@@ -323,18 +325,10 @@ struct MediaWorkspaceTests {
             try VideoAudioTranscription.reviewClipRange(.init(start: 100, end: 102), duration: 100)
         }
 
-        let recognition = VideoAudioRecognition(text: "メーター", words: [
-            .init(text: "メ", start: 0.25, end: 0.25),
-            .init(text: "ーター", start: 0.25, end: 0.75)
-        ])
-        let evidence = VideoAudioTranscription.reviewEvidence(from: recognition, range: range)
-        #expect(evidence.text == recognition.text)
-        #expect(evidence.words == [
-            .init(text: "メ", start: 95.25, end: 95.25),
-            .init(text: "ーター", start: 95.25, end: 95.75)
-        ])
-        let untimed = VideoAudioTranscription.reviewEvidence(from: .init(text: "メーター"), range: range)
-        #expect(untimed.text.isEmpty && untimed.words.isEmpty)
+        let response = Data(#"{"text":"メーター","languages":[{"code":"ja"}]}"#.utf8)
+        let recognition = try VideoAudioTranscription.decodeOpenAITranscript(response)
+        #expect(recognition.text == "メーター")
+        #expect(recognition.words.isEmpty)
     }
 
     @Test func mediaGPTTranscribeSendsVideoContextAndKeepsMeasuredSpeechTime() async throws {
@@ -357,7 +351,7 @@ struct MediaWorkspaceTests {
         #expect(!body.contains("fixture-key"))
 
         let json = Data(#"{"text":"BMW iX3です。","languages":[{"code":"ja"}]}"#.utf8)
-        let recognition = try VideoAudioTranscription.decodeTimedOpenAITranscript(json)
+        let recognition = try VideoAudioTranscription.decodeOpenAITranscript(json)
         let speech = VideoAudioRange(start: 118.68, end: 121.2)
         var cue: VideoSubtitleCue?
         try await VideoSubtitleProgressivePipeline.runTimed(ranges: [speech], from: 0) { _, _ in

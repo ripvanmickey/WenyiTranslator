@@ -261,7 +261,7 @@ struct TranscriptAIServiceTests {
         var clips: [VideoAudioRange] = []
         let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" }) { range in
             clips.append(range)
-            return .init(text: "BMWを試乗しました。 足が気になります。")
+            return .init(text: "BMWを試乗しました。 足が気になります。", clipRange: range)
         }
         model.input = .nemotron
         model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
@@ -319,7 +319,7 @@ struct TranscriptAIServiceTests {
         }
         #expect(model.error == nil)
         #expect(TranscriptAIMock.calls == 3)
-        #expect(clips == [.init(start: 0, end: 10)])
+        #expect(clips == [.init(start: 0, end: 8)])
         let updated = try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "nemotron")
         #expect(updated?.reviewProgress == .init(nextCue: 2, correctedCues: 2, mode: .advanced))
         #expect(updated?.cues[0].source == "BMWを試乗しました。 足が気になります。")
@@ -344,16 +344,16 @@ struct TranscriptAIServiceTests {
         try await cache.save(initial)
 
         var clips: [VideoAudioRange] = []
-        let firstClip = VideoAudioRange(start: 28, end: 34)
-        let secondClip = VideoAudioRange(start: 43, end: 49)
+        let firstClip = VideoAudioRange(start: 30, end: 32)
+        let secondClip = VideoAudioRange(start: 45, end: 47)
         let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" }) { range in
             clips.append(range)
             if range == firstClip {
-                return .init(text: "BMW", words: [.init(text: "BMW", start: 30.1, end: 30.8)])
+                return .init(text: "BMW", clipRange: range)
             }
             #expect(range == secondClip)
-            if audioFails { throw VideoPreloadProblem(message: "Whisper audio verification failed") }
-            return .init(text: "BMW", words: [.init(text: "BMW", start: 43.5, end: 44)])
+            if audioFails { throw VideoPreloadProblem(message: "GPT-Transcribe audio verification failed") }
+            return .init(text: "BMW", clipRange: .init(start: 43.5, end: 44))
         }
         model.input = .nemotron
         model.sourceReviewMode = .advanced
@@ -392,7 +392,7 @@ struct TranscriptAIServiceTests {
         let updated = try #require(try await cache.load(videoID: videoID, source: "ja-JP",
             target: "zh-CN", provider: "index", input: "nemotron"))
         if audioFails {
-            #expect(model.error?.contains("Whisper audio verification failed") == true)
+            #expect(model.error?.contains("GPT-Transcribe audio verification failed") == true)
             #expect(TranscriptAIMock.calls == 1)
             #expect(updated.cues == initial.cues)
             #expect(updated.reviewProgress == nil)

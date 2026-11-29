@@ -250,7 +250,8 @@ struct VideoSubtitleChecks {
                 ]}
                 """
             } audioEvidence: { range in
-                .init(text: range.start == 0 ? "地域を再興します。予算は150億円です。" : "その土台を固めます。")
+                .init(text: range.start == 0 ? "地域を再興します。予算は150億円です。" : "その土台を固めます。",
+                      clipRange: range)
             } translate: { context in
                 if context.source.hasPrefix("地域を再興") { return "振兴地方。预算为150亿日元。" }
                 precondition(context.source == phrases[1] && context.interpretations.first?.meaning == "地域経済の基盤を整えます。")
@@ -298,7 +299,7 @@ struct VideoSubtitleChecks {
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
             cues: cues, completed: true)
         var priorReview = initial
-        let oldCheckpoint = #"{"nextCue":4,"correctedCues":0,"mode":"advanced","revision":4,"unconfirmedEdits":1}"#
+        let oldCheckpoint = #"{"nextCue":4,"correctedCues":0,"mode":"advanced","revision":5,"unconfirmedEdits":1}"#
         priorReview.reviewProgress = try JSONDecoder().decode(VideoSubtitleReviewProgress.self, from: Data(oldCheckpoint.utf8))
         precondition(priorReview.reviewCheckpoint(for: .advanced) == nil)
         precondition(priorReview.reviewCheckpoint(for: .standard)?.nextCue == cues.count)
@@ -311,7 +312,7 @@ struct VideoSubtitleChecks {
             if batchCount == 1 {
                 return """
                 {"corrections":[
-                  {"index":1,"original":"明太上端","replacement":"メーター上端","evidenceIndex":0,"evidence":"フェンダーのコーナー"},
+                  {"index":1,"original":"明太上端","replacement":"メーター両端","evidenceIndex":0,"evidence":"フェンダーのコーナー"},
                   {"index":1,"original":"非認性","replacement":"視認性","evidenceIndex":0,"evidence":"フェンダーのコーナー"},
                   {"index":2,"original":"BF","replacement":"BMW","evidenceIndex":null,"evidence":"BMW"}
                 ]}
@@ -325,24 +326,23 @@ struct VideoSubtitleChecks {
         } audioEvidence: { range in
             requests.append(range)
             switch range.start {
-            case ..<80: return .init(text: "メーター上端、視認性からいって、")
-            case ..<100: return .init(text: cues[2].source, words: cues[2].speechWords ?? [])
-            default: return boundaryBMW()
+            case 74.860: return .init(text: "メーター両端", clipRange: range)
+            case 76.25: return .init(text: "視認性", clipRange: range)
+            case 92: return .init(text: "BF", clipRange: range)
+            default: return .init(text: "BMWの場合は、", clipRange: range)
             }
         } translate: { context in
             translated.append(context.source)
             return context.source.contains("メーター")
-                ? "驾驶员前方的仪表盘上沿，关系到仪表和前方道路能否看清。"
+                ? "仪表两端关系到能否看清前方。"
                 : "就宝马而言，"
         } commit: { saved = $0 }
-        precondition(requests.count == 3 && requests.allSatisfy { $0.end - $0.start <= 15 })
-        precondition(abs(requests[0].start - 72.860) < 0.0001 && abs(requests[0].end - 79.830) < 0.0001)
-        precondition(requests[1].start >= 88 && abs(requests[2].start - 662.120) < 0.0001
-            && abs(requests[2].end - 667.680) < 0.0001)
+        precondition(requests == [.init(start: 74.860, end: 76), .init(start: 76.25, end: 76.85),
+                                  .init(start: 92, end: 92.45), .init(start: 664.120, end: 665.680)])
         precondition(saved.cues[0] == cues[0] && saved.cues[2] == cues[2])
-        precondition(translated == ["メーター上端、視認性からいって、", "BMWの場合は、"])
+        precondition(translated == ["メーター両端、視認性からいって、", "BMWの場合は、"])
         precondition(saved.reviewProgress?.unconfirmedEdits == 1)
-        precondition(saved.cues[1].speechWords?.first == .init(text: "メーター上端", start: 74.860, end: 76))
+        precondition(saved.cues[1].speechWords?.first == .init(text: "メーター両端", start: 74.860, end: 76))
         precondition(saved.cues.map(\.start) == cues.map(\.start) && saved.cues.map(\.end) == cues.map(\.end))
         let parts = saved.cues.flatMap(VideoSubtitleTimeline.playbackParts)
         precondition(parts.allSatisfy { ($0.source + $0.translation).filter { !$0.isNewline }.count <= 26 })
@@ -351,6 +351,18 @@ struct VideoSubtitleChecks {
         precondition(zip(exported, parts).allSatisfy { abs($0.start - $1.start) <= 0.0005 && abs($0.end - $1.end) <= 0.0005 })
         precondition(zip(exported, exported.dropFirst()).allSatisfy { $0.end <= $1.start })
         precondition(VideoSubtitleTimeline.activeCue(in: exported, at: 89) == nil)
+
+        var untimed = initial
+        untimed.cues[2].speechWords = nil
+        try await VideoSubtitleReviewPipeline.run(document: untimed, mode: .advanced) { _ in
+            #"{"corrections":[{"index":2,"original":"BF","replacement":"BMW","evidenceIndex":null,"evidence":"BMW"}]}"#
+        } audioEvidence: { _ in
+            preconditionFailure("A whole cue cannot identify an occurrence if BMW already appears elsewhere in it")
+        } translate: { _ in
+            preconditionFailure("Ambiguous source edits must not trigger translation")
+        } commit: { checked in
+            precondition(checked.cues == untimed.cues)
+        }
         print("PASS selective audio review, meter correction, BMW confirmation, BF preservation, timestamps and bilingual 26-character SRT")
     }
 
@@ -369,6 +381,10 @@ struct VideoSubtitleChecks {
         precondition(VideoSubtitleAudioReview.confirms(actual, evidence: boundaryBMW()))
 
         let target = VideoSubtitleAudioReviewCandidate(original: "BF", replacement: "BMW", start: 10, end: 12)
+        precondition(VideoSubtitleAudioReview.confirms(target, evidence: .init(text: "BMW", clipRange: .init(start: 10, end: 12))))
+        precondition(!VideoSubtitleAudioReview.confirms(target, evidence: .init(text: "BMW")))
+        precondition(!VideoSubtitleAudioReview.confirms(target, evidence: .init(text: "BMW", clipRange: .init(start: 9, end: 12))))
+        precondition(!VideoSubtitleAudioReview.confirms(target, evidence: .init(text: "BMW BF", clipRange: .init(start: 10, end: 12))))
         for (start, end) in [(9.85, 9.99), (12.01, 12.15), (9.25, 10.25), (9.5, 10.5), (10.5, 10.5)] {
             let evidence = VideoSubtitleAudioReviewEvidence(text: "BMW", words: [.init(text: "BMW", start: start, end: end)])
             precondition(!VideoSubtitleAudioReview.confirms(target, evidence: evidence))

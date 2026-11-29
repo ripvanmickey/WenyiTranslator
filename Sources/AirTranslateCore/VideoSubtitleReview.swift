@@ -21,7 +21,7 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     }
 
     fileprivate static func revision(for mode: VideoSubtitleReviewMode) -> Int {
-        mode == .advanced ? 5 : 1
+        mode == .advanced ? 6 : 1
     }
 }
 
@@ -95,7 +95,6 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     private struct Patch {
         let cueIndex: Int
         let range: Range<String.Index>
-        let sentenceRange: Range<String.Index>
         let edit: Response.Edit
     }
 
@@ -164,20 +163,22 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         var audioByRange: [VideoAudioRange: VideoSubtitleAudioReviewEvidence] = [:]
         for patch in proposed {
             if mode == .advanced, patch.edit.scope != .translation {
-                guard let audioEvidence, let plan = Self.audioPlan(for: patch, cue: cues[patch.cueIndex]) else {
+                guard let audioEvidence,
+                      let candidate = Self.audioCandidate(for: patch, cue: cues[patch.cueIndex]) else {
                     changes.unconfirmedEdits += 1
                     continue
                 }
                 try Task.checkCancellation()
+                let clip = VideoAudioRange(start: candidate.start, end: candidate.end)
                 let evidence: VideoSubtitleAudioReviewEvidence
-                if let saved = audioByRange[plan.clip] {
+                if let saved = audioByRange[clip] {
                     evidence = saved
                 } else {
-                    evidence = try await audioEvidence(plan.clip)
+                    evidence = try await audioEvidence(clip)
                     try Task.checkCancellation()
-                    audioByRange[plan.clip] = evidence
+                    audioByRange[clip] = evidence
                 }
-                guard VideoSubtitleAudioReview.confirms(plan.candidate, evidence: evidence) else {
+                guard VideoSubtitleAudioReview.confirms(candidate, evidence: evidence) else {
                     changes.unconfirmedEdits += 1
                     continue
                 }
@@ -237,7 +238,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                   edit.replacement == edit.replacement.trimmingCharacters(in: .whitespacesAndNewlines),
                   edit.replacement.contains(where: \.isLetter),
                   !edit.replacement.contains(where: \.isNewline) else { return nil }
-            return Patch(cueIndex: line.cueIndex, range: line.range, sentenceRange: line.range, edit: edit)
+            return Patch(cueIndex: line.cueIndex, range: line.range, edit: edit)
         }
         let evidenceText: String
         if let index = edit.evidenceIndex {
@@ -279,31 +280,29 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         case .translation:
             return nil
         }
-        return Patch(cueIndex: line.cueIndex, range: range, sentenceRange: line.range, edit: edit)
+        return Patch(cueIndex: line.cueIndex, range: range, edit: edit)
     }
 
-    private static func audioPlan(for patch: Patch, cue: VideoSubtitleCue)
-        -> (clip: VideoAudioRange, candidate: VideoSubtitleAudioReviewCandidate)? {
-        let fallback = VideoAudioRange(start: cue.start, end: cue.end)
+    private static func audioCandidate(for patch: Patch, cue: VideoSubtitleCue)
+        -> VideoSubtitleAudioReviewCandidate? {
         let words = alignedWordPositions(for: cue)
-        let context = wordRange(for: patch.sentenceRange, source: cue.source, words: words) ?? fallback
-        let suspect = wordRange(for: patch.range, source: cue.source, words: words) ?? context
+        let wordInterval = wordRange(for: patch.range, source: cue.source, words: words)
+        let suspect = wordInterval ?? VideoAudioRange(start: cue.start, end: cue.end)
         guard suspect.start.isFinite, suspect.end.isFinite, suspect.start >= 0, suspect.end > suspect.start,
               suspect.end - suspect.start <= 15 else { return nil }
-        // Give the second recognizer enough surrounding speech to hear word boundaries.
-        let start = max(0, context.start - 2)
-        let end = context.end + 2
-        let clip: VideoAudioRange
-        if end - start <= 15 {
-            clip = .init(start: start, end: end)
-        } else {
-            let padding = (15 - (suspect.end - suspect.start)) / 2
-            clip = .init(start: max(0, suspect.start - padding), end: suspect.end + padding)
+
+        // A whole-cue transcript cannot distinguish repeated terms or an existing mention elsewhere in the cue.
+        if wordInterval == nil && (patch.edit.scope ?? .term) == .term {
+            let before = String(cue.source[..<patch.range.lowerBound])
+            let after = String(cue.source[patch.range.upperBound...])
+            guard VideoSubtitleAudioReview.occurrences(of: patch.edit.original, in: cue.source) == 1,
+                  VideoSubtitleAudioReview.occurrences(of: patch.edit.replacement, in: before) == 0,
+                  VideoSubtitleAudioReview.occurrences(of: patch.edit.replacement, in: after) == 0 else { return nil }
         }
         let meaningOnly = patch.edit.scope == .meaning
-        return (clip, .init(original: meaningOnly ? "" : patch.edit.original,
-                            replacement: meaningOnly ? patch.edit.original : patch.edit.replacement,
-                            start: suspect.start, end: suspect.end))
+        return .init(original: meaningOnly ? "" : patch.edit.original,
+                     replacement: meaningOnly ? patch.edit.original : patch.edit.replacement,
+                     start: suspect.start, end: suspect.end)
     }
 
     private static func alignedWordPositions(for cue: VideoSubtitleCue) -> [(offsets: Range<Int>, word: VideoSubtitleWord)] {

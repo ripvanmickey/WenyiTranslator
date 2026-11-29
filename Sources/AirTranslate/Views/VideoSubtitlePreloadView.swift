@@ -230,9 +230,9 @@ struct VideoSubtitlePreloadView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaAdvancedReview")
             if model.sourceReviewMode == .advanced {
-                note(AppText.ui("OpenAI GPT-6.2 Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，本机裁出可疑短音频并发送给 Whisper-1。需要修改的段落用所选翻译模型重译。高级审查需要 OpenAI API 密钥，可能产生 API 费用。",
-                    "OpenAI GPT-6.2 Astra receives the original and translated text, video title, and nearby captions. When audio verification is needed, Whisper-1 receives a short excerpt cut on this Mac. The selected translation model retranslates affected captions. Advanced review requires an OpenAI API key and may incur API charges.",
-                    "OpenAI GPT-6.2 Astra に原文、訳文、動画タイトル、前後の字幕を送信して確認します。音声の確認が必要な箇所はこの Mac で短く切り出し、Whisper-1 に送信します。修正箇所は選択中の翻訳モデルで再翻訳します。OpenAI の API キーが必要で、API 利用料金が発生する場合があります。"))
+                note(AppText.ui("OpenAI GPT-6.2 Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，本机裁出可疑短音频并发送给 GPT-Transcribe。需要修改的段落用所选翻译模型重译。高级审查需要 OpenAI API 密钥，可能产生 API 费用。",
+                    "OpenAI GPT-6.2 Astra receives the original and translated text, video title, and nearby captions. When audio verification is needed, GPT-Transcribe receives a short excerpt cut on this Mac. The selected translation model retranslates affected captions. Advanced review requires an OpenAI API key and may incur API charges.",
+                    "OpenAI GPT-6.2 Astra に原文、訳文、動画タイトル、前後の字幕を送信して確認します。音声の確認が必要な箇所はこの Mac で短く切り出し、GPT-Transcribe に送信します。修正箇所は選択中の翻訳モデルで再翻訳します。OpenAI の API キーが必要で、API 利用料金が発生する場合があります。"))
                 if !session.hasOpenAIAPIKey && !model.showsOpenAIConfiguration {
                     configureOpenAI.disabled(model.isConfigurationLocked)
                 }
