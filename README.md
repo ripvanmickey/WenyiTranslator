@@ -1,4 +1,4 @@
-**1.16.13 (build 1284)** breaks long media captions at complete sentences or clear clauses in the floating window and SRT exports. Exported SRT files default to `wenyi-<video title>.srt`. [Release notes](docs/releases/1.16.13.md).
+**1.16.14 (build 1285)** keeps media captions to one or two sentences in the main window, floating window, and SRT. AI review uses the video title and surrounding captions, with optional sentence-by-sentence review. The Media panel can clear cached subtitles for the current video or all videos. [Release notes](docs/releases/1.16.14.md).
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.13 (build 1284)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.14 (build 1285)
 </p>
 
 <p align="center">
@@ -106,7 +106,7 @@ On a fresh development Mac, prepare the runtime and libraries manually before pa
 
 ## Verification and limits
 
-Media tests cover sentence and clause boundaries, bilingual timing, and SRT filenames. Startup on a Mac running macOS 14 remains unverified for this build.
+Media tests cover sentence and clause boundaries, bilingual timing, SRT filenames, and cache clearing. AI review tests use simulated provider responses. Startup on a Mac running macOS 14 remains unverified for this build.
 
 ```sh
 bash script/verify_caption_context_correction.sh

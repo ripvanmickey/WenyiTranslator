@@ -2,6 +2,12 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.14 - 2026-11-29
+
+- Build 1285 uses the same short media cues in the main window, floating captions, and SRT exports. Prefer one sentence and use up to two when pairing bilingual captions. Split long text only at complete sentences or clear clauses. Existing caches use the shorter display cues.
+- Use the video title and surrounding captions to verify ASR terms and retranslate edits. Optional advanced review checks each sentence with wider context and keeps the original when the evidence is weak.
+- Clear local subtitle caches for the current video or all videos from the Media panel. Clearing a cache removes the saved captions and preparation progress for that video.
+
 ## 1.16.13 - 2026-11-29
 
 - Build 1284 uses 闻译 in Simplified Chinese and 聞訳 in Japanese across the app and website. The English name is Wenyi.

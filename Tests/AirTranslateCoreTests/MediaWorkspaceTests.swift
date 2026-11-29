@@ -53,6 +53,76 @@ struct MediaWorkspaceTests {
         #expect(try await reader.load(old) == nil)
     }
 
+    @Test func clearCacheScopesIncludeOldAndPartialCaptionsButPreserveOtherFiles() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let completed = VideoSubtitleDocument(videoID: "PMGSdzyRZUw", title: "First video",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: [.init(id: 0, start: 1, end: 2, source: "ひとこと。", translation: "一句话。")], completed: true)
+        try await cache.save(completed)
+        let history = try await cache.history()
+        let old = try #require(history.first)
+        var partial = completed
+        partial.provider = "openAI"
+        partial.cues = []
+        partial.completed = false
+        try await cache.save(partial)
+        var another = completed
+        another.videoID = "M7lc1UVf-VE"
+        try await cache.save(another)
+
+        let corrupt = folder.appendingPathComponent(String(repeating: "a", count: 64) + ".json")
+        try Data("unreadable cache".utf8).write(to: corrupt)
+        let export = folder.appendingPathComponent("export.srt")
+        try Data("exported subtitles".utf8).write(to: export)
+        let unrelated = folder.appendingPathComponent("other.json")
+        try Data("{}".utf8).write(to: unrelated)
+        let symlink = folder.appendingPathComponent(String(repeating: "b", count: 64) + ".json")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: export)
+
+        let removed = try await cache.remove(.video(completed.videoID))
+        #expect(removed.removed == 2 && removed.failed == 0)
+        #expect(try await cache.load(old) == nil)
+        #expect(try await cache.history().count == 1)
+        #expect(FileManager.default.fileExists(atPath: corrupt.path))
+        let all = try await cache.remove(.all)
+        #expect(all.removed == 2 && all.failed == 0)
+        #expect(try await cache.history().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: corrupt.path))
+        #expect(FileManager.default.fileExists(atPath: export.path))
+        #expect(FileManager.default.fileExists(atPath: unrelated.path))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: symlink.path) == export.path)
+        #expect(try await cache.remove(.all).removed == 0)
+    }
+
+    @Test func clearingTheLoadedCacheMakesCaptionsReadyToPrepareAgainWithoutPausingTheVideo() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "PMGSdzyRZUw"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        try await cache.save(.init(videoID: videoID, title: "Cached video", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: [.init(id: 0, start: 0, end: 5, source: "こんにちは。", translation: "你好。")], completed: true))
+        let reader = ScriptedPlaybackReader(steps: [.snapshot(.init(url: url, time: 2, paused: false, rate: 1, ad: false,
+            unsupported: false))])
+        let model = VideoSubtitlePreloadStore(connection: reader, cache: cache)
+        model.setVideoURLManually(url)
+        await model.restoreCachedSelection()
+        model.connect()
+        defer { model.disconnect() }
+        try await waitForPlayback { model.activeCue != nil }
+        #expect(model.isConnected && model.canClearSubtitleCache)
+        await model.clearSubtitleCache(.video(videoID))
+        #expect(model.document == nil && model.activeCue == nil)
+        #expect(!model.isConnected && model.canPrepare)
+        #expect(model.error == nil)
+        #expect(await reader.controls.isEmpty)
+        await model.restoreCachedSelection()
+        #expect(model.document == nil)
+    }
+
     @Test func historySRTIncludesBilingualAndSourceOnlyCuesAtTheirOriginalTimes() throws {
         let subtitles: [VideoSubtitleCue] = [
             .init(id: 0, start: 1.25, end: 3.125, source: "初めまして。",

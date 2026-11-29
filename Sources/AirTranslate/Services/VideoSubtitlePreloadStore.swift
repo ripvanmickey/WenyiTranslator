@@ -89,6 +89,7 @@ final class VideoSubtitlePreloadStore {
     var error: String?
     var isPreparing = false
     private(set) var isReviewingSource = false
+    private(set) var isClearingCache = false
     var progress = 0.0
     var document: VideoSubtitleDocument?
     var isConnected = false
@@ -240,13 +241,13 @@ final class VideoSubtitlePreloadStore {
         }
         return AppText.ui("\(translatedCount) / \(document.cues.count) 段已准备", "\(translatedCount) / \(document.cues.count) captions ready", "\(translatedCount) / \(document.cues.count) 件準備済み")
     }
-    var isConfigurationLocked: Bool { isPreparing || isReviewingSource || isConnected || isConnecting }
+    var isConfigurationLocked: Bool { isPreparing || isReviewingSource || isClearingCache || isConnected || isConnecting }
     var showsImportAction: Bool { input == .imported }
     var showsGeminiConfiguration: Bool { input == .gemini }
     var showsOpenAIConfiguration: Bool { input == .openAI || translator == .openAI }
 
     var canReviewSource: Bool {
-        guard input.requiresAudioRecognition, !isPreparing, !isReviewingSource, hasMatchingDocument,
+        guard input.requiresAudioRecognition, !isPreparing, !isReviewingSource, !isClearingCache, hasMatchingDocument,
               let document, document.completed, document.audioProgress?.isRecognitionComplete != false,
               !document.cues.isEmpty else { return false }
         return sourceReviewCheckpoint?.nextCue != document.cues.count
@@ -336,8 +337,9 @@ final class VideoSubtitlePreloadStore {
         if document != nil { return AppText.ui("连接视频", "Connect video", "動画に接続") }
         return AppText.ui("开始预加载", "Prepare captions", "字幕を準備")
     }
-    var canPerformMainAction: Bool { isPreparing || isConnected || isConnecting || document != nil || canPrepare }
+    var canPerformMainAction: Bool { !isClearingCache && (isPreparing || isConnected || isConnecting || document != nil || canPrepare) }
     func performMainAction() {
+        guard !isClearingCache else { return }
         if isPreparing { cancel() }
         else if isConnected || isConnecting { disconnect() }
         else if document != nil { connect(prepareCaptions: true) }
@@ -347,15 +349,16 @@ final class VideoSubtitlePreloadStore {
     var canPrepare: Bool { canStartPreparation(whileConnected: false) }
 
     private func canStartPreparation(whileConnected: Bool) -> Bool {
-        !isPreparing && !isReviewingSource && (!isConfigurationLocked || (whileConnected && isConnected && !isConnecting)) && (try? YouTubeVideoReference(videoURL)) != nil
+        !isPreparing && !isReviewingSource && !isClearingCache && (!isConfigurationLocked || (whileConnected && isConnected && !isConnecting)) && (try? YouTubeVideoReference(videoURL)) != nil
             && (input != .imported || !imported.isEmpty)
             && !(hasMatchingDocument && document?.completed == true)
     }
 
     /// Selection changes only read local data; missing translations need an explicit start.
     func restoreCachedSelection() async {
-        guard !isPreparing, !isReviewingSource else { return }
+        guard !isPreparing, !isReviewingSource, !isClearingCache else { return }
         let selection = cacheSelectionKey
+        let token = generation
         if hasMatchingDocument { return }
         document = nil; activeCue = nil; error = nil; progress = 0
         guard let video = try? YouTubeVideoReference(videoURL), input != .imported || !imported.isEmpty else {
@@ -365,7 +368,7 @@ final class VideoSubtitlePreloadStore {
         do {
             let saved = try await cache.load(videoID: video.id, source: source, target: target,
                                              provider: provider, input: selectedInput)
-            guard !Task.isCancelled, !isPreparing, !isReviewingSource, cacheSelectionKey == selection else { return }
+            guard !Task.isCancelled, generation == token, cacheSelectionKey == selection else { return }
             guard let saved else {
                 statusText = MediaLocalizedText("未找到匹配的本机缓存，可开始预加载。", "No matching cache found. You can prepare captions.", "一致するキャッシュがありません。字幕を準備できます。"); return
             }
@@ -380,8 +383,46 @@ final class VideoSubtitlePreloadStore {
             }
             refreshCue()
         } catch {
-            guard !Task.isCancelled, !isPreparing, !isReviewingSource, cacheSelectionKey == selection else { return }
+            guard !Task.isCancelled, generation == token, cacheSelectionKey == selection else { return }
             statusText = MediaLocalizedText("本机缓存无法读取，可重新预加载。", "The local cache could not be read. Prepare captions again.", "キャッシュを読み込めませんでした。字幕を再度準備してください。")
+        }
+    }
+
+    var cacheVideoID: String? { (try? YouTubeVideoReference(videoURL))?.id }
+    var canClearSubtitleCache: Bool { !isPreparing && !isReviewingSource && !isClearingCache && !isConnecting }
+
+    func clearSubtitleCache(_ scope: VideoSubtitleCacheScope) async {
+        guard canClearSubtitleCache else { return }
+        error = nil
+        isClearingCache = true
+        generation = UUID()
+        defer { isClearingCache = false }
+        do {
+            let result = try await cache.remove(scope)
+            if let shown = document, scope.includes(shown.videoID) {
+                let remaining = try? await cache.load(videoID: shown.videoID, source: shown.sourceLanguage,
+                    target: shown.targetLanguage, provider: shown.provider, input: shown.input)
+                if remaining == nil {
+                    document = nil
+                    activeCue = nil
+                    progress = 0
+                    playbackPartsCache.removeAll()
+                    if connectedVideoID == shown.videoID { disconnect() }
+                }
+            }
+            if result.failed > 0 {
+                error = AppText.ui("已清除 \(result.removed) 份字幕缓存，\(result.failed) 份未能清除。",
+                    "Cleared \(result.removed) subtitle caches. Could not clear \(result.failed).",
+                    "字幕キャッシュ \(result.removed) 件を消去しました。\(result.failed) 件は消去できませんでした。")
+            }
+            statusText = result.removed > 0
+                ? MediaLocalizedText("已清除 \(result.removed) 份字幕缓存，可重新预加载。",
+                    "Cleared \(result.removed) subtitle caches. You can prepare captions again.",
+                    "字幕キャッシュ \(result.removed) 件を消去しました。字幕を再度準備できます。")
+                : MediaLocalizedText("没有可清除的字幕缓存。", "No subtitle caches to clear.", "消去できる字幕キャッシュがありません。")
+        } catch {
+            self.error = AppText.ui("无法读取媒体字幕缓存目录。", "Could not open the media subtitle cache folder.",
+                "メディア字幕のキャッシュフォルダを開けませんでした。")
         }
     }
 
@@ -611,7 +652,7 @@ final class VideoSubtitlePreloadStore {
 
     func cancel() { preparation?.cancel() }
     func importSubtitles() {
-        guard !isPreparing else { return }
+        guard !isPreparing, !isClearingCache else { return }
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.plainText, .data]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let file = panel.url else { return }
@@ -626,6 +667,7 @@ final class VideoSubtitlePreloadStore {
     }
 
     func connect(prepareCaptions: Bool = false) {
+        guard !isClearingCache else { return }
         disconnect()
         let token = UUID(); connectionGeneration = token
         let selectedBrowser = browser

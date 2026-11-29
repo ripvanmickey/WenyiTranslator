@@ -25,6 +25,18 @@ struct VideoSubtitleHistoryEntry: Identifiable, Sendable {
     }
 }
 
+enum VideoSubtitleCacheScope: Sendable {
+    case video(String)
+    case all
+
+    func includes(_ videoID: String) -> Bool {
+        switch self {
+        case let .video(selected): selected == videoID
+        case .all: true
+        }
+    }
+}
+
 actor VideoSubtitleCache {
     let root: URL
     init(root: URL? = nil) {
@@ -41,19 +53,47 @@ actor VideoSubtitleCache {
 
     /// List previously cached videos without depending on the current browser or model selection.
     func history() throws -> [VideoSubtitleHistoryEntry] {
-        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        let files = try FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        )
         var entries: [VideoSubtitleHistoryEntry] = []
-        for file in files where file.pathExtension == "json" {
+        for file in try cacheFiles() {
             try Task.checkCancellation()
             if let document = try? readHistoryDocument(file) {
                 entries.append(.init(file: file, document: document))
             }
         }
         return entries
+    }
+
+    func remove(_ scope: VideoSubtitleCacheScope) throws -> (removed: Int, failed: Int) {
+        guard FileManager.default.fileExists(atPath: root.path) else { return (0, 0) }
+        let rootValues = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard rootValues.isDirectory == true, rootValues.isSymbolicLink != true else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        var removed = 0, failed = 0
+        for file in try cacheFiles() {
+            do {
+                let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                if case let .video(videoID) = scope {
+                    // A damaged file has no reliable video ID. It can still be removed by Clear all.
+                    guard let document = try? read(file), document.videoID == videoID,
+                          file.lastPathComponent == url(for: document).lastPathComponent else { continue }
+                }
+                try FileManager.default.removeItem(at: file)
+                removed += 1
+            } catch {
+                failed += 1
+            }
+        }
+        return (removed, failed)
+    }
+
+    private func cacheFiles() throws -> [URL] {
+        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ).filter { $0.lastPathComponent.wholeMatch(of: /[a-f0-9]{64}\.json/) != nil }
     }
 
     func load(_ entry: VideoSubtitleHistoryEntry) throws -> VideoSubtitleDocument? {

@@ -1,4 +1,4 @@
-**1.16.13（构建 1284）** 媒体悬浮字幕和导出的 SRT 按完整句子或明确分句切分长字幕。SRT 默认命名为 `wenyi-视频标题.srt`。[发布说明](docs/releases/1.16.13.md)
+**1.16.14（构建 1285）** 媒体主窗口、悬浮字幕和 SRT 每条优先一句，最多两句。AI 校对参考视频标题和前后字幕，可开启逐句高级审查。媒体面板支持清除当前视频或全部视频的字幕缓存。[发布说明](docs/releases/1.16.14.md)
 
 **1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.13（构建 1284）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.14（构建 1285）
 </p>
 
 <p align="center">
@@ -106,7 +106,7 @@ Swift 主程序可独立编译。完整安装包还需要准备 Python/MLX 运�
 
 ## 验证与限制
 
-媒体回归覆盖句子和分句边界、双语字幕时间，以及 SRT 文件名。本构建尚未在 macOS 14 实机验证启动。
+媒体回归覆盖句子及分句边界、双语字幕时间、SRT 文件名和清除缓存。AI 校对使用模拟响应验证。本构建尚未在 macOS 14 实机验证启动。
 
 ```sh
 bash script/verify_caption_context_correction.sh

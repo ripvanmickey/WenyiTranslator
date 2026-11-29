@@ -7,6 +7,7 @@ struct VideoSubtitlePreloadView: View {
     @Bindable var session: TranslationSessionStore
     var onClose: () -> Void = {}
     @Environment(\.openSettings) private var openSettings
+    @State private var pendingCacheRemoval: VideoSubtitleCacheScope?
 
     var body: some View {
         ScrollView {
@@ -117,7 +118,9 @@ struct VideoSubtitlePreloadView: View {
                         if model.document != nil { exportButton }
                     }
                 }
+                cacheMenu
                 if model.isPreparing { ProgressView(value: model.progress) }
+                if model.isClearingCache { ProgressView().controlSize(.small) }
                 if model.readyThroughTime > 0 {
                     Text(AppText.ui("字幕已准备至 \(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime))，可先播放。", "Ready through \(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime)). You can start playback.", "\(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime)) まで準備済み。再生を開始できます。"))
                         .font(.system(size: 12)).foregroundStyle(AirTranslateDesign.Palette.live)
@@ -139,6 +142,41 @@ struct VideoSubtitlePreloadView: View {
         .task(id: "\(model.browser.rawValue):\(model.automaticallyReadsBrowserTab)") { await model.monitorCurrentBrowserTab() }
         .task(id: model.cacheSelectionKey) { await model.restoreCachedSelection() }
         .onChange(of: model.timingOffset) { _, _ in model.refreshCue() }
+        .alert(AppText.ui("清除字幕缓存？", "Clear subtitle cache?", "字幕キャッシュを消去しますか？"),
+               isPresented: Binding(get: { pendingCacheRemoval != nil }, set: { if !$0 { pendingCacheRemoval = nil } }),
+               presenting: pendingCacheRemoval) { scope in
+            Button(AppText.ui("清除缓存", "Clear cache", "キャッシュを消去"), role: .destructive) {
+                Task { await model.clearSubtitleCache(scope) }
+            }
+            Button(AppText.cancel, role: .cancel) {}
+        } message: { scope in
+            switch scope {
+            case .video:
+                Text(AppText.ui("将清除当前视频在本机的所有字幕版本。下次使用时需要重新准备字幕。",
+                    "All locally cached caption versions for this video will be removed. Prepare the captions again before use.",
+                    "現在の動画の字幕キャッシュをすべて消去します。次に使うときは字幕を再度準備してください。"))
+            case .all:
+                Text(AppText.ui("将清除所有视频在本机的字幕缓存。下次使用时需要重新准备字幕。",
+                    "Locally cached captions will be removed for all videos. Prepare the captions again before use.",
+                    "すべての動画の字幕キャッシュを消去します。次に使うときは字幕を再度準備してください。"))
+            }
+        }
+    }
+
+    private var cacheMenu: some View {
+        Menu {
+            Button(AppText.ui("清除当前视频", "Clear current video", "現在の動画を消去")) {
+                if let videoID = model.cacheVideoID { pendingCacheRemoval = .video(videoID) }
+            }.disabled(model.cacheVideoID == nil)
+            Button(AppText.ui("清除所有视频", "Clear all videos", "すべての動画を消去")) {
+                pendingCacheRemoval = .all
+            }
+        } label: {
+            Label(AppText.ui("清除字幕缓存…", "Clear subtitle cache…", "字幕キャッシュを消去…"), systemImage: "trash")
+        }
+        .fixedSize()
+        .disabled(!model.canClearSubtitleCache)
+        .accessibilityIdentifier("mediaClearSubtitleCache")
     }
 
     private var browserSyncSection: some View {

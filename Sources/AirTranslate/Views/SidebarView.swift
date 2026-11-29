@@ -430,7 +430,9 @@ struct ConsoleBarView: View {
         .controlSize(.large)
         .labelsHidden()
         .frame(width: ConsoleLayoutMetrics.current.inputWidth)
-        .disabled(!isConfigurationAvailable)
+        .opacity(isConfigurationAvailable ? 1 : 0.65)
+        .allowsHitTesting(isConfigurationAvailable)
+        .accessibilityRespondsToUserInteraction(isConfigurationAvailable)
         .accessibilityLabel(AppText.audioInputSource)
         .overlay {
             if !isConfigurationAvailable {
