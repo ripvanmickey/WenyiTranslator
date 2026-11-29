@@ -293,8 +293,12 @@ struct VideoSubtitlePreloadView: View {
 struct MediaCaptionBoardView: View {
     @Bindable var model: VideoSubtitlePreloadStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isFollowingPlayback = true
+    @State private var centeredCueID: Int?
 
     var body: some View {
+        let cues = model.captionHistory
+        let currentID = cues.isEmpty ? nil : model.mainCaptionPart?.id
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Label(model.isConnected ? AppText.ui("已同步", "Synced", "同期済み") : AppText.ui("媒体字幕", "Media captions", "メディア字幕"), systemImage: model.isConnected ? "link.circle.fill" : "play.rectangle")
@@ -321,48 +325,88 @@ struct MediaCaptionBoardView: View {
             .font(.system(size: 13)).lineLimit(1)
             .padding(.horizontal, 28).frame(height: 58)
 
+            let readyThroughTime = model.readyThroughTime
+            HStack {
+                Label(AppText.ui("视频时间 · \(VideoSubtitlePreloadStore.timestamp(model.playbackTime))", "Video time · \(VideoSubtitlePreloadStore.timestamp(model.playbackTime))", "動画の時刻・\(VideoSubtitlePreloadStore.timestamp(model.playbackTime))"), systemImage: "play.circle")
+                    .foregroundStyle(AirTranslateDesign.Palette.captionSource)
+                if model.isAd {
+                    Text(AppText.ui("广告播放中", "Ad playing", "広告再生中")).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !isFollowingPlayback, model.isConnected, !cues.isEmpty {
+                    Button(AppText.ui("返回当前字幕", "Return to Current Caption", "現在の字幕に戻る"), systemImage: "play.circle") {
+                        isFollowingPlayback = true
+                    }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("mediaReturnToCurrentCaption")
+                }
+                if readyThroughTime > 0 {
+                    Text(AppText.ui("字幕已准备至 \(VideoSubtitlePreloadStore.timestamp(readyThroughTime))", "Ready through \(VideoSubtitlePreloadStore.timestamp(readyThroughTime))", "\(VideoSubtitlePreloadStore.timestamp(readyThroughTime)) まで準備済み")).foregroundStyle(.gray)
+                }
+            }
+            .font(.system(size: 12)).monospacedDigit()
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 40).padding(.top, 26).padding(.bottom, 12)
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        HStack {
-                            Label(AppText.ui("跟随视频播放 · \(VideoSubtitlePreloadStore.timestamp(model.playbackTime))", "Video time · \(VideoSubtitlePreloadStore.timestamp(model.playbackTime))", "動画の時刻・\(VideoSubtitlePreloadStore.timestamp(model.playbackTime))"), systemImage: "play.circle")
-                                .foregroundStyle(AirTranslateDesign.Palette.captionSource)
-                            Spacer()
-                            if model.readyThroughTime > 0 {
-                                Text(AppText.ui("字幕已准备至 \(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime))", "Ready through \(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime))", "\(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime)) まで準備済み")).foregroundStyle(.gray)
-                            }
-                        }.font(.system(size: 12)).monospacedDigit()
-                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-
-                        let context = model.visibleCaptionContext.filter { model.showsTranslation || !$0.cue.source.isEmpty }
-                        if context.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        if cues.isEmpty {
                             VideoSubtitleTextView(cue: nil,
-                                placeholder: model.isAd ? AppText.ui("广告播放中", "Ad playing", "広告再生中") : model.isConnected ? AppText.ui("播放到已准备的时间段时显示字幕", "Captions appear when playback reaches a prepared segment.", "準備済みの区間に達すると字幕を表示します。") : AppText.ui("在右侧准备字幕并连接浏览器，字幕将在这里随视频显示。", "Prepare captions on the right and connect your browser to show synchronized captions here.", "右側で字幕を準備し、ブラウザに接続すると、動画に合わせてここに字幕を表示します。"),
+                                placeholder: model.isConnected ? AppText.ui("播放到已准备的时间段时显示字幕", "Captions appear when playback reaches a prepared segment.", "準備済みの区間に達すると字幕を表示します。") : AppText.ui("在右侧准备字幕并连接浏览器，字幕将在这里随视频显示。", "Prepare captions on the right and connect your browser to show synchronized captions here.", "右側で字幕を準備し、ブラウザに接続すると、動画に合わせてここに字幕を表示します。"),
                                 sourceColor: AirTranslateDesign.Palette.captionSource,
                                   translationColor: AirTranslateDesign.Palette.captionTranslation)
                                 .padding(.vertical, 18)
                         } else {
-                            ForEach(context) { part in
-                                MediaCaptionCueView(cue: part.cue, isCurrent: part.id == model.mainCaptionPart?.id,
-                                                    showsTranslation: model.showsTranslation)
-                                    .id(part.id)
+                            ForEach(cues) { cue in
+                                VStack(alignment: .leading, spacing: 20) {
+                                    ForEach(Array(model.playbackParts(for: cue).enumerated()), id: \.offset) { index, part in
+                                        if model.showsTranslation || !part.source.isEmpty {
+                                            let id = VideoSubtitlePlaybackPart.ID(cue: cue.id, part: index)
+                                            MediaCaptionCueView(cue: part, isCurrent: id == currentID, showsTranslation: model.showsTranslation)
+                                                .id(id)
+                                        }
+                                    }
+                                }
+                                .id(cue.id)
                             }
                         }
                     }
-                    .padding(.horizontal, 40).padding(.top, 26).padding(.bottom, 24)
+                    .padding(.horizontal, 40).padding(.bottom, 24)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .onChange(of: model.mainCaptionPart?.id) { _, id in
-                    if let id {
-                        withAnimation(reduceMotion ? nil : AirTranslateDesign.Motion.quick) { proxy.scrollTo(id, anchor: .center) }
+                    .background {
+                        CaptionScrollObserver { event in
+                            guard event != .ended, isFollowingPlayback else { return }
+                            centeredCueID = nil
+                            isFollowingPlayback = false
+                        }
+                        .allowsHitTesting(false)
                     }
                 }
+                .task(id: isFollowingPlayback ? currentID : nil) {
+                    guard isFollowingPlayback, let currentID else { return }
+                    if centeredCueID != currentID.cue {
+                        // Locate the lazy cue group before centering its individual subtitle.
+                        proxy.scrollTo(currentID.cue, anchor: .center)
+                        await Task.yield()
+                    }
+                    guard !Task.isCancelled, isFollowingPlayback else { return }
+                    withAnimation(reduceMotion ? nil : AirTranslateDesign.Motion.quick) {
+                        proxy.scrollTo(currentID, anchor: .center)
+                    }
+                    centeredCueID = currentID.cue
+                }
             }
+            .id(model.cacheSelectionKey)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AirTranslateDesign.Palette.captionMediaCanvas)
             .accessibilityIdentifier("mediaMainCaptionDisplay")
+            .onChange(of: model.cacheSelectionKey) { _, _ in
+                centeredCueID = nil
+                isFollowingPlayback = true
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AirTranslateDesign.Palette.captionMediaCanvas)
     }
 }
 

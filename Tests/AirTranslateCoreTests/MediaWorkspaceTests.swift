@@ -744,7 +744,7 @@ struct MediaWorkspaceTests {
         #expect(model.isConnected)
         #expect(model.isConfigurationLocked)
         #expect(model.activeCue?.id == 0)
-        #expect(!model.visibleCaptionContext.isEmpty)
+        #expect(model.mainCaptionPart?.cue.id == 0)
         try await waitForPlayback { model.playbackTime == 9 }
         #expect(model.activeCue?.id == 1)
         let requests = await reader.requests
@@ -920,22 +920,21 @@ struct MediaWorkspaceTests {
         #expect(model.activeCue?.translation == "你好")
         #expect(MainInputSelection.allCases == [.systemAudio, .microphone, .media])
     }
-    @Test func mediaContextTracksNeighbouringCuesAndTimelineEdges() {
+    @Test func captionHistoryIncludesEarlierCuesAndOnlyUsesTheSelectedDocument() {
         let model = VideoSubtitlePreloadStore()
-        let cues = (0..<5).map { VideoSubtitleCue(id: $0, start: Double($0 * 3), end: Double($0 * 3 + 3), source: "Source \($0)", translation: "Translation \($0)") }
-        model.document = .init(videoID: "fixture", title: "Fixture", sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: cues)
-        #expect(model.visibleCaptionContext.isEmpty)
-        model.activeCue = cues[2]
-        model.playbackTime = 6
-        #expect(model.visibleCaptionContext.map(\.cue.id) == [1, 2, 3])
-        model.activeCue = cues[0]
-        model.playbackTime = 0
-        #expect(model.visibleCaptionContext.map(\.cue.id) == [0, 1])
-        model.activeCue = cues[4]
-        model.playbackTime = 12
-        #expect(model.visibleCaptionContext.map(\.cue.id) == [3, 4])
-        model.activeCue = nil
-        #expect(model.visibleCaptionContext.isEmpty)
+        let videoID = "PMGSdzyRZUw"
+        let cues = (0..<12).map { VideoSubtitleCue(id: $0, start: Double($0 * 3), end: Double($0 * 3 + 3), source: "Source \($0)", translation: "Translation \($0)") }
+        model.input = .youtube
+        model.videoURL = "https://www.youtube.com/watch?v=\(videoID)"
+        model.document = .init(videoID: videoID, title: "Fixture", sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: cues)
+        #expect(model.captionHistory == cues)
+
+        model.activeCue = cues[9]
+        model.playbackTime = 27
+        #expect(model.mainCaptionPart?.cue.id == 9)
+        #expect(model.captionHistory == cues)
+        model.videoURL = "https://www.youtube.com/watch?v=abcdefghijk"
+        #expect(model.captionHistory.isEmpty)
     }
 
     @Test func cachedLongCaptionUsesTheSameSentenceInTheMainWindowOverlayAndSRT() throws {
@@ -955,7 +954,7 @@ struct MediaWorkspaceTests {
             #expect(main.cue.source == originals[index])
             #expect(main.cue.translation == translations[index])
             #expect(model.activePlaybackPart?.id == main.id)
-            #expect(model.visibleCaptionContext.contains { $0.id == main.id })
+            #expect(model.playbackParts(for: cue)[index] == main.cue)
             #expect(part.source == main.cue.source + "\n" + main.cue.translation)
         }
         #expect(model.document?.cues == [cue])

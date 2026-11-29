@@ -1279,9 +1279,10 @@ private struct LegacyCaptionTranscriptFeed: View {
                             }
                         }
                     }
-                    .background(LegacyCaptionScrollObserver { scrolling in
+                    .background(CaptionScrollObserver { event in
+                        guard event != .moved else { return }
                         viewportState.followState.updateLatestVisibility(latestVisible)
-                        viewportState.followState.setUserScrolling(scrolling)
+                        viewportState.followState.setUserScrolling(event == .began)
                     })
                     .coordinateSpace(name: "legacy-caption-viewport")
                     .defaultScrollAnchor(.bottom)
@@ -1344,8 +1345,9 @@ private struct LegacyCaptionContentKey: PreferenceKey {
     static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) { value = nextValue() ?? value }
 }
 
-private struct LegacyCaptionScrollObserver: NSViewRepresentable {
-    let changed: @MainActor (Bool) -> Void
+struct CaptionScrollObserver: NSViewRepresentable {
+    enum Event { case began, moved, ended }
+    let changed: @MainActor (Event) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(changed) }
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -1358,16 +1360,21 @@ private struct LegacyCaptionScrollObserver: NSViewRepresentable {
     }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.detach() }
     @MainActor final class Coordinator {
-        var changed: @MainActor (Bool) -> Void
+        var changed: @MainActor (Event) -> Void
         private weak var scroll: NSScrollView?
         private var observers: [NSObjectProtocol] = []
-        init(_ changed: @escaping @MainActor (Bool) -> Void) { self.changed = changed }
+        init(_ changed: @escaping @MainActor (Event) -> Void) { self.changed = changed }
         func attach(_ view: NSScrollView?) {
             guard let view, scroll !== view else { return }
             detach(); scroll = view
-            for (name, scrolling) in [(NSScrollView.willStartLiveScrollNotification, true), (NSScrollView.didEndLiveScrollNotification, false)] {
+            let events: [(Notification.Name, Event)] = [
+                (NSScrollView.willStartLiveScrollNotification, .began),
+                (NSScrollView.didLiveScrollNotification, .moved),
+                (NSScrollView.didEndLiveScrollNotification, .ended)
+            ]
+            for (name, event) in events {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: view, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.changed(scrolling) }
+                    MainActor.assumeIsolated { self?.changed(event) }
                 })
             }
         }

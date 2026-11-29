@@ -343,28 +343,11 @@ final class VideoSubtitlePreloadStore {
         return .init(cue: parts[index], partIndex: index)
     }
 
-    var visibleCaptionContext: [VideoSubtitlePlaybackPart] {
-        guard let cue = mainCaptionCue, let current = mainCaptionPart else { return [] }
-        let parts = playbackParts(for: cue)
-        guard let cues = document?.cues,
-              let index = cues.firstIndex(where: { $0.id == cue.id }) else { return [current] }
-        var context: [VideoSubtitlePlaybackPart] = []
-        if current.partIndex > 0 {
-            context.append(.init(cue: parts[current.partIndex - 1], partIndex: current.partIndex - 1))
-        } else if index > cues.startIndex {
-            let preceding = playbackParts(for: cues[index - 1])
-            context.append(.init(cue: preceding[preceding.count - 1], partIndex: preceding.count - 1))
-        }
-        context.append(current)
-        if current.partIndex + 1 < parts.count {
-            context.append(.init(cue: parts[current.partIndex + 1], partIndex: current.partIndex + 1))
-        } else if index + 1 < cues.endIndex {
-            context.append(.init(cue: playbackParts(for: cues[index + 1])[0], partIndex: 0))
-        }
-        return context
+    var captionHistory: [VideoSubtitleCue] {
+        hasMatchingDocument ? document?.cues ?? [] : []
     }
 
-    private func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
+    func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
         if let cached = playbackPartsCache[cue.id], cached.cue == cue { return cached.parts }
         let parts = VideoSubtitleTimeline.playbackParts(for: cue).map { part in
             var wrapped = part
