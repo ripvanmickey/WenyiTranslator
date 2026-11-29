@@ -72,28 +72,48 @@ public enum VideoSubtitleTimeline {
         return time < cue.end ? cue : nil
     }
 
+    private enum BreakKind { case sentence, clause, comma }
+
     private struct CaptionBoundary {
         let end: String.Index
-        let endsSentence: Bool
+        let width: Int
+        let kind: BreakKind
     }
+
+    private struct CaptionCut {
+        let end: String.Index
+        let fraction: Double
+        let cost: Double
+        let isComma: Bool
+    }
+
+    private typealias CaptionText = (source: String, translation: String)
+    private static let preferredCaptionWidth = 72
 
     /// Derive display and export timing without changing the saved recognition intervals.
     public static func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
         let duration = cue.end - cue.start
         guard duration.isFinite, duration > 0 else { return [cue] }
-        let source = playbackRanges(in: cue.source)
-        let translation = playbackRanges(in: cue.translation)
+        let source = sentenceRanges(in: cue.source)
+        let translation = sentenceRanges(in: cue.translation)
         let fewer = min(source.count, translation.count)
         let more = max(source.count, translation.count)
         // Pair one sentence from each language when possible. Group at most two on the
         // longer side. When the boundaries differ substantially, allow single-language
         // parts instead of cutting a sentence or repeating it to fill an empty slot.
-        let count = fewer == 0 ? more : max(fewer, (more + 1) / 2)
+        let groupCount = fewer == 0 ? more : max(fewer, (more + 1) / 2)
+        guard groupCount > 0 else { return [cue] }
+        let originals = groupedParts(cue.source, ranges: source, count: groupCount)
+        let translations = groupedParts(cue.translation, ranges: translation, count: groupCount)
+        // Shorten after pairing sentences, so a naturally shorter translation cannot
+        // cause already identified clauses in a long source to be merged again.
+        let captions = zip(originals, translations).flatMap { source, translation in
+            shorten((source, translation))
+        }
+        let count = captions.count
         guard count > 1, duration >= Double(count) / 1_000 else { return [cue] }
-        let originals = groupedParts(cue.source, ranges: source, count: count)
-        let translations = groupedParts(cue.translation, ranges: translation, count: count)
-        let timingText = source.count >= count ? originals : translations
-        let weights = timingText.map { Double(captionWidth($0)) }
+        let useSourceTiming = captions.allSatisfy { !$0.source.isEmpty }
+        let weights = captions.map { Double(captionWidth(useSourceTiming ? $0.source : $0.translation)) }
         let total = weights.reduce(0, +)
         let minimum = max(0.001, min(0.65, duration / Double(count) / 2))
         var elapsedWeight = 0.0, start = cue.start
@@ -105,7 +125,7 @@ public enum VideoSubtitleTimeline {
                 : min(cue.end - Double(remaining) * minimum, max(start + minimum, estimatedEnd))
             defer { start = end }
             return VideoSubtitleCue(id: cue.id, start: start, end: end,
-                                    source: originals[index], translation: translations[index])
+                                    source: captions[index].source, translation: captions[index].translation)
         }
     }
 
@@ -114,35 +134,101 @@ public enum VideoSubtitleTimeline {
     }
 
     static func sentenceRanges(in text: String) -> [Range<String.Index>] {
-        textRanges(in: text, boundaries: captionBoundaries(in: text).filter(\.endsSentence))
-    }
-
-    private static func playbackRanges(in text: String) -> [Range<String.Index>] {
-        let boundaries = captionBoundaries(in: text)
-        let sentences = textRanges(in: text, boundaries: boundaries.filter(\.endsSentence))
-        var clauses = boundaries.lazy.filter { !$0.endsSentence }.makeIterator()
-        var clause = clauses.next()
-        return sentences.flatMap { sentence -> [Range<String.Index>] in
-            var cuts: [CaptionBoundary] = []
-            while let next = clause, next.end < sentence.upperBound {
-                if next.end > sentence.lowerBound { cuts.append(next) }
-                clause = clauses.next()
-            }
-            guard !cuts.isEmpty, captionWidth(String(text[sentence])) > 96 else { return [sentence] }
-            return textRanges(in: text, within: sentence, boundaries: cuts)
-        }
-    }
-
-    private static func textRanges(in text: String, within range: Range<String.Index>? = nil,
-                                   boundaries: [CaptionBoundary]) -> [Range<String.Index>] {
-        let range = range ?? text.startIndex..<text.endIndex
-        let positions = [range.lowerBound] + boundaries.map(\.end) + [range.upperBound]
+        let positions = [text.startIndex]
+            + captionBoundaries(in: text).filter { $0.kind == .sentence }.map(\.end)
+            + [text.endIndex]
         return zip(positions, positions.dropFirst()).compactMap { start, end in
             let span = text[start..<end]
             guard let first = span.firstIndex(where: { !$0.isWhitespace }),
                   let last = span.lastIndex(where: { !$0.isWhitespace }) else { return nil }
             return first..<text.index(after: last)
         }
+    }
+
+    private static func shorten(_ caption: CaptionText) -> [CaptionText] {
+        var remaining = [caption]
+        var parts: [CaptionText] = []
+        while let next = remaining.popLast() {
+            let sourceWidth = captionWidth(next.source)
+            let translationWidth = captionWidth(next.translation)
+            guard max(sourceWidth, translationWidth) > preferredCaptionWidth,
+                  let cuts = clauseCuts(in: next, sourceWidth: sourceWidth, translationWidth: translationWidth) else {
+                parts.append(next)
+                continue
+            }
+            let (firstSource, restSource) = split(next.source, at: cuts.source)
+            let (firstTranslation, restTranslation) = split(next.translation, at: cuts.translation)
+            remaining.append((restSource, restTranslation))
+            remaining.append((firstSource, firstTranslation))
+        }
+        return parts
+    }
+
+    private static func clauseCuts(in caption: CaptionText, sourceWidth: Int, translationWidth: Int)
+        -> (source: String.Index?, translation: String.Index?)? {
+        let isBilingual = sourceWidth > 0 && translationWidth > 0
+        let source = cutOptions(in: caption.source, width: sourceWidth, allowsComma: isBilingual)
+        let translation = cutOptions(in: caption.translation, width: translationWidth, allowsComma: isBilingual)
+        if sourceWidth == 0, let cut = translation.first { return (nil, cut.end) }
+        if translationWidth == 0, let cut = source.first { return (cut.end, nil) }
+
+        let sourceTokens = alignmentTokens(in: caption.source)
+        let translationTokens = alignmentTokens(in: caption.translation)
+        let sharedTokens = sourceTokens.compactMap { token, sourceEnd in
+            translationTokens[token].map { (sourceEnd, $0) }
+        }
+        var best: (String.Index, String.Index)?
+        var bestScore = Double.infinity
+        for first in source {
+            for second in translation {
+                let drift = abs(first.fraction - second.fraction)
+                // Both languages need a meaningful boundary at roughly the same point.
+                let tolerance = first.isComma && second.isComma ? 0.17 : 0.22
+                guard drift <= tolerance, sharedTokens.allSatisfy({ sourceEnd, translationEnd in
+                    (sourceEnd <= first.end) == (translationEnd <= second.end)
+                }) else { continue }
+                let score = first.cost + second.cost + drift * 1.5
+                if score < bestScore {
+                    best = (first.end, second.end)
+                    bestScore = score
+                }
+            }
+        }
+        guard let best else { return nil }
+        return (best.0, best.1)
+    }
+
+    private static let alignmentTokenPattern = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]+|[A-Za-z]+[0-9][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*|[0-9]+(?:[.,:/][0-9]+)*%?)(?![A-Za-z0-9])"#
+    )
+
+    private static func alignmentTokens(in text: String) -> [String: String.Index] {
+        let span = text.startIndex..<text.endIndex
+        let matches = alignmentTokenPattern?.matches(in: text, range: NSRange(span, in: text)) ?? []
+        let ranges = matches.compactMap { Range($0.range, in: text) }
+        // A repeated token cannot reliably tell us which occurrence matches.
+        return Dictionary(grouping: ranges, by: { String(text[$0]).lowercased() }).compactMapValues { ranges in
+            ranges.count == 1 ? ranges[0].upperBound : nil
+        }
+    }
+
+    private static func cutOptions(in text: String, width: Int, allowsComma: Bool) -> ArraySlice<CaptionCut> {
+        return captionBoundaries(in: text).compactMap { boundary -> CaptionCut? in
+            let isComma = boundary.kind == .comma
+            let minimum = max(8, min(isComma ? 20 : 14, width / 4))
+            guard boundary.width >= minimum, width - boundary.width >= minimum,
+                  allowsComma || !isComma else { return nil }
+            let fraction = Double(boundary.width) / Double(width)
+            let penalty = isComma ? 0.36 : 0
+            return CaptionCut(end: boundary.end, fraction: fraction, cost: abs(fraction - 0.5) + penalty,
+                              isComma: isComma)
+        }.sorted { $0.cost < $1.cost }.prefix(12)
+    }
+
+    private static func split(_ text: String, at index: String.Index?) -> (String, String) {
+        guard let index else { return ("", "") }
+        return (text[..<index].trimmingCharacters(in: .whitespacesAndNewlines),
+                text[index...].trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func groupedParts(_ text: String, ranges: [Range<String.Index>], count: Int) -> [String] {
@@ -164,6 +250,7 @@ public enum VideoSubtitleTimeline {
     ]
 
     private static func captionBoundaries(in text: String) -> [CaptionBoundary] {
+        guard !text.isEmpty else { return [] }
         let strongStops = "!?。！？؟۔।॥"
         let continuingStops = strongStops + ".…"
         let tokenizer = NLTokenizer(unit: .sentence)
@@ -173,8 +260,10 @@ public enum VideoSubtitleTimeline {
         })
         var closingMarks: [Character] = []
         var boundaries: [CaptionBoundary] = []
+        var width = 0
         for index in text.indices {
             let character = text[index]
+            width += character.isASCII ? 1 : 2
             let end = text.index(after: index)
             if character == closingMarks.last {
                 // A curly apostrophe within a word is not the end of a quotation.
@@ -192,8 +281,11 @@ public enum VideoSubtitleTimeline {
             let endsSentence = (strongStops.contains(character) && !continuingStops.contains(text[end])
                 && (!character.isASCII || !text[end].isASCII || text[end].isWhitespace || sentenceEnds.contains(index)))
                 || (character == "." && sentenceEnds.contains(index) && isFullStop(in: text, at: index))
-            guard endsSentence || isClauseBoundary(in: text, at: index, after: end) else { continue }
-            boundaries.append(.init(end: end, endsSentence: endsSentence))
+            if endsSentence {
+                boundaries.append(.init(end: end, width: width, kind: .sentence))
+            } else if let kind = clauseBreak(in: text, at: index, after: end) {
+                boundaries.append(.init(end: end, width: width, kind: kind))
+            }
         }
         return boundaries
     }
@@ -205,16 +297,38 @@ public enum VideoSubtitleTimeline {
         return !(precedingWord.count == 1 && precedingWord.first?.isASCII == true) && !abbreviations.contains(precedingWord)
     }
 
-    private static func isClauseBoundary(in text: String, at index: String.Index, after end: String.Index) -> Bool {
-        if ";；".contains(text[index]) { return true }
-        guard "，、,".contains(text[index]) else { return false }
+    private static let clauseEndings = [
+        "ですが", "ますが", "でしたが", "ましたが", "けれども", "けれど", "けど", "ので", "のに", "ていて", "ており",
+        "からいって", "から言って", "から見ると", "からすると", "については", "からこそ", "代わりに", "じゃなくて",
+        "しまうと", "ちゃうと", "なら", "来说", "來說", "来看", "來看", "而言", "的话", "的話", "的时候", "的時候"
+    ]
+    private static let clauseStarts = [
+        "但是", "不过", "不過", "所以", "因此", "然后", "然後", "而且", "然而", "同时", "同時", "接下来", "接下來",
+        "而是", "反而", "或者", "取而代之", "もしくは", "あるいは", "それとも", "その一方", "一方で",
+        "but ", "whereas ", "although ", "which means ", "so that "
+    ]
+    private static let phraseSeparators = "、，,。.!?！？"
+
+    private static func clauseBreak(in text: String, at index: String.Index, after end: String.Index) -> BreakKind? {
+        if ";；".contains(text[index]) { return .clause }
+        guard "，、,".contains(text[index]) else { return nil }
         let left = text[..<index]
         let right = text[end...].drop(while: \.isWhitespace)
-        // Ordinary commas may be list separators or wrap an insertion inside a sentence.
-        return ["ですが", "ますが", "でしたが", "ましたが", "けれども", "けれど", "けど", "ので", "のに", "ていて", "ており"]
-            .contains(where: left.hasSuffix)
-            || ["但是", "不过", "不過", "所以", "因此", "然后", "然後", "而且", "然而", "同时", "同時", "接下来", "接下來"]
-            .contains(where: right.hasPrefix)
+        if left.last?.isNumber == true, text[end].isNumber { return nil }
+        if clauseEndings.contains(where: left.hasSuffix) || clauseStarts.contains(where: right.hasPrefix) {
+            return .clause
+        }
+        // A translation can reorder the main clause and a list of purposes. Keep
+        // parallel list items together when the punctuation offers no stronger match.
+        if let ending = ["ように", "たり"].first(where: left.hasSuffix) {
+            let followsParallelItem = left.lastIndex(where: { phraseSeparators.contains($0) })
+                .map { left[..<$0].hasSuffix(ending) } ?? false
+            let precedesParallelItem = right.prefix(while: { !phraseSeparators.contains($0) }).hasSuffix(ending)
+            if followsParallelItem || precedesParallelItem { return nil }
+        }
+        // An ordinary comma can mark a sustained phrase, but may also be part of a list.
+        // Use it as a timed break only with a nearby break in the other language.
+        return .comma
     }
 
     /// Main-window reading context remains visible in gaps; overlays use activeCue.

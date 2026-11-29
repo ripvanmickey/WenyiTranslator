@@ -176,6 +176,23 @@ struct MediaWorkspaceTests {
         #expect(parts.map(\.source) == zip(source, translation).map { $0 + "\n" + $1 })
     }
 
+    @Test func longSourceUsesPairedClauseInAShorterTranslation() throws {
+        let source = ["操作に必要な距離の短さと運転席からの見やすさからいって、",
+                      "各スイッチはひと目で位置が分かるよう同じ高さに揃えてあります。"]
+        let translation = ["从操作距离和驾驶座视野来说，", "开关都设在同一高度，方便一眼找到。"]
+        let cue = VideoSubtitleCue(id: 0, start: 73.076, end: 82.284,
+            source: source.joined(), translation: translation.joined())
+        let playback = VideoSubtitleTimeline.playbackParts(for: cue)
+        #expect(playback.map(\.source) == source)
+        #expect(playback.map(\.translation) == translation)
+        let srt = VideoSubtitleTimeline.srt([cue])
+        let exported = try VideoSubtitleTimeline.parse(Data(srt.utf8))
+        #expect(exported.map(\.source) == zip(source, translation).map { $0 + "\n" + $1 })
+        #expect(srt.contains("00:01:13,076 --> "))
+        #expect(srt.contains(" --> 00:01:22,284"))
+        #expect(exported.first?.end == exported.last?.start)
+    }
+
     @Test(arguments: [
         "During the first review of the winter test data by Dr. Smith at the proving ground our team found several inconsistencies.",
         "試験チームで過去十年間の全データを読み返した技術担当者は「この数値はもう一度測り直してください。」と現場スタッフに報告書の欄外で丁寧に伝えました。",
