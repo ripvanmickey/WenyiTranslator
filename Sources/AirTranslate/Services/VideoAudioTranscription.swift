@@ -13,12 +13,12 @@ actor VideoAudioTranscription {
         return URLSession(configuration: configuration)
     }()
 
-    func prepareRanges(_ file: URL) async throws -> [VideoAudioRange] {
+    func prepareRanges(_ file: URL) async throws -> (ranges: [VideoAudioRange], usedVoiceDetection: Bool) {
         let asset = AVURLAsset(url: file)
         let duration = try await validatedDuration(asset)
-        let ranges = try await speechRanges(asset, duration: duration)
+        let (ranges, usedVoiceDetection) = try await speechRanges(asset, duration: duration)
         guard !ranges.isEmpty else { throw VideoPreloadProblem(message: AppText.ui("音轨中未检测到可用语音。", "No usable speech was detected in the audio.", "音声に認識できる発話がありません。")) }
-        return ranges.map { .init(start: $0.lowerBound, end: $0.upperBound) }
+        return (ranges.map { .init(start: $0.lowerBound, end: $0.upperBound) }, usedVoiceDetection)
     }
 
     /// Each completed phrase is delivered immediately; media intervals stay fixed on resume.
@@ -51,7 +51,7 @@ actor VideoAudioTranscription {
         } else { worker = nil }
         defer { worker?.stop() }
         if let worker { try await worker.start() }
-        try await VideoSubtitleProgressivePipeline.run(ranges: ranges, from: startIndex) { index, range in
+        try await VideoSubtitleProgressivePipeline.runTimed(ranges: ranges, from: startIndex) { index, range in
             if let worker {
                 return try await worker.transcribe(asset, range: range, index: index, directory: file.deletingLastPathComponent())
             }
@@ -67,7 +67,7 @@ actor VideoAudioTranscription {
             try Task.checkCancellation()
             guard exporter.status == .completed else { throw VideoSubtitleError.invalidAudio }
             if engine == .gemini {
-                return try await GeminiVideoTranscription.transcribe(clip, language: language, key: key, session: self.session)
+                return .init(text: try await GeminiVideoTranscription.transcribe(clip, language: language, key: key, session: self.session))
             }
             return try await self.request(clip, language: language, key: key)
         } consume: { cue, done, total in
@@ -83,7 +83,7 @@ actor VideoAudioTranscription {
         return duration
     }
 
-    private func request(_ file: URL, language: LanguageOption, key: String) async throws -> String {
+    private func request(_ file: URL, language: LanguageOption, key: String) async throws -> VideoAudioRecognition {
         let audio = try Data(contentsOf: file)
         guard audio.count < 24_000_000 else { throw VideoPreloadProblem(message: AppText.ui("音轨片段超过上传上限。", "The audio segment exceeds the upload limit.", "音声区間がアップロード上限を超えています。")) }
         let boundary = "Wenyi-" + UUID().uuidString
@@ -91,8 +91,10 @@ actor VideoAudioTranscription {
         func field(_ name: String, _ value: String) {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
         }
-        field("model", "gpt-transcribe")
-        field("languages[]", String(language.id.prefix(2)))
+        field("model", "whisper-1")
+        field("language", String(language.id.prefix(2)))
+        field("response_format", "verbose_json")
+        field("timestamp_granularities[]", "word")
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8))
         body.append(audio); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/transcriptions")!)
@@ -104,11 +106,26 @@ actor VideoAudioTranscription {
         guard (200..<300).contains(http.statusCode) else {
             throw VideoPreloadProblem(message: AppText.ui("OpenAI 音轨识别失败（\(http.statusCode)）。请检查 API 密钥、额度和网络。", "OpenAI audio recognition failed (\(http.statusCode)). Check your API key, quota, and network.", "OpenAI 音声認識に失敗しました（\(http.statusCode)）。API キー、利用枠、ネットワークを確認してください。"))
         }
-        struct Response: Decodable { let text: String }
-        return try JSONDecoder().decode(Response.self, from: data).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try Self.decodeTimedOpenAITranscript(data)
     }
 
-    private func speechRanges(_ asset: AVAsset, duration: Double) async throws -> [ClosedRange<Double>] {
+    static func decodeTimedOpenAITranscript(_ data: Data) throws -> VideoAudioRecognition {
+        struct Response: Decodable {
+            struct Word: Decodable {
+                let word: String
+                let start: Double
+                let end: Double
+            }
+            let text: String
+            let words: [Word]?
+        }
+        let response = try JSONDecoder().decode(Response.self, from: data)
+        return .init(text: response.text, words: (response.words ?? []).map {
+            .init(text: $0.word, start: $0.start, end: $0.end)
+        })
+    }
+
+    private func speechRanges(_ asset: AVAsset, duration: Double) async throws -> (ranges: [ClosedRange<Double>], usedVoiceDetection: Bool) {
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw VideoSubtitleError.invalidAudio }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -116,28 +133,66 @@ actor VideoAudioTranscription {
             AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false
         ])
+        guard reader.canAdd(output) else { throw VideoSubtitleError.invalidAudio }
         reader.add(output)
         guard reader.startReading() else { throw VideoSubtitleError.invalidAudio }
         defer { reader.cancelReading() }
         var energies: [Double] = [], sum = 0.0, count = 0
+        let voiceFrameSize = 512
+        var detector = try? SileroSpeechDetector()
+        var probabilities: [Float] = [], voiceFrame: [Float] = []
+        voiceFrame.reserveCapacity(voiceFrameSize)
+        var audioStart: Double?
+
+        func consumeVoiceFrame() {
+            guard let currentDetector = detector else { return }
+            do {
+                probabilities.append(try currentDetector.probability(voiceFrame))
+            } catch {
+                detector = nil
+                probabilities.removeAll()
+            }
+            voiceFrame.removeAll(keepingCapacity: true)
+        }
+
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
             guard let buffer = CMSampleBufferGetDataBuffer(sample) else { continue }
             let length = CMBlockBufferGetDataLength(buffer)
-            var data = Data(count: length)
-            let status = data.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+            guard length > 0 else { continue }
+            if audioStart == nil {
+                let timestamp = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                if timestamp.isFinite { audioStart = min(duration, max(0, timestamp)) }
+            }
+            guard length.isMultiple(of: MemoryLayout<Float>.stride) else { throw VideoSubtitleError.invalidAudio }
+            var samples = [Float](repeating: 0, count: length / MemoryLayout<Float>.stride)
+            let status = samples.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
             guard status == noErr else { throw VideoSubtitleError.invalidAudio }
-            data.withUnsafeBytes { bytes in
-                for index in 0..<(length / 4) {
-                    let sample = bytes.loadUnaligned(fromByteOffset: index * 4, as: Float.self)
-                    sum += Double(sample * sample); count += 1
-                    if count == 320 { energies.append(sqrt(sum / 320)); sum = 0; count = 0 }
+            for value in samples {
+                sum += Double(value * value); count += 1
+                if count == 320 { energies.append(sqrt(sum / 320)); sum = 0; count = 0 }
+                if detector != nil {
+                    voiceFrame.append(value)
+                    if voiceFrame.count == voiceFrameSize { consumeVoiceFrame() }
                 }
             }
         }
         guard reader.status == .completed else { throw VideoSubtitleError.invalidAudio }
         if count > 0 { energies.append(sqrt(sum / Double(count))) }
-        return VideoSpeechSegmentation.ranges(energies: energies, frameDuration: 0.02, duration: duration)
+        if !voiceFrame.isEmpty {
+            voiceFrame.append(contentsOf: repeatElement(0, count: voiceFrameSize - voiceFrame.count))
+            consumeVoiceFrame()
+        }
+        let offset = audioStart ?? 0
+        let audioDuration = duration - offset
+        let ranges: [ClosedRange<Double>]
+        let usedVoiceDetection = detector != nil
+        if usedVoiceDetection {
+            ranges = VideoSpeechSegmentation.ranges(probabilities: probabilities, frameDuration: Double(voiceFrameSize) / 16_000, duration: audioDuration)
+        } else {
+            ranges = VideoSpeechSegmentation.ranges(energies: energies, frameDuration: 0.02, duration: audioDuration)
+        }
+        return (ranges.map { ($0.lowerBound + offset)...min(duration, $0.upperBound + offset) }, usedVoiceDetection)
     }
 }
 

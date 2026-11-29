@@ -57,7 +57,12 @@ def main():
             raise RuntimeError('Invalid PCM samples')
         with contextlib.redirect_stdout(sys.stderr):
             result = model.generate(mx.array(samples), language=language, verbose=False)
-        emit({'type': 'text', 'id': request['id'], 'text': result.text.strip()})
+        words = [
+            {'text': token.text, 'start': float(token.start), 'end': float(token.end)}
+            for sentence in getattr(result, 'sentences', ())
+            for token in sentence.tokens
+        ]
+        emit({'type': 'text', 'id': request['id'], 'text': result.text.strip(), 'words': words})
 
 if __name__ == '__main__':
     try:

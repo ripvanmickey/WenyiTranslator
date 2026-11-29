@@ -250,7 +250,10 @@ public enum VideoSubtitleReviewPipeline {
             let response = try await review(batch)
             try Task.checkCancellation()
             let changes = try batch.changes(from: response, in: document.cues)
-            for (index, source) in changes.sources { document.cues[index].source = source }
+            for (index, source) in changes.sources {
+                document.cues[index].source = source
+                document.cues[index].speechWords = nil
+            }
             let affected = Set(changes.sources.keys).union(changes.meanings.keys)
             let radius = mode == .advanced ? 6 : 3
             for index in affected.sorted() {

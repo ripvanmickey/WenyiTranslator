@@ -37,9 +37,12 @@ public struct VideoSubtitleCue: Codable, Identifiable, Equatable, Sendable {
     public var end: Double
     public var source: String
     public var translation: String
-    public init(id: Int, start: Double, end: Double, source: String, translation: String = "") {
+    public var speechWords: [VideoSubtitleWord]?
+    public init(id: Int, start: Double, end: Double, source: String, translation: String = "",
+                speechWords: [VideoSubtitleWord]? = nil) {
         self.id = id; self.start = start; self.end = end
         self.source = source; self.translation = translation
+        self.speechWords = speechWords
     }
 }
 
@@ -92,8 +95,10 @@ public enum VideoSubtitleTimeline {
 
     /// Derive display and export timing without changing the saved recognition intervals.
     public static func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
-        let duration = cue.end - cue.start
-        guard duration.isFinite, duration > 0 else { return [cue] }
+        let originalDuration = cue.end - cue.start
+        guard originalDuration.isFinite, originalDuration > 0 else { return [cue] }
+        let speech = speechEnvelope(for: cue)
+        let alignment = speech.flatMap { speechAlignment(for: cue.source, words: $0) }
         let source = sentenceRanges(in: cue.source)
         let translation = sentenceRanges(in: cue.translation)
         let fewer = min(source.count, translation.count)
@@ -107,26 +112,181 @@ public enum VideoSubtitleTimeline {
         let translations = groupedParts(cue.translation, ranges: translation, count: groupCount)
         // Shorten after pairing sentences, so a naturally shorter translation cannot
         // cause already identified clauses in a long source to be merged again.
-        let captions = zip(originals, translations).flatMap { source, translation in
+        let phrases = zip(originals, translations).flatMap { source, translation in
             shorten((source, translation))
         }
+        var sourceOffset = 0
+        let captions = phrases.flatMap { phrase in
+            defer { sourceOffset += timingLexical(phrase.source).count }
+            return captionBudgetParts(phrase, speechStarts: alignment?.starts, sourceOffset: sourceOffset)
+        }
+        if let alignment, let anchored = anchoredParts(captions, cueID: cue.id, alignment: alignment) {
+            return anchored
+        }
+        let firstStart = speech?.first?.start ?? cue.start
+        let lastEnd = speech?.last?.end ?? cue.end
+        let duration = lastEnd - firstStart
         let count = captions.count
-        guard count > 1, duration >= Double(count) / 1_000 else { return [cue] }
+        guard count > 0, duration >= Double(count) / 1_000 else {
+            var whole = cue
+            whole.start = firstStart
+            whole.end = lastEnd
+            return [whole]
+        }
+        if count == 1 {
+            var whole = cue
+            whole.start = firstStart
+            whole.end = lastEnd
+            return [whole]
+        }
         let useSourceTiming = captions.allSatisfy { !$0.source.isEmpty }
-        let weights = captions.map { Double(captionWidth(useSourceTiming ? $0.source : $0.translation)) }
+        let weights = captions.map { Double(max(1, captionWidth(useSourceTiming ? $0.source : $0.translation))) }
         let total = weights.reduce(0, +)
         let minimum = max(0.001, min(0.65, duration / Double(count) / 2))
-        var elapsedWeight = 0.0, start = cue.start
+        var elapsedWeight = 0.0, start = firstStart
         return (0..<count).map { index in
             elapsedWeight += weights[index]
-            let estimatedEnd = cue.start + duration * elapsedWeight / total
+            let estimatedEnd = firstStart + duration * elapsedWeight / total
             let remaining = count - index - 1
-            let end = remaining == 0 ? cue.end
-                : min(cue.end - Double(remaining) * minimum, max(start + minimum, estimatedEnd))
+            let end = remaining == 0 ? lastEnd
+                : min(lastEnd - Double(remaining) * minimum, max(start + minimum, estimatedEnd))
             defer { start = end }
             return VideoSubtitleCue(id: cue.id, start: start, end: end,
                                     source: captions[index].source, translation: captions[index].translation)
         }
+    }
+
+    private static func isSpokenCharacter(_ character: Character) -> Bool {
+        !character.isWhitespace && !character.isPunctuation
+    }
+
+    static func timingLexical(_ text: String) -> String {
+        text.filter(isSpokenCharacter)
+    }
+
+    private static func speechEnvelope(for cue: VideoSubtitleCue) -> [VideoSubtitleWord]? {
+        guard let words = cue.speechWords else { return nil }
+        let spoken = words.filter { $0.text.contains(where: isSpokenCharacter) }
+        guard let first = spoken.first, let last = spoken.last, last.end > first.start else { return nil }
+        var lastStart = cue.start, lastEnd = cue.start
+        for word in spoken {
+            guard word.start.isFinite, word.end.isFinite, word.start >= lastStart,
+                  word.end >= lastEnd, word.end >= word.start, word.end <= cue.end else { return nil }
+            lastStart = word.start
+            lastEnd = word.end
+        }
+        return spoken
+    }
+
+    private struct SpeechAlignment {
+        var starts: [Int: Double] = [:]
+        var ends: [Int: Double] = [:]
+    }
+
+    private static func speechAlignment(for source: String, words: [VideoSubtitleWord]) -> SpeechAlignment? {
+        let sourceCharacters = Array(timingLexical(source))
+        var alignment = SpeechAlignment()
+        var offset = 0
+        for word in words {
+            let text = timingLexical(word.text)
+            guard sourceCharacters[offset...].starts(with: text) else { return nil }
+            alignment.starts[offset] = word.start
+            offset += text.count
+            alignment.ends[offset] = word.end
+        }
+        return offset == sourceCharacters.count ? alignment : nil
+    }
+
+    private static func anchoredParts(_ captions: [CaptionText], cueID: Int,
+                                      alignment: SpeechAlignment) -> [VideoSubtitleCue]? {
+        var parts: [VideoSubtitleCue] = []
+        var offset = 0
+        for caption in captions {
+            let nextOffset = offset + timingLexical(caption.source).count
+            guard nextOffset > offset, let start = alignment.starts[offset],
+                  let spokenEnd = alignment.ends[nextOffset] else { return nil }
+            let end = min(spokenEnd, alignment.starts[nextOffset] ?? spokenEnd)
+            guard (end * 1_000).rounded() > (start * 1_000).rounded() else { return nil }
+            parts.append(.init(id: cueID, start: start, end: end, source: caption.source, translation: caption.translation))
+            offset = nextOffset
+        }
+        return parts.isEmpty ? nil : parts
+    }
+
+    private static func captionBudgetParts(_ caption: CaptionText, speechStarts: [Int: Double]?,
+                                           sourceOffset: Int) -> [CaptionText] {
+        let limit = chineseJapaneseLineLimit
+        let source = Array(caption.source), translation = Array(caption.translation)
+        guard source.count + translation.count > limit,
+              containsChineseOrJapanese(caption.source) || containsChineseOrJapanese(caption.translation) else {
+            return [caption]
+        }
+        let sourceCosts = readingBreakCosts(caption.source), translationCosts = readingBreakCosts(caption.translation)
+        var lexicalOffsets = [sourceOffset]
+        if speechStarts != nil {
+            for character in source {
+                lexicalOffsets.append(lexicalOffsets[lexicalOffsets.count - 1] + (isSpokenCharacter(character) ? 1 : 0))
+            }
+        }
+        var parts: [CaptionText] = []
+        var sourceStart = 0, translationStart = 0
+        while true {
+            let sourceLeft = source.count - sourceStart, translationLeft = translation.count - translationStart
+            let remaining = sourceLeft + translationLeft
+            guard remaining > limit else {
+                parts.append((String(source[sourceStart...]), String(translation[translationStart...])))
+                return parts
+            }
+            let screens = (remaining + limit - 1) / limit
+            let target = (remaining + screens - 1) / screens
+            let minimum = remaining - (screens - 1) * limit
+            var best = (source: 0, translation: 0, anchored: false, cost: Double.infinity)
+            for sourceCount in 0...min(limit, sourceLeft) {
+                let sourceEnd = sourceStart + sourceCount
+                let anchored = speechStarts.map { starts in
+                    lexicalOffsets[sourceEnd] > lexicalOffsets[sourceStart] && starts[lexicalOffsets[sourceEnd]] != nil
+                        && sourceEnd < source.count
+                } ?? true
+                let sourceFraction = Double(sourceEnd) / Double(max(1, source.count))
+                for translationCount in 0...min(limit - sourceCount, translationLeft) {
+                    let count = sourceCount + translationCount
+                    guard count > 0 else { continue }
+                    let translationEnd = translationStart + translationCount
+                    let translationFraction = Double(translationEnd) / Double(max(1, translation.count))
+                    let drift = source.isEmpty || translation.isEmpty ? 0 : abs(sourceFraction - translationFraction) * 18
+                    let missingSide = sourceLeft > 0 && translationLeft > 0 && (sourceCount == 0 || translationCount == 0)
+                    let cost = Double(sourceCosts[sourceEnd] + translationCosts[translationEnd] + abs(count - target)
+                        + (count < minimum ? limit : 0) + (missingSide ? 18 : 0)) + drift
+                    if (anchored && !best.anchored) || (anchored == best.anchored && cost < best.cost) {
+                        best = (sourceCount, translationCount, anchored, cost)
+                    }
+                }
+            }
+            let sourceEnd = sourceStart + best.source, translationEnd = translationStart + best.translation
+            parts.append((String(source[sourceStart..<sourceEnd]), String(translation[translationStart..<translationEnd])))
+            sourceStart = sourceEnd
+            translationStart = translationEnd
+        }
+    }
+
+    private static func readingBreakCosts(_ text: String) -> [Int] {
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        let wordEnds = Set(tokenizer.tokens(for: text.startIndex..<text.endIndex).map(\.upperBound))
+        return [0] + text.indices.map { index in
+            let end = text.index(after: index)
+            guard end < text.endIndex else { return 0 }
+            let character = text[index], next = text[end]
+            let insideASCIIWord = character.isASCII && next.isASCII
+                && (character.isLetter || character.isNumber) && (next.isLetter || next.isNumber)
+            if insideASCIIWord || openingLineMarks.contains(character) || closingLineMarks.contains(next) { return 24 }
+            if lineBreakMarks.contains(character), !(character.isASCII && next.isNumber) { return 0 }
+            return wordEnds.contains(end) || character.isWhitespace ? 4 : 10
+        }
+    }
+
+    private static func containsChineseOrJapanese(_ text: String) -> Bool {
+        text.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}]"#, options: .regularExpression) != nil
     }
 
     private static func captionWidth(_ text: String) -> Int {
@@ -153,8 +313,7 @@ public enum VideoSubtitleTimeline {
         let limit = chineseJapaneseLineLimit
         // Count Swift characters so punctuation, spaces and small kana each consume one position.
         var remaining = line.count
-        guard remaining > limit,
-              line.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}]"#, options: .regularExpression) != nil else {
+        guard remaining > limit, containsChineseOrJapanese(line) else {
             return line
         }
 
@@ -436,15 +595,22 @@ public enum VideoSubtitleTimeline {
             .sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
         var result: [VideoSubtitleCue] = []
         for cue in sorted {
-            if let last = result.last, last.source == cue.source, cue.start <= last.end + 0.05 {
+            if let last = result.last, last.source == cue.source, cue.start <= last.end + 0.05,
+               last.speechWords == nil, cue.speechWords == nil {
                 result[result.count - 1].end = max(last.end, cue.end)
                 continue
             }
             if let last = result.last, cue.start < last.end {
                 if cue.start <= last.start { result.removeLast() }
-                else { result[result.count - 1].end = cue.start }
+                else {
+                    result[result.count - 1].end = cue.start
+                    if last.speechWords?.contains(where: { $0.end > cue.start }) == true {
+                        result[result.count - 1].speechWords = nil
+                    }
+                }
             }
-            result.append(.init(id: result.count, start: cue.start, end: cue.end, source: cue.source, translation: cue.translation))
+            result.append(.init(id: result.count, start: cue.start, end: cue.end, source: cue.source,
+                                translation: cue.translation, speechWords: cue.speechWords))
         }
         return result
     }

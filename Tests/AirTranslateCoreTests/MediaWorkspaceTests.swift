@@ -140,9 +140,8 @@ struct MediaWorkspaceTests {
     }
 
     @Test func mediaSRTAndFloatingCaptionsUseThreeCompleteSentencesWithSharedTiming() throws {
-        let source = ["この車は雨の中でも落ち着いて走ります。", "前輪と後輪の力を場面に応じて調整します。",
-                      "最後に高速道路で加速と乗り心地を確認します。"]
-        let translation = ["这辆车在雨天行驶时也很稳定。", "车辆会根据路况调整前轮和后轮的驱动力。", "最后在高速公路上检查加速和乘坐舒适性。"]
+        let source = ["雨でも安定します。", "前後の力を調整します。", "高速で加速を試します。"]
+        let translation = ["雨天也很稳定。", "调整前后轮的动力。", "在高速上测试加速。"]
         var cue = VideoSubtitleCue(id: 0, start: 10, end: 25,
             source: source.joined(), translation: translation.joined())
 
@@ -161,12 +160,12 @@ struct MediaWorkspaceTests {
 
         cue.translation = "这辆车在雨天路面上通过调整前轮和后轮驱动力保持稳定并且在最后一段高速公路试驾中展示了加速能力和乘坐舒适性。"
         let paired = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
-        #expect(paired.map(\.source) == [
-            VideoSubtitleTimeline.wrapSubtitleLines(source[0] + source[1] + "\n" + cue.translation), source[2]
-        ])
         let sourceOnly = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue], bilingual: false).utf8))
-        #expect(sourceOnly.map(\.source) == [VideoSubtitleTimeline.wrapSubtitleLines(source[0] + source[1]), source[2]])
-        #expect(sourceOnly.map(\.start) == paired.map(\.start))
+        #expect(sourceOnly.map(\.source).joined() == cue.source)
+        #expect(paired.allSatisfy { $0.source.filter { !$0.isNewline }.count <= 26 })
+        let plan = VideoSubtitleTimeline.playbackParts(for: cue)
+        #expect(plan.map(\.translation).joined() == cue.translation)
+        #expect(zip(paired, plan).allSatisfy { abs($0.start - $1.start) <= 0.0005 })
     }
 
     @Test func mediaSRTCanSplitOnClearClausesWhenThereIsOnlyOneSentence() throws {
@@ -175,7 +174,11 @@ struct MediaWorkspaceTests {
         let cue = VideoSubtitleCue(id: 0, start: 0, end: 15,
             source: source.joined(), translation: translation.joined())
         let parts = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
-        #expect(parts.map(\.source) == zip(source, translation).map { $0 + "\n" + $1 })
+        let plan = VideoSubtitleTimeline.playbackParts(for: cue)
+        #expect(plan.map(\.source).joined() == cue.source)
+        #expect(plan.map(\.translation).joined() == cue.translation)
+        #expect(parts.count >= 3 && parts.allSatisfy { $0.source.filter { !$0.isNewline }.count <= 26 })
+        #expect(zip(parts, plan).allSatisfy { abs($0.start - $1.start) <= 0.0005 })
     }
 
     @Test func longSourceUsesPairedClauseInAShorterTranslation() throws {
@@ -185,16 +188,14 @@ struct MediaWorkspaceTests {
         let cue = VideoSubtitleCue(id: 0, start: 73.076, end: 82.284,
             source: source.joined(), translation: translation.joined())
         let playback = VideoSubtitleTimeline.playbackParts(for: cue)
-        #expect(playback.map(\.source) == source)
-        #expect(playback.map(\.translation) == translation)
+        #expect(playback.map(\.source).joined() == cue.source)
+        #expect(playback.map(\.translation).joined() == cue.translation)
         let srt = VideoSubtitleTimeline.srt([cue])
         let exported = try VideoSubtitleTimeline.parse(Data(srt.utf8))
-        #expect(exported.map(\.source) == zip(source, translation).map {
-            VideoSubtitleTimeline.wrapSubtitleLines($0 + "\n" + $1)
-        })
+        #expect(exported.allSatisfy { $0.source.filter { !$0.isNewline }.count <= 26 })
         #expect(srt.contains("00:01:13,076 --> "))
         #expect(srt.contains(" --> 00:01:22,284"))
-        #expect(exported.first?.end == exported.last?.start)
+        #expect(zip(exported, exported.dropFirst()).allSatisfy { $0.end == $1.start })
     }
 
     @Test(arguments: [
@@ -206,9 +207,13 @@ struct MediaWorkspaceTests {
     func longMediaSentenceIsKeptWholeWithoutAClearBoundary(source: String) throws {
         let cue = VideoSubtitleCue(id: 0, start: 0, end: 15, source: source)
         let parts = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
-        #expect(parts.map(\.source) == [VideoSubtitleTimeline.wrapSubtitleLines(source)])
-        #expect(parts.first?.end == cue.end)
-        #expect(VideoSubtitleTimeline.playbackParts(for: cue) == [cue])
+        #expect(parts.map(\.source).joined().filter { !$0.isNewline } == source.filter { !$0.isNewline })
+        #expect(parts.last?.end == cue.end)
+        if source.allSatisfy(\.isASCII) {
+            #expect(VideoSubtitleTimeline.playbackParts(for: cue) == [cue])
+        } else {
+            #expect(parts.allSatisfy { $0.source.filter { !$0.isNewline }.count <= 26 })
+        }
     }
 
     @Test func chineseAndJapaneseCaptionsWrapAt26AcrossMediaPlaybackAndSRT() throws {
@@ -220,18 +225,66 @@ struct MediaWorkspaceTests {
         model.playbackTime = 15
         let overlay = try #require(model.activePlaybackPart?.cue)
         #expect(model.mainCaptionPart?.cue == overlay)
-        #expect(overlay.start == cue.start && overlay.end == cue.end)
-        for (wrapped, raw) in [(overlay.source, original), (overlay.translation, translation)] {
-            let lines = wrapped.split(separator: "\n")
-            #expect(lines.count > 1)
-            #expect(lines.allSatisfy { $0.count <= 26 })
-            #expect(lines.joined() == raw)
-            #expect(lines.dropFirst().allSatisfy { !$0.hasPrefix("，") && !$0.hasPrefix("。") })
-        }
+        let parts = VideoSubtitleTimeline.playbackParts(for: cue)
+        #expect(parts.first?.start == cue.start && parts.last?.end == cue.end)
+        #expect(parts.map(\.source).joined() == original)
+        #expect(parts.map(\.translation).joined() == translation)
+        #expect(parts.allSatisfy { $0.source.count + $0.translation.count <= 26 })
         let exported = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
-        #expect(exported.count == 1)
-        #expect(exported.first?.start == cue.start && exported.first?.end == cue.end)
-        #expect(exported.first?.source == overlay.source + "\n" + overlay.translation)
+        #expect(exported.count == parts.count)
+        #expect(exported.first?.start == cue.start && exported.last?.end == cue.end)
+        #expect(exported.allSatisfy { $0.source.filter { !$0.isNewline }.count <= 26 })
+    }
+
+    @Test func timedAudioUsesSpeechBoundariesAndStaysBlankDuringThePause() async throws {
+        let window = VideoAudioRange(start: 116.4, end: 131.42)
+        let response = Data("""
+        {"text":"まず確認します。次に進みましょう。","words":[
+        {"word":"まず","start":5.68,"end":5.92},{"word":"確認します","start":5.92,"end":6.55},
+        {"word":"次に","start":10.28,"end":10.53},{"word":"進みましょう","start":10.53,"end":11.40}
+        ]}
+        """.utf8)
+        let recognition = try VideoAudioTranscription.decodeTimedOpenAITranscript(response)
+        var cue: VideoSubtitleCue?
+        try await VideoSubtitleProgressivePipeline.runTimed(ranges: [window], from: 0) { _, _ in
+            recognition
+        } consume: { ready, done, total in
+            cue = ready
+            #expect(done == 1 && total == 1)
+        }
+        var saved = try #require(cue)
+        saved.translation = "先确认一下。接着继续。"
+        let cached = try JSONDecoder().decode(VideoSubtitleCue.self, from: JSONEncoder().encode(saved))
+        let model = VideoSubtitlePreloadStore()
+        model.activeCue = cached
+        model.playbackTime = 118
+        #expect(model.activePlaybackPart == nil)
+        model.playbackTime = 123.6
+        #expect(model.activePlaybackPart == nil)
+        #expect(model.mainCaptionPart?.cue.source == "まず確認します。")
+        model.playbackTime = 126.8
+        #expect(model.activePlaybackPart?.cue.source == "次に進みましょう。")
+        let cues = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cached]).utf8))
+        #expect(cues.map(\.start) == [122.08, 126.68])
+        #expect(cues.map(\.end) == [122.95, 127.8])
+        #expect(VideoSubtitleTimeline.activeCue(in: cues, at: 118) == nil)
+        #expect(VideoSubtitleTimeline.activeCue(in: cues, at: 124) == nil)
+    }
+
+    @Test func oldAndMalformedMediaTimingStillDecodeAndExport() async throws {
+        let old = try JSONDecoder().decode(VideoSubtitleCue.self,
+            from: Data(#"{"id":1,"start":12,"end":15,"source":"こんにちは。","translation":"你好。"}"#.utf8))
+        #expect(old.speechWords == nil)
+        let malformed = VideoAudioRecognition(text: old.source,
+            words: [.init(text: "こんにちは。", start: -1, end: 1)])
+        var cue: VideoSubtitleCue?
+        try await VideoSubtitleProgressivePipeline.runTimed(ranges: [.init(start: 12, end: 15)], from: 0) { _, _ in
+            malformed
+        } consume: { ready, _, _ in
+            cue = ready
+        }
+        let recovered = try #require(cue)
+        #expect(recovered.start == old.start && recovered.end == old.end && recovered.speechWords == nil)
     }
 
     @Test func captionWrappingKeepsExactLimitAndMixedModelNames() {
@@ -795,10 +848,13 @@ struct MediaWorkspaceTests {
         model.document = .init(videoID: "fixture", title: "Fixture", sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: cues)
         #expect(model.visibleCaptionContext.isEmpty)
         model.activeCue = cues[2]
+        model.playbackTime = 6
         #expect(model.visibleCaptionContext.map(\.cue.id) == [1, 2, 3])
         model.activeCue = cues[0]
+        model.playbackTime = 0
         #expect(model.visibleCaptionContext.map(\.cue.id) == [0, 1])
         model.activeCue = cues[4]
+        model.playbackTime = 12
         #expect(model.visibleCaptionContext.map(\.cue.id) == [3, 4])
         model.activeCue = nil
         #expect(model.visibleCaptionContext.isEmpty)

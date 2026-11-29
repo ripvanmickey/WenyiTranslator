@@ -290,12 +290,24 @@ final class VideoSubtitlePreloadStore {
         return VideoSubtitleTimeline.mostRecentCue(in: document.cues, at: playbackTime - timingOffset)
     }
 
-    var activePlaybackPart: VideoSubtitlePlaybackPart? { activeCue.map(playbackPart) }
-    var mainCaptionPart: VideoSubtitlePlaybackPart? { mainCaptionCue.map(playbackPart) }
+    var activePlaybackPart: VideoSubtitlePlaybackPart? {
+        guard let cue = activeCue else { return nil }
+        let time = playbackTime - timingOffset
+        let parts = playbackParts(for: cue)
+        guard let index = parts.firstIndex(where: { $0.start <= time && time < $0.end }) else { return nil }
+        return .init(cue: parts[index], partIndex: index)
+    }
+
+    var mainCaptionPart: VideoSubtitlePlaybackPart? {
+        guard let cue = mainCaptionCue else { return nil }
+        let time = playbackTime - timingOffset
+        let parts = playbackParts(for: cue)
+        guard let index = parts.lastIndex(where: { $0.start <= time }) else { return nil }
+        return .init(cue: parts[index], partIndex: index)
+    }
 
     var visibleCaptionContext: [VideoSubtitlePlaybackPart] {
-        guard let cue = mainCaptionCue else { return [] }
-        let current = playbackPart(for: cue)
+        guard let cue = mainCaptionCue, let current = mainCaptionPart else { return [] }
         let parts = playbackParts(for: cue)
         guard let cues = document?.cues,
               let index = cues.firstIndex(where: { $0.id == cue.id }) else { return [current] }
@@ -313,13 +325,6 @@ final class VideoSubtitlePreloadStore {
             context.append(.init(cue: playbackParts(for: cues[index + 1])[0], partIndex: 0))
         }
         return context
-    }
-
-    private func playbackPart(for cue: VideoSubtitleCue) -> VideoSubtitlePlaybackPart {
-        let time = playbackTime - timingOffset
-        let parts = playbackParts(for: cue)
-        let index = parts.firstIndex { time < $0.end } ?? parts.count - 1
-        return .init(cue: parts[index], partIndex: index)
     }
 
     private func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
@@ -481,10 +486,10 @@ final class VideoSubtitlePreloadStore {
                     let result = try await VideoMediaTools.shared.audio(for: video, directory: folder)
                     if document == nil {
                         statusText = MediaLocalizedText("正在划分音轨片段，随后边识别边翻译…", "Segmenting audio, then recognizing and translating each phrase…", "音声を区切り、区間ごとに認識と翻訳を進めます…")
-                        let ranges = try await audio.prepareRanges(result.url)
+                        let detection = try await audio.prepareRanges(result.url)
                         document = .init(videoID: video.id, title: result.title, sourceLanguage: source.id,
                             targetLanguage: target.id, provider: providerKey, input: inputKey, cues: [],
-                            audioProgress: .init(ranges: ranges))
+                            audioProgress: .init(ranges: detection.ranges, usedVoiceDetection: detection.usedVoiceDetection))
                         if let document { try await cache.save(document) }
                     }
                     guard let checkpoint = document?.audioProgress else { throw VideoSubtitleError.invalidAudio }

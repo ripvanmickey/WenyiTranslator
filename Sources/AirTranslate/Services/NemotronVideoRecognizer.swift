@@ -16,6 +16,7 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
         let type: String
         let id: Int?
         let text: String?
+        let words: [VideoSubtitleWord]?
         let message: String?
     }
 
@@ -54,11 +55,11 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
     }
     deinit { stop() }
 
-    func transcribe(_ asset: AVAsset, range: VideoAudioRange, index: Int, directory: URL) async throws -> String {
+    func transcribe(_ asset: AVAsset, range: VideoAudioRange, index: Int, directory: URL) async throws -> VideoAudioRecognition {
         let file = directory.appendingPathComponent("nemotron-\(UUID().uuidString).f32")
         defer { try? FileManager.default.removeItem(at: file) }
         let pcm = try await Self.readPCM(asset, range: range)
-        guard !pcm.isEmpty else { return "" }
+        guard !pcm.isEmpty else { return .init(text: "") }
         try pcm.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         var request = try JSONSerialization.data(withJSONObject: ["id": index, "file": file.path])
@@ -66,7 +67,7 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
         try input.fileHandleForWriting.write(contentsOf: request)
         let reply = try await readReply(timeout: 120)
         guard reply.type == "text", reply.id == index, let text = reply.text else { throw VideoSubtitleError.invalidAudio }
-        return text
+        return .init(text: text, words: reply.words ?? [])
     }
 
     private func readReply(timeout: TimeInterval) async throws -> Reply {

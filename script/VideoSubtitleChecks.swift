@@ -65,6 +65,17 @@ struct VideoSubtitleChecks {
         }
         let paused = VideoSpeechSegmentation.ranges(energies: Array(repeating: 0.1, count: 40) + Array(repeating: 0, count: 50) + Array(repeating: 0.1, count: 40), frameDuration: 0.02, duration: 2.6)
         precondition(paused.count == 2 && paused[0].upperBound < paused[1].lowerBound)
+        var speechProbabilities = [Float](repeating: 0.05, count: 4_000)
+        speechProbabilities.replaceSubrange(3_600..<3_620, with: repeatElement(0.95, count: 20))
+        speechProbabilities.replaceSubrange(3_815..<3_835, with: repeatElement(0.95, count: 20))
+        let measuredSpeech = VideoSpeechSegmentation.ranges(probabilities: speechProbabilities, frameDuration: 0.032, duration: 128)
+        precondition(measuredSpeech == [115.2...115.84, 122.08...122.72])
+        precondition(!measuredSpeech.contains { $0.contains(118) })
+        let sustainedSpeech = VideoSpeechSegmentation.ranges(probabilities: Array(repeating: 0.9, count: 1_000), frameDuration: 0.032, duration: 32)
+        precondition(sustainedSpeech.count == 3 && sustainedSpeech.last?.upperBound == 32)
+        for (first, second) in zip(sustainedSpeech, sustainedSpeech.dropFirst()) {
+            precondition(first.upperBound == second.lowerBound && first.upperBound - first.lowerBound <= 15)
+        }
         try await progressiveChecks()
         try await sourceReviewChecks()
         try await advancedReviewChecks()
