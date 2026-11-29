@@ -35,7 +35,7 @@ enum AppText {
         }
     }
 
-    static var appName: String { ui("文译", "Wenyi", "文訳") }
+    static var appName: String { ui("闻译", "Wenyi", "聞訳") }
     static var appTagline: String {
         localized(
             english: "Live transcript translator",
@@ -351,10 +351,10 @@ enum AppText {
     static var openAIAPIKey: String { localized(english: "OpenAI API Key", korean: "OpenAI API 키", japanese: "OpenAI API キー", chineseSimplified: "OpenAI API 密钥") }
     static var openAIAPIKeyDescription: String {
         localized(
-            english: "Enter your API key in the app. 文译 stores it in macOS Keychain and uses it only for OpenAI audio translation and transcription.",
-            korean: "앱에서 API 키를 입력하세요. 文译는 키를 macOS Keychain에 저장하고 OpenAI 음성 번역과 원문 전사에만 사용합니다.",
-            japanese: "アプリでAPIキーを入力してください。文译はキーをmacOS Keychainに保存し、OpenAI音声翻訳と文字起こしにのみ使用します。",
-            chineseSimplified: "请在应用中输入 API 密钥。文译 会将密钥保存在 macOS 钥匙串 中，并且仅用于 OpenAI 语音翻译和转写。"
+            english: "Enter your API key in the app. Wenyi stores it in macOS Keychain and uses it only for OpenAI audio translation and transcription.",
+            korean: "앱에서 API 키를 입력하세요. Wenyi는 키를 macOS Keychain에 저장하고 OpenAI 음성 번역과 원문 전사에만 사용합니다.",
+            japanese: "アプリでAPIキーを入力してください。聞訳はキーをmacOS Keychainに保存し、OpenAI音声翻訳と文字起こしにのみ使用します。",
+            chineseSimplified: "请在应用中输入 API 密钥。闻译 会将密钥保存在 macOS 钥匙串 中，并且仅用于 OpenAI 语音翻译和转写。"
         )
     }
     static var openAIAPIKeyPlaceholder: String {
@@ -455,10 +455,10 @@ enum AppText {
     static var geminiAPIKey: String { localized(english: "Gemini API Key", korean: "Gemini API 키", japanese: "Gemini API キー", chineseSimplified: "Gemini API 密钥") }
     static var geminiAPIKeyDescription: String {
         localized(
-            english: "文译 stores this key in macOS Keychain and uses it for Gemini Live or selected Gemini speech output.",
-            korean: "文译는 이 키를 macOS Keychain에 저장하고 Gemini Live 또는 선택한 Gemini 음성 출력에 사용합니다.",
-            japanese: "文译はこのキーをmacOS Keychainに保存し、Gemini Liveまたは選択したGemini音声出力に使用します。",
-            chineseSimplified: "文译 会将此密钥存储在 macOS 钥匙串 中，并用于 Gemini Live 或所选 Gemini 语音输出。"
+            english: "Wenyi stores this key in macOS Keychain and uses it for Gemini Live or selected Gemini speech output.",
+            korean: "Wenyi는 이 키를 macOS Keychain에 저장하고 Gemini Live 또는 선택한 Gemini 음성 출력에 사용합니다.",
+            japanese: "聞訳はこのキーをmacOS Keychainに保存し、Gemini Liveまたは選択したGemini音声出力に使用します。",
+            chineseSimplified: "闻译 会将此密钥存储在 macOS 钥匙串 中，并用于 Gemini Live 或所选 Gemini 语音输出。"
         )
     }
     static var geminiAPIKeySaved: String {
@@ -525,10 +525,10 @@ enum AppText {
     }
     static var metaAPIKeyDescription: String {
         localized(
-            english: "文译 stores this key in macOS Keychain and uses it only for Meta Scribe.",
-            korean: "文译는 이 키를 macOS Keychain에 저장하고 Meta 스크라이브에만 사용합니다.",
-            japanese: "文译はこのキーをmacOS Keychainに保存し、Meta Scribeでのみ使用します。",
-            chineseSimplified: "文译 会将此密钥存储在 macOS 钥匙串 中，并且仅用于 Meta Scribe。"
+            english: "Wenyi stores this key in macOS Keychain and uses it only for Meta Scribe.",
+            korean: "Wenyi는 이 키를 macOS Keychain에 저장하고 Meta 스크라이브에만 사용합니다.",
+            japanese: "聞訳はこのキーをmacOS Keychainに保存し、Meta Scribeでのみ使用します。",
+            chineseSimplified: "闻译 会将此密钥存储在 macOS 钥匙串 中，并且仅用于 Meta Scribe。"
         )
     }
     static var replaceSavedMetaAPIKeyDescription: String {
@@ -952,10 +952,10 @@ enum AppText {
     }
     static var openAirTranslate: String {
         localized(
-            english: "Open 文译",
-            korean: "文译 열기",
-            japanese: "文译を開く",
-            chineseSimplified: "打开 文译"
+            english: "Open Wenyi",
+            korean: "Wenyi 열기",
+            japanese: "聞訳を開く",
+            chineseSimplified: "打开 闻译"
         )
     }
     static var mainWindow: String {
@@ -1032,10 +1032,10 @@ enum AppText {
     }
     static var quitAirTranslate: String {
         localized(
-            english: "Quit 文译",
-            korean: "文译 종료",
-            japanese: "文译を終了",
-            chineseSimplified: "退出 文译"
+            english: "Quit Wenyi",
+            korean: "Wenyi 종료",
+            japanese: "聞訳を終了",
+            chineseSimplified: "退出 闻译"
         )
     }
     static var both: String {
@@ -1480,9 +1480,9 @@ enum AppText {
     static var permissions: String { localized(english: "Permissions", korean: "권한", japanese: "権限", chineseSimplified: "权限") }
     static var permissionsHelp: String {
         localized(
-            english: "文译 needs Screen Recording, System Audio Recording, and Speech Recognition permission. After changing privacy settings, quit and relaunch the app.",
-            korean: "文译에는 화면 기록, 시스템 오디오 녹음, 음성 인식 권한이 필요합니다. 개인정보 보호 설정을 변경한 뒤 앱을 종료하고 다시 실행하세요.",
-            japanese: "文译には画面収録、システム音声の収録、音声認識の許可が必要です。設定を変更したらアプリを開き直してください。", chineseSimplified: "文译需要屏幕录制、系统音频录制和语音识别权限。更改隐私设置后，请退出并重新打开应用。"
+            english: "Wenyi needs Screen Recording, System Audio Recording, and Speech Recognition permission. After changing privacy settings, quit and relaunch the app.",
+            korean: "Wenyi에는 화면 기록, 시스템 오디오 녹음, 음성 인식 권한이 필요합니다. 개인정보 보호 설정을 변경한 뒤 앱을 종료하고 다시 실행하세요.",
+            japanese: "聞訳には画面収録、システム音声の収録、音声認識の許可が必要です。設定を変更したらアプリを開き直してください。", chineseSimplified: "闻译需要屏幕录制、系统音频录制和语音识别权限。更改隐私设置后，请退出并重新打开应用。"
         )
     }
     static var checkingScreenPermission: String {
@@ -1595,10 +1595,10 @@ enum AppText {
 
     static func autoDetectionLanguageChangeMessage(current: String, detected: String, target: String) -> String {
         localized(
-            english: "文译 was translating \(current) to \(target), then detected \(detected) after a pause. Start a new session to avoid mixing languages in the same transcript.",
-            korean: "文译가 \(current)에서 \(target)으로 번역하던 중, 잠시 멈춘 뒤 \(detected)이 감지되었습니다. 같은 기록에 언어가 섞이지 않도록 새 세션으로 시작하세요.",
-            japanese: "文译は\(current)から\(target)へ翻訳中でしたが、一時停止後に\(detected)を検出しました。同じ記録で言語が混ざらないよう、新しいセッションを開始してください。",
-            chineseSimplified: "文译 原本正在将\(current)翻译为\(target)，暂停后检测到\(detected)。请开始新会话，避免同一记录中混合语言。"
+            english: "Wenyi was translating \(current) to \(target), then detected \(detected) after a pause. Start a new session to avoid mixing languages in the same transcript.",
+            korean: "Wenyi가 \(current)에서 \(target)으로 번역하던 중, 잠시 멈춘 뒤 \(detected)이 감지되었습니다. 같은 기록에 언어가 섞이지 않도록 새 세션으로 시작하세요.",
+            japanese: "聞訳は\(current)から\(target)へ翻訳中でしたが、一時停止後に\(detected)を検出しました。同じ記録で言語が混ざらないよう、新しいセッションを開始してください。",
+            chineseSimplified: "闻译 原本正在将\(current)翻译为\(target)，暂停后检测到\(detected)。请开始新会话，避免同一记录中混合语言。"
         )
     }
 
@@ -1856,16 +1856,16 @@ enum AppText {
     }
     static var screenRecordingNotGranted: String {
         localized(
-            english: "macOS does not recognize Screen Recording access for this 文译 build. If it is already enabled, keep only the current app, toggle access once, then quit and relaunch 文译.",
-            korean: "macOS가 현재 文译 빌드의 화면 기록 권한을 인식하지 못합니다. 이미 허용했다면 현재 앱만 남기고 권한을 한 번 껐다 켠 뒤 文译를 종료하고 다시 실행하세요.",
-            japanese: "macOS がこのビルドの画面収録権限を認識していません。すでに許可している場合は現在のアプリだけを残し、権限を切り替えてから文译を開き直してください。", chineseSimplified: "macOS 未认可此版本文译的屏幕录制权限。如已开启，请仅保留当前应用，重新关闭并开启权限，然后退出并重新打开文译。"
+            english: "macOS does not recognize Screen Recording access for this Wenyi build. If it is already enabled, keep only the current app, toggle access once, then quit and relaunch Wenyi.",
+            korean: "macOS가 현재 Wenyi 빌드의 화면 기록 권한을 인식하지 못합니다. 이미 허용했다면 현재 앱만 남기고 권한을 한 번 껐다 켠 뒤 Wenyi를 종료하고 다시 실행하세요.",
+            japanese: "macOS がこのビルドの画面収録権限を認識していません。すでに許可している場合は現在のアプリだけを残し、権限を切り替えてから聞訳を開き直してください。", chineseSimplified: "macOS 未认可此版本闻译的屏幕录制权限。如已开启，请仅保留当前应用，重新关闭并开启权限，然后退出并重新打开闻译。"
         )
     }
     static var microphoneNotGranted: String {
         localized(
-            english: "macOS does not recognize Microphone access for this 文译 build. If it is already enabled, keep only the current app, toggle access once, then quit and relaunch 文译.",
-            korean: "macOS가 현재 文译 빌드의 마이크 권한을 인식하지 못합니다. 이미 허용했다면 현재 앱만 남기고 권한을 한 번 껐다 켠 뒤 文译를 종료하고 다시 실행하세요.",
-            japanese: "macOS がこのビルドのマイク権限を認識していません。すでに許可している場合は現在のアプリだけを残し、権限を切り替えてから文译を開き直してください。", chineseSimplified: "macOS 未认可此版本文译的麦克风权限。如已开启，请仅保留当前应用，重新关闭并开启权限，然后退出并重新打开文译。"
+            english: "macOS does not recognize Microphone access for this Wenyi build. If it is already enabled, keep only the current app, toggle access once, then quit and relaunch Wenyi.",
+            korean: "macOS가 현재 Wenyi 빌드의 마이크 권한을 인식하지 못합니다. 이미 허용했다면 현재 앱만 남기고 권한을 한 번 껐다 켠 뒤 Wenyi를 종료하고 다시 실행하세요.",
+            japanese: "macOS がこのビルドのマイク権限を認識していません。すでに許可している場合は現在のアプリだけを残し、権限を切り替えてから聞訳を開き直してください。", chineseSimplified: "macOS 未认可此版本闻译的麦克风权限。如已开启，请仅保留当前应用，重新关闭并开启权限，然后退出并重新打开闻译。"
         )
     }
     static var microphoneUnavailable: String {

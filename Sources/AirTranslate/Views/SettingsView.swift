@@ -1247,9 +1247,9 @@ enum SettingsCopy {
     static var apiKeysDetail: String { CredentialsCopy.pageDetail }
     static var audioDetail: String {
         AppText.localized(
-            english: "Choose where 文译 listens from.",
-            korean: "文译가 어떤 오디오를 들을지 선택합니다.",
-            japanese: "文译で使用する音声入力を選びます。", chineseSimplified: "选择文译的音频来源。"
+            english: "Choose where Wenyi listens from.",
+            korean: "Wenyi가 어떤 오디오를 들을지 선택합니다.",
+            japanese: "聞訳で使用する音声入力を選びます。", chineseSimplified: "选择闻译的音频来源。"
         )
     }
     static var outputDetail: String {
@@ -1414,9 +1414,9 @@ enum SettingsCopy {
     }
     static var openAIVoiceAgentModelNotice: String {
         AppText.localized(
-            english: "gpt-realtime-2.1 and 2.1-mini are voice-agent models for /v1/realtime. 文译 live interpretation uses gpt-realtime-translate on the translation endpoint.",
-            korean: "gpt-realtime-2.1과 2.1-mini는 /v1/realtime용 보이스 에이전트 모델입니다. 文译 실시간 통역은 번역 전용 엔드포인트의 gpt-realtime-translate를 사용합니다.",
-            japanese: "gpt-realtime-2.1 と 2.1-mini は /v1/realtime 用の音声エージェントモデルです。文译のライブ通訳は翻訳用エンドポイントの gpt-realtime-translate を使います。", chineseSimplified: "模型 gpt-realtime-2.1 和 2.1-mini 用于 /v1/realtime 语音交互；文译实时口译使用翻译接口的 gpt-realtime-translate。"
+            english: "gpt-realtime-2.1 and 2.1-mini are voice-agent models for /v1/realtime. Wenyi live interpretation uses gpt-realtime-translate on the translation endpoint.",
+            korean: "gpt-realtime-2.1과 2.1-mini는 /v1/realtime용 보이스 에이전트 모델입니다. Wenyi 실시간 통역은 번역 전용 엔드포인트의 gpt-realtime-translate를 사용합니다.",
+            japanese: "gpt-realtime-2.1 と 2.1-mini は /v1/realtime 用の音声エージェントモデルです。聞訳のライブ通訳は翻訳用エンドポイントの gpt-realtime-translate を使います。", chineseSimplified: "模型 gpt-realtime-2.1 和 2.1-mini 用于 /v1/realtime 语音交互；闻译实时口译使用翻译接口的 gpt-realtime-translate。"
         )
     }
     static var currentGPTRealtimeModel: String {
@@ -1442,9 +1442,9 @@ enum SettingsCopy {
     }
     static var openAIVoiceAgentModelsDetail: String {
         AppText.localized(
-            english: "Documented OpenAI Realtime voice-agent models. They are not used for 文译's live interpreter path yet.",
-            korean: "공식 문서에 등록된 OpenAI Realtime 보이스 에이전트 모델입니다. 아직 文译의 실시간 통역 경로에는 사용하지 않습니다.",
-            japanese: "OpenAI Realtime が公開している音声エージェントモデルです。文译のライブ通訳ではまだ使用していません。", chineseSimplified: "OpenAI 文档列出的实时语音交互模型，目前尚未用于文译的实时口译。"
+            english: "Documented OpenAI Realtime voice-agent models. They are not used for Wenyi's live interpreter path yet.",
+            korean: "공식 문서에 등록된 OpenAI Realtime 보이스 에이전트 모델입니다. 아직 Wenyi의 실시간 통역 경로에는 사용하지 않습니다.",
+            japanese: "OpenAI Realtime が公開している音声エージェントモデルです。聞訳のライブ通訳ではまだ使用していません。", chineseSimplified: "OpenAI 文档列出的实时语音交互模型，目前尚未用于闻译的实时口译。"
         )
     }
     static var geminiTranslationDetail: String {
@@ -1557,7 +1557,7 @@ enum SettingsCopy {
     }
     static var translatedSpeechModelDetail: String {
         AppText.localized(
-            english: "Choose how 文译 reads translated text in its Apple TranslationSession workflow, including text transcribed by STT providers: Apple system speech, Gemini 3.8 Flash / Flash-Lite TTS, or MAI Voice 2.1 / Flash through OpenRouter. Realtime speech-translation providers use their own audio output.",
+            english: "Choose how Wenyi reads translated text in its Apple TranslationSession workflow, including text transcribed by STT providers: Apple system speech, Gemini 3.8 Flash / Flash-Lite TTS, or MAI Voice 2.1 / Flash through OpenRouter. Realtime speech-translation providers use their own audio output.",
             korean: "Apple TranslationSession으로 텍스트를 번역하는 흐름(전사 제공자의 결과를 번역하는 경우 포함)에서 번역문을 읽을 음성을 선택합니다(Apple 시스템 음성, Gemini 3.8 Flash·Flash-Lite TTS 또는 OpenRouter의 MAI Voice 2.1·Flash). 실시간 음성 번역 제공자는 자체 오디오 출력을 사용합니다.",
             japanese: "Apple TranslationSessionでテキストを翻訳するフロー（音声認識プロバイダーの文字起こし結果を翻訳する場合を含む）で読み上げる音声を選択します（Appleシステム音声、Gemini 3.8 Flash / Flash-Lite TTS または OpenRouter の MAI Voice 2.1 / Flash）。リアルタイム音声翻訳プロバイダーは独自の音声出力を使用します。",
             chineseSimplified: "选择朗读译文的语音引擎：Apple 系统语音、Gemini TTS 或 MAI Voice。实时语音翻译服务使用自身的语音输出。"
@@ -1572,9 +1572,9 @@ enum SettingsCopy {
     }
     static var liveTranslationVolumeDetail: String {
         AppText.localized(
-            english: "Controls the translated speech 文译 plays in live translation modes.",
-            korean: "실시간 번역 모드에서 文译가 재생하는 번역 음성 크기를 조절합니다.",
-            japanese: "リアルタイム翻訳で読み上げる音声の音量を調整します。", chineseSimplified: "控制文译在实时翻译模式下朗读译文的音量。"
+            english: "Controls the translated speech Wenyi plays in live translation modes.",
+            korean: "실시간 번역 모드에서 Wenyi가 재생하는 번역 음성 크기를 조절합니다.",
+            japanese: "リアルタイム翻訳で読み上げる音声の音量を調整します。", chineseSimplified: "控制闻译在实时翻译模式下朗读译文的音量。"
         )
     }
     static var voiceOutputDisabledReason: String {
@@ -1824,7 +1824,7 @@ enum SettingsCopy {
         )
     }
     static var required: String { AppText.localized(english: "Required", korean: "필수", japanese: "必須", chineseSimplified: "必需") }
-    static var aboutAirTranslate: String { AppText.localized(english: "About 文译", korean: "文译 정보", japanese: "文译について", chineseSimplified: "关于文译") }
+    static var aboutAirTranslate: String { AppText.localized(english: "About Wenyi", korean: "Wenyi 정보", japanese: "聞訳について", chineseSimplified: "关于闻译") }
     static var version: String {
         AppText.localized(
             english: "Version",

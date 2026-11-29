@@ -1,4 +1,4 @@
-**1.16.12 (build 1283)** defaults Media to on-device Nemotron and Index online translation, adds a floating-caption width control, and aligns saved-record details to the top. [Release notes](docs/releases/1.16.12.md).
+**1.16.13 (build 1284)** breaks long media captions at complete sentences or clear clauses in the floating window and SRT exports. Exported SRT files default to `wenyi-<video title>.srt`. [Release notes](docs/releases/1.16.13.md).
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.12 (build 1283)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.13 (build 1284)
 </p>
 
 <p align="center">
@@ -106,7 +106,7 @@ On a fresh development Mac, prepare the runtime and libraries manually before pa
 
 ## Verification and limits
 
-Build 1283 passed signature and minimum macOS checks for 156 native components. Media tests checked the default options and reuse of cached subtitles. Startup on a Mac running macOS 14 remains unverified for this build.
+Media tests cover sentence and clause boundaries, bilingual timing, and SRT filenames. Startup on a Mac running macOS 14 remains unverified for this build.
 
 ```sh
 bash script/verify_caption_context_correction.sh

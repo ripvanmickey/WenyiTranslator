@@ -381,8 +381,11 @@ struct MediaWorkspaceTests {
         let original = InterfaceLocalization.shared.preference
         defer { InterfaceLocalization.shared.preference = original }
         let model = VideoSubtitlePreloadStore()
-        for language in [AppInterfaceLanguage.english, .japanese, .chineseSimplified] {
+        for (language, brand) in [(AppInterfaceLanguage.english, "Wenyi"), (.japanese, "聞訳"), (.chineseSimplified, "闻译")] {
             InterfaceLocalization.shared.preference = language
+            #expect(AppText.appName == brand)
+            #expect(AppText.openAirTranslate.contains(brand))
+            #expect(AppText.quitAirTranslate.contains(brand))
             let metrics = ConsoleLayoutMetrics.current
             let font = NSFont.systemFont(ofSize: 14, weight: .medium)
             let inputWidth = MainInputSelection.allCases.reduce(CGFloat(0)) { $0 + ($1.title as NSString).size(withAttributes: [.font: font]).width + 24 }

@@ -1,11 +1,11 @@
-**1.16.12（构建 1283）** 媒体默认使用本机 Nemotron 和 Index 在线翻译，支持自定义悬浮窗宽度，已保存记录的详情改为顶部对齐。[发布说明](docs/releases/1.16.12.md)。
+**1.16.13（构建 1284）** 媒体悬浮字幕和导出的 SRT 按完整句子或明确分句切分长字幕。SRT 默认命名为 `wenyi-视频标题.srt`。[发布说明](docs/releases/1.16.13.md)
 
 **1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
 
 **Build 1267：** 暂停 Azure／MAI、Nari 和 Jev，移除其配置入口。下方历史版本介绍中的相关配置不适用于当前构建。[变更说明](docs/paused-integrations.md)。
 
 <p align="center">
-  <a href="#安装与配置"><img src="./docs/readme-banner.svg" alt="文译 Wenyi｜实时语音转写、双语字幕与本地翻译" width="100%"></a>
+  <a href="#安装与配置"><img src="./docs/readme-banner.svg" alt="闻译 Wenyi｜实时语音转写、双语字幕与本地翻译" width="100%"></a>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.12（构建 1283）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.13（构建 1284）
 </p>
 
 <p align="center">
@@ -30,9 +30,9 @@
   <a href="#本地构建">本地构建</a>
 </p>
 
-文译可以把 Mac 正在播放的声音或麦克风语音转成实时字幕。看外语视频、听播客或开会时，可以同时显示原文和译文，也可以将转写保存下来继续编辑。
+闻译可以把 Mac 正在播放的声音或麦克风语音转成实时字幕。看外语视频、听播客或开会时，可以同时显示原文和译文，也可以将转写保存下来继续编辑。
 
-![文译在 macOS 27 上的主窗口，底部可切换 Mac 音频、麦克风和媒体](./docs/assets/wenyi-main-zh-CN.jpg)
+![闻译在 macOS 27 上的主窗口，底部可切换 Mac 音频、麦克风和媒体](./docs/assets/wenyi-main-zh-CN.jpg)
 
 ## 界面语言
 
@@ -64,7 +64,7 @@
 
 ## 致谢
 
-感谢哔哩哔哩 [Index-Translate 项目](https://github.com/bilibili/Index-Translate#inference) 免费开放翻译 API。使用 Index 在线翻译时，文译在 Mac 上识别语音，只将待译字幕文本发送给哔哩哔哩。首次安装默认使用 Nemotron。「本体模型」和「Index 在线翻译」均可选择识别引擎和管理模型。
+感谢哔哩哔哩 [Index-Translate 项目](https://github.com/bilibili/Index-Translate#inference) 免费开放翻译 API。使用 Index 在线翻译时，闻译在 Mac 上识别语音，只将待译字幕文本发送给哔哩哔哩。首次安装默认使用 Nemotron。「本体模型」和「Index 在线翻译」均可选择识别引擎和管理模型。
 
 ## 字幕记录
 
@@ -72,11 +72,11 @@
 
 ## 安装与配置
 
-从 [GitHub Releases](https://github.com/ripvanmickey/WenyiTranslator/releases/latest) 下载 ARM64 DMG。文译支持 Apple Silicon（M1 或以上）和 macOS 14.0 或以上，包括 macOS 27。
+从 [GitHub Releases](https://github.com/ripvanmickey/WenyiTranslator/releases/latest) 下载 ARM64 DMG。闻译支持 Apple Silicon（M1 或以上）和 macOS 14.0 或以上，包括 macOS 27。
 
-1. 打开 DMG，把「文译」拖入「应用程序」。
+1. 打开 DMG，把「闻译」拖入「应用程序」。
 2. 在「设置 → 通用」选择「本体模型」和语音识别引擎，按提示下载模型，并根据音频来源授予系统权限。
-3. 需要翻译时，先在 LM Studio 加载文本模型并启动本地 API。回到文译，配置服务地址（例如 `http://localhost:1235/v1`），读取模型列表并选择实际的模型 ID。只有本地服务开启身份验证时才需要填写密钥。也可在「处理模式」直接选择「Index 在线翻译（B 站免费开源）」，无需配置 LM Studio 或密钥。
+3. 需要翻译时，先在 LM Studio 加载文本模型并启动本地 API。回到闻译，配置服务地址（例如 `http://localhost:1235/v1`），读取模型列表并选择实际的模型 ID。只有本地服务开启身份验证时才需要填写密钥。也可在「处理模式」直接选择「Index 在线翻译（B 站免费开源）」，无需配置 LM Studio 或密钥。
 4. 点击「测试翻译」，然后选择原文和译文语言并开始监听。只看原文时可选「仅原文」。
 
 安装包使用临时签名，Apple 公证尚未完成。
@@ -106,7 +106,7 @@ Swift 主程序可独立编译。完整安装包还需要准备 Python/MLX 运�
 
 ## 验证与限制
 
-构建 1283 已通过签名和 156 个原生组件的最低系统版本检查。媒体回归验证了默认选项和已有字幕缓存的载入。本构建尚未在 macOS 14 实机验证启动。
+媒体回归覆盖句子和分句边界、双语字幕时间，以及 SRT 文件名。本构建尚未在 macOS 14 实机验证启动。
 
 ```sh
 bash script/verify_caption_context_correction.sh
@@ -118,5 +118,5 @@ bash script/verify_transcript_rename.sh
 
 ## 来源与许可
 
-文译基于 himomohi 开发的 [AirTranslate 1.16.0](https://github.com/himomohi/AirTranslate) 开发，保留上游 [Apache-2.0 LICENSE](./LICENSE) 和 [NOTICE](./NOTICE)。第三方 SDK、运行环境及模型分别适用各自许可，详见 [Swift SDK 来源](./Vendor/PROVENANCE.md)、[ASR 运行环境说明](./Resources/ASR-Runtime-Notices.md)、[livecaption 来源](./Resources/ASRProject/UPSTREAM.txt) 和 [多人识别组件许可](./Resources/MultitalkerNative/THIRD-PARTY-LICENSES.md)。livecaption 源码的单独许可仍需确认。
+闻译基于 himomohi 开发的 [AirTranslate 1.16.0](https://github.com/himomohi/AirTranslate) 开发，保留上游 [Apache-2.0 LICENSE](./LICENSE) 和 [NOTICE](./NOTICE)。第三方 SDK、运行环境及模型分别适用各自许可，详见 [Swift SDK 来源](./Vendor/PROVENANCE.md)、[ASR 运行环境说明](./Resources/ASR-Runtime-Notices.md)、[livecaption 来源](./Resources/ASRProject/UPSTREAM.txt) 和 [多人识别组件许可](./Resources/MultitalkerNative/THIRD-PARTY-LICENSES.md)。livecaption 源码的单独许可仍需确认。
 

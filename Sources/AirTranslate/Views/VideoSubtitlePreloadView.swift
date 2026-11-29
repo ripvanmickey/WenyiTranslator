@@ -403,7 +403,7 @@ private struct VideoSubtitleOverlayView: View {
                             showsTranslation: model.showsTranslation && style.mode != .original)
                         UnifiedFloatingCaptionBlock(source: text.source, translation: text.translation, style: style)
                     } else {
-                        Text(model.isConnected ? (model.isAd ? AppText.ui("广告播放中", "Ad playing", "広告再生中") : AppText.ui("等待当前时间段的字幕…", "Waiting for captions at this position…", "現在の区間の字幕を待機中…")) : AppText.ui("请在文译中连接浏览器", "Connect your browser in Wenyi.", "文訳でブラウザに接続してください。"))
+                        Text(model.isConnected ? (model.isAd ? AppText.ui("广告播放中", "Ad playing", "広告再生中") : AppText.ui("等待当前时间段的字幕…", "Waiting for captions at this position…", "現在の区間の字幕を待機中…")) : AppText.ui("请在闻译中连接浏览器", "Connect your browser in Wenyi.", "聞訳でブラウザに接続してください。"))
                             .foregroundStyle(.white.opacity(0.7))
                     }
                 }

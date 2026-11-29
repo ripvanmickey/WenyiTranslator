@@ -78,7 +78,7 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         if let details {
             let code = details[NSAppleScript.errorNumber] as? Int ?? 0
             if code == -1743 || code == -10004 {
-                throw VideoPlaybackReadError.configuration(AppText.ui("请在系统设置 → 隐私与安全性 → 自动化中，允许文译访问 \(browser.title)。", "Allow Wenyi to access \(browser.title) in System Settings → Privacy & Security → Automation.", "「システム設定 → プライバシーとセキュリティ → オートメーション」で、文訳から \(browser.title) へのアクセスを許可してください。"))
+                throw VideoPlaybackReadError.configuration(AppText.ui("请在系统设置 → 隐私与安全性 → 自动化中，允许闻译访问 \(browser.title)。", "Allow Wenyi to access \(browser.title) in System Settings → Privacy & Security → Automation.", "「システム設定 → プライバシーとセキュリティ → オートメーション」で、聞訳から \(browser.title) へのアクセスを許可してください。"))
             }
             throw VideoPlaybackReadError.temporary(AppText.ui("暂时无法读取当前标签页，请保持 YouTube 视频标签页打开。", "The current tab is temporarily unavailable. Keep the YouTube video tab open.", "現在のタブを一時的に読み取れません。YouTube 動画のタブを開いたままにしてください。"))
         }
@@ -196,7 +196,7 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         if let details {
             let code = details[NSAppleScript.errorNumber] as? Int ?? 0
             if code == -1743 || code == -10004 {
-                throw VideoPlaybackReadError.configuration(AppText.ui("请在系统设置 → 隐私与安全性 → 自动化中，允许文译访问 \(browser.title)。", "Allow Wenyi to access \(browser.title) in System Settings → Privacy & Security → Automation.", "「システム設定 → プライバシーとセキュリティ → オートメーション」で、文訳から \(browser.title) へのアクセスを許可してください。"))
+                throw VideoPlaybackReadError.configuration(AppText.ui("请在系统设置 → 隐私与安全性 → 自动化中，允许闻译访问 \(browser.title)。", "Allow Wenyi to access \(browser.title) in System Settings → Privacy & Security → Automation.", "「システム設定 → プライバシーとセキュリティ → オートメーション」で、聞訳から \(browser.title) へのアクセスを許可してください。"))
             }
             let explanation = details[NSAppleScript.errorMessage] as? String ?? AppText.ui("浏览器未返回播放位置", "The browser did not return a playback position.", "ブラウザから再生位置を取得できませんでした。")
             let javascriptSettingsDisabled = explanation.localizedCaseInsensitiveContains("JavaScript")

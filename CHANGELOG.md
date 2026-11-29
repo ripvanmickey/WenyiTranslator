@@ -2,6 +2,12 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.13 - 2026-11-29
+
+- Build 1284 uses 闻译 in Simplified Chinese and 聞訳 in Japanese across the app and website. The English name is Wenyi.
+- Build 1284 splits long media captions into shorter timed cues for floating playback and SRT export. Aim for thirds at complete sentences or clear clause boundaries, retain longer passages when suitable cuts are unavailable, and keep original and translated text paired.
+- Default SRT exports from Media and Saved Transcripts to `wenyi-<video title>.srt`. Use the video ID when no usable title is available.
+
 ## 1.16.12 - 2026-11-28
 
 - Build 1283 defaults Media to on-device Nemotron audio recognition and Index online translation. Existing caption caches can be reused by selecting the original source and translation model.
