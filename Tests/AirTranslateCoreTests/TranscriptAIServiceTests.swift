@@ -98,7 +98,8 @@ struct TranscriptAIServiceTests {
                 #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fake-token")
             case .openAI:
                 #expect(request.url?.absoluteString == "https://api.openai.com/v1/responses")
-                #expect(body["model"] as? String == "gpt-4.1-mini")
+                #expect(body["model"] as? String == "gpt-6-luna")
+                #expect((body["reasoning"] as? [String: String])?["effort"] == "none")
                 #expect(body["store"] as? Bool == false)
                 #expect(body["instructions"] as? String == instructions)
                 #expect(body["input"] as? String == "Example transcript")
@@ -262,6 +263,7 @@ struct TranscriptAIServiceTests {
             clips.append(range)
             return .init(text: "BMWを試乗しました。 足が気になります。")
         }
+        model.input = .nemotron
         model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
         TranscriptAIMock.handler = { request in
             if request.url?.host == "api.openai.com" {
@@ -353,6 +355,7 @@ struct TranscriptAIServiceTests {
             if audioFails { throw VideoPreloadProblem(message: "Whisper audio verification failed") }
             return .init(text: "BMW", words: [.init(text: "BMW", start: 43.5, end: 44)])
         }
+        model.input = .nemotron
         model.sourceReviewMode = .advanced
         model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
         TranscriptAIMock.handler = { request in
@@ -475,6 +478,8 @@ struct TranscriptAIServiceTests {
         #expect(session.savedTranscriptAIModel(mediaTranslator: .index) == .index)
         #expect(session.savedTranscriptAIModel(mediaTranslator: .cloudflare) == .cloudflare(cloudflare))
         session.useOpenAIMode()
+        #expect(session.savedTranscriptAIModel() == .openAI)
+        session.useGPTRealtimeMode(model: .gptRealtimeTranslate)
         if case .unavailable = session.savedTranscriptAIModel() {} else { Issue.record("An audio model must not fall back to a text or local model") }
     }
 

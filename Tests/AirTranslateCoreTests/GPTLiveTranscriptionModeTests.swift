@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import AirTranslate
+import AirTranslateCore
 
 private final class GPTLiveTranscriptionRecorder: LiveSpeechTranscriberDelegate, @unchecked Sendable {
     private let lock = NSLock()
@@ -83,7 +84,10 @@ struct GPTLiveTranscriptionModeTests {
     func transcriptionSessionUsesCanonicalLiveTranscriptionContract() throws {
         let data = try OpenAIRealtimeTranscriber.transcriptionSessionUpdateData(
             language: .korean,
-            modelID: OpenAIRealtimeTranscriptionModel.gptLiveTranscribe.rawValue
+            modelID: OpenAIRealtimeTranscriptionModel.gptLiveTranscribe.rawValue,
+            videoContext: VideoTranscriptionContext(
+                title: "BMW iX3", summary: "A vehicle review", keywords: ["BMW", "bZ4X"]
+            )
         )
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let session = try #require(object["session"] as? [String: Any])
@@ -95,10 +99,31 @@ struct GPTLiveTranscriptionModeTests {
         #expect(session["type"] as? String == "transcription")
         #expect(format["type"] as? String == "audio/pcm")
         #expect(format["rate"] as? Int == 24_000)
+        #expect(input["turn_detection"] is NSNull)
         #expect(transcription["model"] as? String == "gpt-live-transcribe")
         #expect(transcription["languages"] as? [String] == ["ko"])
         #expect(transcription["language"] == nil)
-        #expect(transcription["delay"] == nil)
+        #expect(transcription["delay"] as? String == "low")
+        #expect((transcription["prompt"] as? String)?.contains("BMW iX3") == true)
+        #expect((transcription["prompt"] as? String)?.contains("A vehicle review") == true)
+        #expect(transcription["keywords"] as? [String] == ["BMW", "bZ4X"])
+    }
+
+    @Test
+    func clientCommitsSpeechAndClearsSustainedSilence() {
+        var detector = OpenAILiveTurnDetector(sampleRate: 24_000)
+        let spokenAudio = Data(repeating: 16, count: 3_840)
+        let silence = Data(repeating: 0, count: 3_840)
+
+        #expect(detector.append(spokenAudio) == nil)
+        for _ in 0..<3 { #expect(detector.append(silence) == nil) }
+        #expect(detector.append(silence) == .commit)
+        for _ in 0..<31 { #expect(detector.append(silence) == nil) }
+        #expect(detector.append(silence) == .clear)
+        #expect(detector.append(spokenAudio) == nil)
+        #expect(detector.append(spokenAudio) == nil)
+        #expect(detector.finish() == .commit)
+        #expect(detector.finish() == nil)
     }
 
     @Test

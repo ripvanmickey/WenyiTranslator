@@ -14,7 +14,7 @@ enum TranscriptAIModel: Equatable, Sendable {
         case let .local(configuration): configuration.activeModelID
         case .index: "Index · \(LocalTranslationConfiguration.indexModelID)"
         case let .cloudflare(configuration): "Cloudflare · \(configuration.modelID)"
-        case .openAI: "OpenAI · GPT-4.1 mini"
+        case .openAI: "OpenAI · \(OpenAIRealtimeTranslationModel.defaultTextTranslationModel.title)"
         case let .unavailable(title): title
         }
     }
@@ -263,7 +263,7 @@ actor TranscriptAIService {
             modelID = validated.modelID
         case .openAI:
             endpoint = URL(string: "https://api.openai.com/v1/responses")!
-            modelID = advancedOpenAIReview ? "gpt-6.2-astra" : OpenAIRealtimeTranslationModel.gpt41Mini.apiModelID
+            modelID = advancedOpenAIReview ? "gpt-6.2-astra" : OpenAIRealtimeTranslationModel.defaultTextTranslationModel.apiModelID
         case .local, .unavailable: throw TranscriptAIError.unsupported(model.title)
         }
         var request = URLRequest(url: endpoint)
@@ -278,9 +278,9 @@ actor TranscriptAIService {
         var body: [String: Any]
         if model == .openAI {
             body = ["model": modelID, "instructions": instructions, "input": text,
-                    "store": false, "stream": false, "max_output_tokens": tokenLimit]
+                    "store": false, "stream": false, "max_output_tokens": tokenLimit,
+                    "reasoning": ["effort": advancedOpenAIReview ? "medium" : "none"]]
             if advancedOpenAIReview {
-                body["reasoning"] = ["effort": "medium"]
                 body["text"] = ["format": Self.advancedVideoReviewFormat]
             }
         } else {

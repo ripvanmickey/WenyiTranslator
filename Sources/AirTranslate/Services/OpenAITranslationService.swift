@@ -1,4 +1,5 @@
 import Foundation
+import AirTranslateCore
 
 actor OpenAITranslationService {
     private let endpoint = URL(string: "https://api.openai.com/v1/responses")!
@@ -20,6 +21,7 @@ actor OpenAITranslationService {
         source: LanguageOption,
         target: LanguageOption,
         model selectedModel: OpenAIRealtimeTranslationModel,
+        videoContext: VideoTranscriptionContext? = nil,
         progress: (@MainActor @Sendable (String) -> Void)? = nil
     ) async throws -> String {
         guard !text.isEmpty else { return text }
@@ -28,10 +30,11 @@ actor OpenAITranslationService {
             throw OpenAITranslationError.missingAPIKey
         }
 
+        let input = try VideoCaptionTranslationInput(text, videoContext: videoContext)
         if let progress {
             let streamingRequest = try makeRequest(
                 apiKey: apiKey,
-                text: text,
+                input: input,
                 source: source,
                 target: target,
                 model: selectedModel,
@@ -44,7 +47,7 @@ actor OpenAITranslationService {
 
         let request = try makeRequest(
             apiKey: apiKey,
-            text: text,
+            input: input,
             source: source,
             target: target,
             model: selectedModel,
@@ -68,7 +71,7 @@ actor OpenAITranslationService {
 
     private func makeRequest(
         apiKey: String,
-        text: String,
+        input: VideoCaptionTranslationInput,
         source: LanguageOption,
         target: LanguageOption,
         model: OpenAIRealtimeTranslationModel,
@@ -84,10 +87,11 @@ actor OpenAITranslationService {
                 instructions: AppText.openAITranslationInstructions(
                     source: source.localizedTitle,
                     target: target.localizedTitle
-                ),
-                input: text,
+                ) + input.instruction,
+                input: input.text,
                 store: false,
-                stream: streaming ? true : nil
+                stream: streaming ? true : nil,
+                reasoning: model.usesTextTranslation ? .init(effort: "none") : nil
             )
         )
         return request
@@ -182,6 +186,11 @@ private struct OpenAIResponseRequest: Encodable {
     let input: String
     let store: Bool
     let stream: Bool?
+    let reasoning: Reasoning?
+
+    struct Reasoning: Encodable {
+        let effort: String
+    }
 }
 
 private struct OpenAIResponseBody: Decodable {
@@ -194,7 +203,7 @@ private struct OpenAIResponseBody: Decodable {
         }
 
         return output?
-            .flatMap(\.content)
+            .flatMap { $0.content ?? [] }
             .compactMap(\.text)
             .first { !$0.isEmpty }
     }
@@ -206,7 +215,7 @@ private struct OpenAIResponseBody: Decodable {
 }
 
 private struct OpenAIOutputItem: Decodable {
-    let content: [OpenAIContentItem]
+    let content: [OpenAIContentItem]?
 }
 
 private struct OpenAIContentItem: Decodable {

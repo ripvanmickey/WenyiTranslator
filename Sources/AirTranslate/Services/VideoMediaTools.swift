@@ -88,7 +88,7 @@ actor VideoMediaTools {
         }
     }
 
-    func subtitles(for video: YouTubeVideoReference, language: String, directory: URL) async throws -> (title: String, cues: [VideoSubtitleCue]) {
+    func subtitles(for video: YouTubeVideoReference, language: String, directory: URL) async throws -> (context: VideoTranscriptionContext, cues: [VideoSubtitleCue]) {
         try await prepare()
         let result = try await execute(video, extra: ["--skip-download", "--write-subs", "--write-auto-subs",
             "--sub-langs", language + ".*", "--sub-format", "vtt", "--write-info-json"], directory: directory)
@@ -106,27 +106,49 @@ actor VideoMediaTools {
         return (result, try VideoSubtitleTimeline.parse(Data(contentsOf: file)))
     }
 
-    func audio(for video: YouTubeVideoReference, directory: URL) async throws -> (title: String, url: URL) {
+    func audio(for video: YouTubeVideoReference, directory: URL) async throws -> (context: VideoTranscriptionContext, url: URL) {
         try await prepare()
-        let title = try await execute(video, extra: ["-f", "bestaudio[ext=m4a]", "--write-info-json", "--max-filesize", "600M"], directory: directory)
+        let context = try await execute(video, extra: ["-f", "bestaudio[ext=m4a]", "--write-info-json", "--max-filesize", "600M"], directory: directory)
         let file = directory.appendingPathComponent("media.m4a")
         guard FileManager.default.fileExists(atPath: file.path) else { throw VideoSubtitleError.invalidAudio }
-        return (title, file)
+        return (context, file)
     }
 
-    private func execute(_ video: YouTubeVideoReference, extra: [String], directory: URL) async throws -> String {
+    func context(for video: YouTubeVideoReference, directory: URL) async throws -> VideoTranscriptionContext {
+        try await prepare()
+        return try await execute(video, extra: ["--skip-download", "--write-info-json"], directory: directory,
+                                 limitsPreloadDuration: false)
+    }
+
+    private func execute(_ video: YouTubeVideoReference, extra: [String], directory: URL,
+                         limitsPreloadDuration: Bool = true) async throws -> VideoTranscriptionContext {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let filter = limitsPreloadDuration ? ["--match-filter", "!is_live & duration <= 10800"] : []
         let args = [root.appendingPathComponent("yt-dlp").path,
             "--ignore-config", "--no-playlist", "--no-progress", "--no-warnings", "--no-cache-dir",
-            "--socket-timeout", "30", "--retries", "2", "--match-filter", "!is_live & duration <= 10800", "--js-runtimes", "deno:" + root.appendingPathComponent("deno").path,
-            "--paths", directory.path, "-o", "media.%(ext)s"] + extra + ["--", video.url.absoluteString]
+            "--socket-timeout", "30", "--retries", "2", "--js-runtimes", "deno:" + root.appendingPathComponent("deno").path,
+            "--paths", directory.path, "-o", "media.%(ext)s"] + filter + extra + ["--", video.url.absoluteString]
         _ = try await VideoProcess.run(python, arguments: args, environment: environment, directory: directory, timeout: 900)
-        if let data = try? Data(contentsOf: directory.appendingPathComponent("media.info.json")),
-           let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if info["is_live"] as? Bool == true { throw VideoPreloadProblem(message: AppText.ui("直播暂不支持提前生成完整字幕，请使用实时聆听。", "Live streams cannot be preloaded. Use live listening instead.", "ライブ配信の字幕は事前準備できません。リアルタイムの音声認識を使用してください。")) }
-            return info["title"] as? String ?? video.id
+        let infoFile = directory.appendingPathComponent("media.info.json")
+        guard let size = try? infoFile.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 20_000_000,
+              let data = try? Data(contentsOf: infoFile),
+              let metadata = try? JSONDecoder().decode(Metadata.self, from: data) else { return .init() }
+        if limitsPreloadDuration, metadata.isLive == true {
+            throw VideoPreloadProblem(message: AppText.ui("直播暂不支持提前生成完整字幕，请使用实时聆听。", "Live streams cannot be preloaded. Use live listening instead.", "ライブ配信の字幕は事前準備できません。リアルタイムの音声認識を使用してください。"))
         }
-        return video.id
+        return .init(title: metadata.title ?? "", summary: metadata.description ?? "", keywords: metadata.tags ?? [])
+    }
+
+    private struct Metadata: Decodable {
+        var title: String?
+        var description: String?
+        var tags: [String]?
+        var isLive: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case title, description, tags
+            case isLive = "is_live"
+        }
     }
 
     private func download(_ url: URL, hash: String, to destination: URL) async throws {

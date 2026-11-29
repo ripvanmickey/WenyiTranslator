@@ -6,24 +6,38 @@ import UniformTypeIdentifiers
 import AirTranslateCore
 
 enum VideoSubtitleInput: String, CaseIterable, Identifiable {
-    case youtube, openAI, gemini, nemotron, imported
+    case youtube
+    case openAI = "openAI-gpt-transcribe"
+    case gemini, nemotron, imported
     var id: String { rawValue }
     var requiresAudioRecognition: Bool { self == .openAI || self == .gemini || self == .nemotron }
     var audioEngine: VideoAudioRecognitionEngine { self == .nemotron ? .nemotron : self == .gemini ? .gemini : .openAI }
     var title: String {
         switch self {
         case .youtube: AppText.ui("YouTube 已有字幕", "YouTube captions", "YouTube 字幕")
-        case .openAI: AppText.ui("OpenAI 音轨识别 · 云端", "OpenAI audio recognition · Cloud", "OpenAI 音声認識・クラウド")
+        case .openAI: "OpenAI · GPT-Transcribe"
         case .gemini: AppText.ui("Gemini 音轨识别 · 云端", "Gemini audio recognition · Cloud", "Gemini 音声認識・クラウド")
         case .nemotron: AppText.ui("Nemotron 音轨识别 · 本地", "Nemotron audio · On-device", "Nemotron 音声認識・端末内")
         case .imported: AppText.ui("导入 SRT／VTT", "Import SRT / VTT", "SRT／VTT を読み込む")
         }
     }
+
+    static func title(forCachedInput input: String) -> String? {
+        if input.hasPrefix("import:") { return imported.title }
+        if input == "openAI" { return "OpenAI · Whisper-1" }
+        return Self(rawValue: input)?.title
+    }
 }
 enum VideoSubtitleTranslator: String, CaseIterable, Identifiable {
     case index, openAI, cloudflare
     var id: String { rawValue }
-    var title: String { self == .cloudflare ? CloudflareCopy.title : self == .index ? AppText.ui("Index 在线翻译", "Index translation", "Index オンライン翻訳") : "OpenAI · GPT-4.1 mini" }
+    var title: String {
+        switch self {
+        case .index: AppText.ui("Index 在线翻译", "Index translation", "Index オンライン翻訳")
+        case .openAI: "OpenAI · \(OpenAIRealtimeTranslationModel.defaultTextTranslationModel.title)"
+        case .cloudflare: CloudflareCopy.title
+        }
+    }
 
     func textModel(cloudflare: CloudflareConfiguration) -> TranscriptAIModel {
         switch self {
@@ -68,7 +82,7 @@ final class VideoSubtitlePreloadStore {
         return AppText.ui("标题语言不明确或暂不支持，保留当前原文语言。", "The title language is unclear or unsupported. Keeping the current original language.", "タイトルの言語が不明確または未対応のため、現在の原文言語を維持します。")
     }
     var targetLanguage = LanguageOption.supported.first { $0.id == "zh-CN" }!
-    var input = VideoSubtitleInput.nemotron
+    var input = VideoSubtitleInput.openAI
     var translator = VideoSubtitleTranslator.index
     var automaticallyReviewsSource = false
     var sourceReviewMode = VideoSubtitleReviewMode.standard
@@ -506,17 +520,23 @@ final class VideoSubtitlePreloadStore {
                     statusText = MediaLocalizedText("正在获取视频音轨…已有字幕可先播放。", "Fetching video audio… Ready captions can already be played.", "動画の音声を取得中…準備済みの字幕は再生できます。")
                     let result = try await VideoMediaTools.shared.audio(for: video, directory: folder)
                     preparedAudio = result.url
+                    let context = document?.videoContext ?? .init(
+                        title: result.context.title ?? browserVideoTitle(for: video.id),
+                        summary: result.context.summary, keywords: result.context.keywords)
                     if document == nil {
                         statusText = MediaLocalizedText("正在划分音轨片段，随后边识别边翻译…", "Segmenting audio, then recognizing and translating each phrase…", "音声を区切り、区間ごとに認識と翻訳を進めます…")
                         let detection = try await audio.prepareRanges(result.url)
-                        document = .init(videoID: video.id, title: result.title, sourceLanguage: source.id,
-                            targetLanguage: target.id, provider: providerKey, input: inputKey, cues: [],
+                        document = .init(videoID: video.id, title: context.title ?? video.id, sourceLanguage: source.id,
+                            targetLanguage: target.id, provider: providerKey, input: inputKey, cues: [], videoContext: context,
                             audioProgress: .init(ranges: detection.ranges, usedVoiceDetection: detection.usedVoiceDetection))
                         if let document { try await cache.save(document) }
+                    } else if document?.videoContext == nil {
+                        document?.videoContext = context
                     }
                     guard let checkpoint = document?.audioProgress else { throw VideoSubtitleError.invalidAudio }
                     try await audio.transcribe(result.url, language: source, ranges: checkpoint.ranges,
-                                               from: checkpoint.nextRange, engine: selectedInput.audioEngine, geminiAPIKey: geminiKey) { [weak self] cue, done, total in
+                                               from: checkpoint.nextRange, engine: selectedInput.audioEngine, geminiAPIKey: geminiKey,
+                                               context: context) { [weak self] cue, done, total in
                         guard let self, self.generation == token else { throw CancellationError() }
                         try Task.checkCancellation()
                         if let cue { self.document?.cues.append(cue) }
@@ -542,15 +562,19 @@ final class VideoSubtitlePreloadStore {
                     return
                 }
                 if document == nil {
-                    let title: String, cues: [VideoSubtitleCue]
+                    let title: String, cues: [VideoSubtitleCue], videoContext: VideoTranscriptionContext?
                     switch selectedInput {
                     case .youtube:
                         statusText = MediaLocalizedText("正在准备视频组件并获取原文字幕…首次需要下载组件。", "Preparing video tools and fetching source captions… Tools must be downloaded on first use.", "動画ツールを準備し、原文字幕を取得中…初回はツールのダウンロードが必要です。")
                         let result = try await VideoMediaTools.shared.subtitles(for: video, language: String(source.id.prefix(2)), directory: folder)
-                        title = result.title; cues = result.cues
+                        let referenceTitle = result.context.title ?? browserVideoTitle(for: video.id)
+                        videoContext = .init(title: referenceTitle, summary: result.context.summary, keywords: result.context.keywords)
+                        title = referenceTitle ?? video.id
+                        cues = result.cues
                     case .imported:
                         title = browserVideoTitle(for: video.id) ?? video.id
                         cues = importedCues
+                        videoContext = nil
                     case .openAI, .gemini, .nemotron:
                         throw VideoSubtitleError.invalidAudio
                     }
@@ -558,7 +582,8 @@ final class VideoSubtitlePreloadStore {
                         throw VideoPreloadProblem(message: AppText.ui("字幕为空或视频过长，暂无法预加载。", "Captions are empty or the video is too long to preload.", "字幕が空か、動画が長すぎるため準備できません。"))
                     }
                     document = .init(videoID: video.id, title: title, sourceLanguage: source.id,
-                        targetLanguage: target.id, provider: providerKey, input: inputKey, cues: Self.group(cues))
+                        targetLanguage: target.id, provider: providerKey, input: inputKey, cues: Self.group(cues),
+                        videoContext: videoContext)
                     if let document { try await cache.save(document) }
                 }
                 guard document?.cues.isEmpty == false else { throw VideoSubtitleError.noSubtitles }
@@ -706,19 +731,25 @@ final class VideoSubtitlePreloadStore {
     private func translatedText(_ text: String, source: LanguageOption, target: LanguageOption,
                                 provider: VideoSubtitleTranslator) async throws -> String {
         if source == target { return text }
+        let videoContext: VideoTranscriptionContext?
+        if let document, !document.input.hasPrefix("import:") {
+            videoContext = document.videoContext ?? .init(title: document.title == document.videoID ? nil : document.title)
+        } else {
+            videoContext = nil
+        }
         switch provider {
         case .cloudflare:
             let configuration = cloudflareConfiguration
             let key = try await Task.detached { try CloudflareAPIKeyStore.readAPIKey() }.value
             return try await CloudflareTranslationService.shared.translate(text, source: source.id,
-                target: target.id, configuration: configuration, key: key)
+                target: target.id, configuration: configuration, key: key, videoContext: videoContext)
         case .openAI:
-            return try await openAI.translate(text, source: source, target: target, model: .gpt41Mini)
+            return try await openAI.translate(text, source: source, target: target, model: .defaultTextTranslationModel, videoContext: videoContext)
         case .index:
             var configuration = LocalTranslationConfiguration()
             configuration.enabled = true; configuration.onlineIndex = true
             return try await LocalTranslationService.shared.translate(text, source: source.id,
-                target: target.id, configuration: configuration, asSingleCaption: true)
+                target: target.id, configuration: configuration, videoContext: videoContext, asSingleCaption: true)
         }
     }
 

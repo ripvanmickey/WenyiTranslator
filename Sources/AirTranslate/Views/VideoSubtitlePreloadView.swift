@@ -80,12 +80,14 @@ struct VideoSubtitlePreloadView: View {
                     }
                 }.disabled(model.isConfigurationLocked)
                 note(model.input == .nemotron
-                    ? AppText.ui("Nemotron 在本机进行初次音轨识别。字幕文字会发送给所选翻译服务。需先下载 Nemotron 模型。", "Nemotron runs the initial audio recognition on this Mac. Caption text is sent to the selected translation service. Download the Nemotron model first.", "Nemotron がこの Mac で音声を最初に認識します。字幕テキストは選択した翻訳サービスに送信します。先に Nemotron モデルをダウンロードしてください。")
+                    ? AppText.ui("Nemotron 在本机识别音轨，需先下载模型。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。", "Nemotron recognizes audio on this Mac after its model is downloaded. Caption text and available video title, description, and keywords go to your translation service.", "モデルをダウンロードすると、Nemotron がこの Mac で音声を認識します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。")
                     : model.input == .gemini
-                    ? AppText.ui("音轨按语音分段发送到 Gemini 3.5 Transcribe 识别，字幕文字发送到所选翻译服务。会产生相应 API 用量。", "Speech segments are sent to Gemini 3.5 Transcribe. Caption text is sent to your translation service. API usage applies.", "発話ごとの音声を Gemini 3.5 Transcribe に送信し、字幕テキストを選択した翻訳サービスに送信します。API 利用量が発生します。")
+                    ? AppText.ui("语音片段发送给 Gemini 3.5 Transcribe 识别。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。会产生相应 API 用量。", "Speech segments go to Gemini 3.5 Transcribe. Caption text and available video title, description, and keywords go to your translation service. API usage applies.", "発話ごとの音声を Gemini 3.5 Transcribe に送信します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。API 利用量が発生します。")
                     : model.input == .openAI
-                    ? AppText.ui("音轨片段发送到 OpenAI 识别，仅将字幕文字发送到所选翻译服务。会产生相应 API 用量。", "Audio segments are sent to OpenAI for recognition. Only caption text is sent to the translation service. API usage charges apply.", "音声区間を OpenAI に送信して認識します。翻訳サービスには字幕テキストのみを送信します。API 利用料金が発生します。")
-                    : AppText.ui("使用视频已有或导入的字幕，只将字幕文字发送到所选翻译服务，不上传音频。", "Use existing or imported captions. Only text is sent to the translation service; audio is not uploaded.", "既存または読み込んだ字幕を使用します。翻訳サービスにはテキストだけを送信し、音声はアップロードしません。"))
+                    ? AppText.ui("GPT-Transcribe 接收音轨片段和可用的视频标题、简介及关键词。所选翻译服务接收字幕文字和这些视频资料。会产生相应 API 用量。", "GPT-Transcribe receives speech segments and available video titles, descriptions, and keywords. The selected translation service receives caption text and the same video details. API usage applies.", "GPT-Transcribe には音声区間と取得できた動画タイトル、説明、キーワードを送信します。選択した翻訳サービスには字幕テキストと同じ動画情報を送信します。API 利用量が発生します。")
+                    : model.input == .youtube
+                    ? AppText.ui("跳过语音识别，将 YouTube 字幕和可用的视频标题、简介、关键词直接发送给所选翻译服务。", "Skip speech recognition and send YouTube captions and the available video title, description, and keywords directly to your translation service.", "音声認識を省略し、YouTube 字幕と取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに直接送信します。")
+                    : AppText.ui("将导入的字幕文字发送给所选翻译服务。", "Send imported caption text to your translation service.", "読み込んだ字幕テキストを選択した翻訳サービスに送信します。"))
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(AppText.ui("翻译模型", "Translation model", "翻訳モデル")).font(.system(size: 13, weight: .semibold))

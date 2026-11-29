@@ -64,18 +64,19 @@ struct ProcessingModePickerTests {
             session.useOpenAIOnDeviceRecognition(true)
             #expect(ProcessingEngine.current(for: session) == .openAI)
             #expect(session.localRecognitionEngine == "qwen")
-            #expect(session.openAITranslationModel == .gpt41Mini)
+            #expect(session.openAITranslationModel == .gpt6Luna)
             #expect(!session.isUsingOpenAIRealtime)
             #expect(!session.isUsingProviderRealtimeTranslation)
             #expect(!session.isTranscribeOnlyMode)
             #expect(session.openAITranscriptionModel == .off)
-            #expect(session.processingEngineTitle.contains("GPT-4.1 mini"))
+            #expect(session.processingEngineTitle.contains("GPT-6 Luna"))
             #expect(session.startReadinessAssessment().issue == .openAIAPIKeyMissing)
             session.hasOpenAIAPIKey = true
             #expect(session.startReadinessAssessment().canStart)
             session.useOpenAIOnDeviceRecognition(false)
-            #expect(session.isUsingOpenAIRealtimeTranslation)
-            #expect(session.openAITranslationModel == .gptRealtimeTranslate)
+            #expect(session.isUsingGPTTranscriptionMode)
+            #expect(session.openAITranslationModel.usesTextTranslation)
+            #expect(!session.isTranscribeOnlyMode)
         }
     }
 
@@ -85,16 +86,16 @@ struct ProcessingModePickerTests {
             "whisperRecognitionEnabled": true,
             "nemotronRecognitionEnabled": true,
         ]) { session in
-            #expect(session.openAITranslationModel == .gpt41Mini)
+            #expect(session.openAITranslationModel == .gpt6Luna)
             #expect(session.localRecognitionEngine == "nemotron")
             #expect(!session.isUsingOpenAIRealtime)
             session.isRunning = true
             session.useOpenAIOnDeviceRecognition(false)
-            #expect(session.openAITranslationModel == .gpt41Mini)
+            #expect(session.openAITranslationModel == .gpt6Luna)
             session.isRunning = false
             session.isStarting = true
             session.useOpenAIOnDeviceRecognition(false)
-            #expect(session.openAITranslationModel == .gpt41Mini)
+            #expect(session.openAITranslationModel == .gpt6Luna)
         }
     }
 

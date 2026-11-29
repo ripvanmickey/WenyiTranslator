@@ -42,13 +42,15 @@
 
 ## YouTube 字幕预加载与同步
 
-视频继续在 Chrome 或 Safari 播放。选择底部「媒体」，点击「连接当前视频」读取浏览器中的视频，也可以手动输入链接。默认使用本机 Nemotron 识别音轨，字幕文字由 Index 在线翻译。首次识别前需下载 Nemotron 模型，也可以选择 YouTube 已有字幕、SRT/VTT 导入、OpenAI 或 Gemini 音轨识别。字幕来源、翻译模型和语言与缓存一致时，可直接载入已有字幕。使用音轨识别时，可勾选「加载后 AI 校对原文」，已有完整缓存可直接点「校对原文」。连接浏览器需允许自动化访问，并开启「允许 Apple 事件中的 JavaScript」。详见[配置与限制](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)。
+视频继续在 Chrome 或 Safari 播放。选择底部「媒体」，点击「连接当前视频」或手动输入链接。默认用 OpenAI GPT-Transcribe 识别音轨，需要配置 OpenAI API 密钥。字幕文字默认由 Index 翻译。选择「YouTube 已有字幕」时直接翻译字幕文字。也可选择本机 Nemotron、Gemini 或导入 SRT/VTT。字幕来源、翻译模型和语言与缓存一致时可直接载入。连接浏览器需允许自动化访问，并开启「允许 Apple 事件中的 JavaScript」。详见[配置与限制](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)。
 
 ## 实时字幕与本地翻译
 
 ### 实时转写与悬浮字幕
 
 从 Mac 系统音频或麦克风采集语音，实时显示字幕。支持翻译的模式下，可在主窗口右下角切换「**仅原文**」或「**原文 + 译文**」，点击左上角的语言组合可更改原文和译文语言。悬浮字幕有单独的显示设置。macOS 26 及以上的底部控制栏使用 Liquid Glass。通过 Core Audio Tap 仅采集系统音频需要 macOS 14.2 或以上。
+
+新安装默认用 GPT-Live-Transcribe 实时转写。选择「原文 + 译文」时，由 GPT-6 Luna 翻译文字。两项都使用你配置的 OpenAI API 密钥。你也可以在设置中切换到本机识别或其他模型。
 
 ### 本地识别与断句
 
@@ -64,7 +66,7 @@
 
 ## 致谢
 
-感谢哔哩哔哩 [Index-Translate 项目](https://github.com/bilibili/Index-Translate#inference) 免费开放翻译 API。使用 Index 在线翻译时，闻译在 Mac 上识别语音，只将待译字幕文本发送给哔哩哔哩。首次安装默认使用 Nemotron。「本体模型」和「Index 在线翻译」均可选择识别引擎和管理模型。
+感谢哔哩哔哩 [Index-Translate 项目](https://github.com/bilibili/Index-Translate#inference) 免费开放翻译 API。在实时模式中选择 Index 在线翻译时，闻译在 Mac 上识别语音，将待译字幕文本发送给哔哩哔哩。「本体模型」和「Index 在线翻译」均可选择识别引擎和管理模型。
 
 ## 字幕记录
 

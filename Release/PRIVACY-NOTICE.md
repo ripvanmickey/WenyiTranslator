@@ -27,11 +27,15 @@ The user supplies a TypeSafe key stored in a separate device-local macOS Keychai
 
 Apple protected terms and the translation-quality preference are stored locally in app preferences. They apply to Apple's system text-translation workflow. See [Apple translation and Jev setup](../docs/apple-translation-options.md).
 
-## Optional OpenAI GPT Mode
+## OpenAI Transcription and Translation
 
-GPT mode is optional and works only after the user provides an OpenAI API key.
+OpenAI transcription and translation work after the user provides an OpenAI API key and starts capture or media preparation. On-device recognition is also available in settings.
 
 When GPT mode or an OpenAI translation model is enabled, AirTranslate sends the necessary audio or text to OpenAI's API to produce realtime transcription, translation, or translated audio output.
+
+Live GPT transcription uses GPT-Live-Transcribe. Media audio transcription uses GPT-Transcribe with timed audio excerpts and available video title, description, and terms. For live audio, Wenyi can read available context from a playing YouTube tab through previously granted browser automation permissions when automatic tab reading is enabled.
+
+When using existing YouTube captions, the selected translation provider receives the caption text and available video context. Audio recognition is skipped in that workflow.
 
 When the user enables media advanced review, AirTranslate sends the video title, source captions, translations, and nearby caption text to OpenAI GPT-6.2 Astra. To check proposed changes to source captions, AirTranslate cuts short audio excerpts locally and sends them to OpenAI Whisper-1. The selected translation provider receives the text needed to retranslate affected captions. Standard media review sends the text needed to review and retranslate captions to the selected translation provider.
 

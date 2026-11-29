@@ -108,6 +108,7 @@ struct MediaWorkspaceTests {
         let reader = ScriptedPlaybackReader(steps: [.snapshot(.init(url: url, time: 2, paused: false, rate: 1, ad: false,
             unsupported: false))])
         let model = VideoSubtitlePreloadStore(connection: reader, cache: cache)
+        model.input = .nemotron
         model.setVideoURLManually(url)
         await model.restoreCachedSelection()
         model.connect()
@@ -336,6 +337,40 @@ struct MediaWorkspaceTests {
         #expect(untimed.text.isEmpty && untimed.words.isEmpty)
     }
 
+    @Test func mediaGPTTranscribeSendsVideoContextAndKeepsMeasuredSpeechTime() async throws {
+        let japanese = try #require(LanguageOption.supported.first { $0.id == "ja-JP" })
+        let context = VideoTranscriptionContext(title: "BMW iX3 試乗", summary: "トヨタ bZ4X との比較", keywords: ["BMW iX3", "bZ4X"])
+        let request = try VideoAudioTranscription.gptTranscribeRequest(
+            audio: Data([0x13, 0xFF, 0x5A]), language: japanese, context: context, key: "fixture-key")
+        #expect(request.url?.absoluteString == "https://api.openai.com/v1/audio/transcriptions")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-key")
+        let body = String(decoding: try #require(request.httpBody), as: UTF8.self)
+        #expect(body.contains("name=\"model\"\r\n\r\ngpt-transcribe\r\n"))
+        #expect(body.contains("name=\"response_format\"\r\n\r\njson\r\n"))
+        #expect(body.contains("name=\"languages[]\"\r\n\r\nja\r\n"))
+        #expect(body.contains("name=\"keywords[]\"\r\n\r\nBMW iX3\r\n"))
+        #expect(body.contains("name=\"keywords[]\"\r\n\r\nbZ4X\r\n"))
+        #expect(body.contains("name=\"prompt\"\r\n\r\n"))
+        #expect(body.contains("BMW iX3 試乗"))
+        #expect(body.contains("トヨタ bZ4X との比較"))
+        #expect(!body.contains("name=\"language\"") && !body.contains("timestamp_granularities"))
+        #expect(!body.contains("fixture-key"))
+
+        let json = Data(#"{"text":"BMW iX3です。","languages":[{"code":"ja"}]}"#.utf8)
+        let recognition = try VideoAudioTranscription.decodeTimedOpenAITranscript(json)
+        let speech = VideoAudioRange(start: 118.68, end: 121.2)
+        var cue: VideoSubtitleCue?
+        try await VideoSubtitleProgressivePipeline.runTimed(ranges: [speech], from: 0) { _, _ in
+            recognition
+        } consume: { caption, _, _ in
+            cue = caption
+        }
+        #expect(cue == .init(id: 0, start: speech.start, end: speech.end, source: "BMW iX3です。"))
+        let captions = [try #require(cue)]
+        #expect(VideoSubtitleTimeline.activeCue(in: captions, at: speech.start - 0.01) == nil)
+        #expect(VideoSubtitleTimeline.activeCue(in: captions, at: speech.end) == nil)
+    }
+
     @Test func captionWrappingKeepsExactLimitAndMixedModelNames() {
         let atLimit = "这段字幕需要在当前画面上完整显示每行最多只能显示文字"
         #expect(atLimit.count == 26)
@@ -407,6 +442,7 @@ struct MediaWorkspaceTests {
             cues: [.init(id: 0, start: 0, end: 3, source: "Cached source", translation: "Cached translation")], completed: true))
         let model = VideoSubtitlePreloadStore(cache: cache, browserTabs: ScriptedBrowserTabReader(
             url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", title: "How to understand the world through stories and everyday conversations"))
+        model.input = .nemotron
         await model.refreshCurrentBrowserTab()
         await model.restoreCachedSelection()
         #expect(model.sourceLanguage.id == "en-US")
@@ -444,6 +480,7 @@ struct MediaWorkspaceTests {
             url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", time: 3, paused: true, rate: 1, ad: false, unsupported: false,
             title: "How to understand the world through stories and everyday conversations"))])
         let model = VideoSubtitlePreloadStore(connection: reader, cache: cache)
+        model.input = .nemotron
         model.connect(prepareCaptions: true)
         defer { model.disconnect(); model.cancel() }
         try await waitForPlayback { model.document?.completed == true && !model.isPreparing }
@@ -575,20 +612,22 @@ struct MediaWorkspaceTests {
         }
     }
 
-    @Test func mediaDefaultsToLocalNemotronAndIndexWithSeparateCloudCaches() {
+    @Test func mediaDefaultsToGPTTranscribeAndIndexWithSeparateCaches() {
         let model = VideoSubtitlePreloadStore()
         model.videoURL = "https://www.youtube.com/watch?v=PMGSdzyRZUw"
-        #expect(model.input == .nemotron)
+        #expect(model.input == .openAI)
         #expect(model.translator == .index)
         #expect(model.input.requiresAudioRecognition)
-        #expect(model.input.audioEngine == .nemotron)
+        #expect(model.input.audioEngine == .openAI)
         #expect(!model.showsImportAction)
-        #expect(!model.showsOpenAIConfiguration)
-        let localKey = model.cacheSelectionKey
-        model.input = .openAI
-        #expect(model.cacheSelectionKey != localKey)
         #expect(model.showsOpenAIConfiguration)
+        #expect(VideoSubtitleInput.openAI.rawValue != "openAI")
+        #expect(VideoSubtitleInput.title(forCachedInput: "openAI") == "OpenAI · Whisper-1")
+        let cloudKey = model.cacheSelectionKey
         model.input = .nemotron
+        #expect(model.cacheSelectionKey != cloudKey)
+        #expect(model.input.audioEngine == .nemotron)
+        #expect(!model.showsOpenAIConfiguration)
         model.translator = .openAI
         #expect(model.showsOpenAIConfiguration)
     }
@@ -673,6 +712,7 @@ struct MediaWorkspaceTests {
             time: 3, paused: true, rate: 1, ad: false, unsupported: false)))
         let reader = ScriptedPlaybackReader(steps: steps)
         let model = VideoSubtitlePreloadStore(connection: reader, cache: cache)
+        model.input = .nemotron
         model.videoURL = "https://www.youtube.com/watch?v=abcdefghijk"
         model.connect(prepareCaptions: true)
         defer { model.disconnect(); model.cancel() }

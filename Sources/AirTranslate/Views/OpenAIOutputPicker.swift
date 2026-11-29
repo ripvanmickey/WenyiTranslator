@@ -10,7 +10,11 @@ struct OpenAIOutputPicker: View {
         HStack(spacing: 3) {
             ForEach(LiveOutputMode.allCases) { mode in
                 let isSelected = session.openAIOutputMode == mode
-                let info = ProcessingModeInfo.information(for: .openAI, openAIOutputMode: mode)
+                let info = isSelected
+                    ? ProcessingEngine.openAI.information(in: session)
+                    : mode == .translation
+                        ? ProcessingModeInfo.openAILiveTranslation(model: .defaultTextTranslationModel)
+                        : ProcessingModeInfo.information(for: .openAI, openAIOutputMode: mode)
                 Button {
                     session.useOpenAIMode(mode)
                 } label: {

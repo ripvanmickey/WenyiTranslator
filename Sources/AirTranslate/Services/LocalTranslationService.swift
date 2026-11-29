@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import AirTranslateCore
 
 struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
     var enabled = false
@@ -428,13 +429,14 @@ actor LocalTranslationService {
     func translate(_ text: String, source: String, target: String,
                    configuration: LocalTranslationConfiguration, apiKey: String? = nil,
                    context: String = "",
+                   videoContext: VideoTranscriptionContext? = nil,
                    asSingleCaption: Bool = false,
                    diagnosticID: UUID? = nil,
                    progress: Progress? = nil) async throws -> String {
         try configuration.validateModel()
         if configuration.usesCloudflare {
             let result = try await CloudflareTranslationService.shared.translate(text, source: source, target: target,
-                configuration: configuration.cloudflareConfiguration, key: apiKey)
+                configuration: configuration.cloudflareConfiguration, key: apiKey, videoContext: videoContext)
             try Task.checkCancellation()
             if let progress { await progress(result) }
             return result
@@ -456,8 +458,14 @@ actor LocalTranslationService {
             if let progress {
                 relay = { @MainActor partial in progress((completed + [partial]).joined(separator: "\n")) }
             } else { relay = nil }
-            results.append(try await translateWithRecovery(chunk, source: source, target: target,
-                configuration: configuration, apiKey: apiKey, depth: 0, context: context, diagnosticID: diagnosticID, progress: relay))
+            if configuration.usesOnlineIndex {
+                let input = try VideoCaptionTranslationInput(chunk, videoContext: videoContext)
+                results.append(try await translateOnlineIndexWithRecovery(chunk, source: source, target: target,
+                    configuration: configuration, input: input, diagnosticID: diagnosticID, progress: relay))
+            } else {
+                results.append(try await translateWithRecovery(chunk, source: source, target: target,
+                    configuration: configuration, apiKey: apiKey, depth: 0, context: context, progress: relay))
+            }
         }
         if source.hasPrefix("ja") {
             let candidate = chunks.map { punctuatedSource($0, configuration: configuration) ?? $0 }.joined()
@@ -469,12 +477,7 @@ actor LocalTranslationService {
 
     private func translateWithRecovery(_ text: String, source: String, target: String,
                                       configuration: LocalTranslationConfiguration, apiKey: String?, depth: Int, context: String,
-                                      diagnosticID: UUID? = nil,
                                       progress: Progress?) async throws -> String {
-        if configuration.usesOnlineIndex {
-            return try await translateOnlineIndexWithRecovery(text, source: source, target: target,
-                configuration: configuration, diagnosticID: diagnosticID, progress: progress)
-        }
         do {
             do {
                 return try await translateOnce(text, source: source, target: target, configuration: configuration,
@@ -504,6 +507,7 @@ actor LocalTranslationService {
 
     private func translateOnlineIndexWithRecovery(_ text: String, source: String, target: String,
                                                  configuration: LocalTranslationConfiguration,
+                                                 input: VideoCaptionTranslationInput,
                                                  diagnosticID: UUID?,
                                                  progress: Progress?) async throws -> String {
         let requiresChinese = Self.isJapaneseToChinese(source: source, target: target)
@@ -513,7 +517,7 @@ actor LocalTranslationService {
                 let trace = IndexAttemptTrace(parentID: diagnosticID, attempt: attempt + 1)
                 do {
                     let result = try await translateOnlineIndex(text, target: target, configuration: configuration,
-                        requiresChinese: requiresChinese, isRetry: attempt > 0, trace: trace, progress: attempt == 0 ? progress : nil)
+                        input: input, requiresChinese: requiresChinese, isRetry: attempt > 0, trace: trace, progress: attempt == 0 ? progress : nil)
                     trace.finish()
                     return result
                 } catch {
@@ -538,7 +542,8 @@ actor LocalTranslationService {
     }
 
     private func translateOnlineIndex(_ text: String, target: String, configuration: LocalTranslationConfiguration,
-                                      requiresChinese: Bool, isRetry: Bool, trace: IndexAttemptTrace, progress: Progress?) async throws -> String {
+                                      input: VideoCaptionTranslationInput, requiresChinese: Bool, isRetry: Bool,
+                                      trace: IndexAttemptTrace, progress: Progress?) async throws -> String {
         var request = try request("chat/completions", configuration: configuration, apiKey: nil)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -555,7 +560,7 @@ actor LocalTranslationService {
         let body: [String: Any] = [
             "model": configuration.activeModelID, "stream": true, "temperature": 0,
             "max_tokens": isRetry ? 1_024 : min(768, max(96, text.count * 4)),
-            "messages": [["role": "user", "content": instruction + "\n\n" + text]]
+            "messages": [["role": "user", "content": instruction + input.instruction + "\n\n" + input.text]]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let translated = try await streamTranslation(request, native: false, indexTrace: trace) { output in

@@ -308,7 +308,7 @@ struct StartConfiguration: Equatable {
 
     var isTranscribeOnlyMode: Bool {
         selectedModel == .appleSpeechOnly
-            || isUsingGPTTranscriptionMode
+            || (isUsingGPTTranscriptionMode && !openAITranslationModel.usesTextTranslation)
             || geminiTranslationModel.isTranscription
     }
 
@@ -1105,6 +1105,7 @@ final class TranslationSessionStore {
             return "\(recognitionEngineTitle) + \(provider) · \(localTranslation.activeModelID)"
         }
         if openAITranslationModel.usesTextTranslation {
+            if isUsingGPTTranscriptionMode { return "GPT-Live-Transcribe + \(openAITranslationModel.title)" }
             return "\(recognitionEngineTitle) + OpenAI · \(openAITranslationModel.title)"
         }
         let engine = ProcessingEngine.current(for: self)
@@ -1337,6 +1338,7 @@ final class TranslationSessionStore {
     @ObservationIgnored private var whisperTranscriber: any LocalSpeechTranscriber = WhisperKitSpeechTranscriber()
     @ObservationIgnored private let floatingCaptionLayoutCache = FloatingCaptionLayoutCache()
     @ObservationIgnored private var openAITranscriber = OpenAIRealtimeTranscriber()
+    @ObservationIgnored var videoTranscriptionContext: (@MainActor () async -> VideoTranscriptionContext?)?
     @ObservationIgnored private var geminiLiveTranslator = GeminiLiveTranslationService()
     @ObservationIgnored private var geminiSessionRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var metaVoiceTranscriber = MetaVoiceTranscribeService()
@@ -1520,7 +1522,9 @@ final class TranslationSessionStore {
 #endif
     private var captureStopTask: Task<Void, Never>?
     private var localTranslationFinishTask: Task<Void, Never>?
+    private var openAITranscriptionFinishTask: Task<Void, Never>?
     var isFinishingLocalTranslation: Bool { localTranslationFinishTask != nil }
+    var isFinishingOpenAITranscription: Bool { openAITranscriptionFinishTask != nil }
     private var pipelineLifecycle = PipelineLifecycleState()
     private var activeCaptionerGeneration: UInt64?
     private var dubbingSpeechProgress = DubbingSpeechProgress()
@@ -1599,7 +1603,7 @@ final class TranslationSessionStore {
     }
 
     var isUsingProviderTranscriptionMode: Bool {
-        isUsingGPTTranscriptionMode || isUsingGeminiTranscriptionMode
+        (isUsingGPTTranscriptionMode && !openAITranslationModel.usesTextTranslation) || isUsingGeminiTranscriptionMode
     }
 
     var isUsingProviderRealtimeTranslation: Bool {
@@ -1634,7 +1638,8 @@ final class TranslationSessionStore {
         )? = nil,
         settingsDefaults: UserDefaults = .standard,
         transcriptsDirectoryURL: URL? = nil,
-        transcriptCheckpointInterval: TimeInterval = TranslationSessionStore.defaultTranscriptCheckpointInterval
+        transcriptCheckpointInterval: TimeInterval = TranslationSessionStore.defaultTranscriptCheckpointInterval,
+        usesOpenAILiveByDefault: Bool = false
     ) {
         self.translator = appleTranslationService
         self.modelAvailabilityProvider = modelAvailabilityProvider
@@ -1643,7 +1648,16 @@ final class TranslationSessionStore {
         self.settingsDefaults = settingsDefaults
         self.transcriptsDirectoryOverride = transcriptsDirectoryURL
         self.transcriptCheckpointInterval = transcriptCheckpointInterval
+        let usesNewLiveDefault = usesOpenAILiveByDefault && [
+            SettingsKey.selectedModelID, SettingsKey.openAITranscriptionModelID, SettingsKey.openAITranslationModelID,
+            SettingsKey.geminiTranslationModelID, SettingsKey.metaTranscriptionModelID,
+            SettingsKey.grokTranscriptionModelID, SettingsKey.nariTranscriptionModelID,
+            "qwenTranslationModelID", "localTranslationConfiguration"
+        ].allSatisfy { settingsDefaults.object(forKey: $0) == nil }
         restoreSelectedSettings()
+        if usesNewLiveDefault {
+            useGPTLiveTranslationMode()
+        }
         if settingsDefaults.bool(forKey: "graniteRecognitionEnabled") {
             if whisperRecognitionEnabled { localRecognitionEngine = "nemotron" }
             settingsDefaults.removeObject(forKey: "graniteRecognitionEnabled")
@@ -1907,7 +1921,32 @@ final class TranslationSessionStore {
     }
 
     func stop() {
-        guard (isRunning || isStarting), !isFinishingLocalTranslation else { return }
+        guard (isRunning || isStarting), !isFinishingLocalTranslation, !isFinishingOpenAITranscription else { return }
+        if isUsingGPTTranscriptionMode, isRunning {
+            statusMessage = AppText.finishingCapture
+            audioSamplePipelineRegistry.clear()
+            let service = openAITranscriber
+            openAITranscriptionFinishTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await stopCapture()
+                await service.finishLiveTranscription()
+                guard !Task.isCancelled, service === openAITranscriber, isRunning else { return }
+                flushOpenAITerminalTranscriptMailbox()
+                flushPendingRecognizedCaption()
+                flushPendingCaptionPresentation()
+                if !isTranscribeOnlyMode {
+                    // Allow the final turn to reach the translation and TXT save paths.
+                    let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+                    while translationTask != nil, ContinuousClock.now < deadline {
+                        do { try await Task.sleep(for: .milliseconds(20)) }
+                        catch { return }
+                    }
+                }
+                pipelineLifecycle.stop()
+                finishPipeline(statusOverride: nil)
+            }
+            return
+        }
         if isUsingQwenTranslation, isRunning {
             finishQwenCapture()
             return
@@ -2035,6 +2074,8 @@ final class TranslationSessionStore {
     }
 
     private func finishPipeline(statusOverride: String?) {
+        openAITranscriptionFinishTask?.cancel()
+        openAITranscriptionFinishTask = nil
         localTranslationFinishTask?.cancel()
         localTranslationFinishTask = nil
         isFinishingQwenTranslation = false
@@ -2320,6 +2361,7 @@ final class TranslationSessionStore {
             // still needs the language pack for the selected pair.
             return isUsingLocalTranslation || isTranscribeOnlyMode || openAITranslationModel.usesTextTranslation ? nil : .appleOnDevice
         }
+        if isUsingGPTTranscriptionMode { return nil }
         if isUsingLocalTranslation || openAITranslationModel.usesTextTranslation { return .appleSpeechOnly }
         if isUsingQwenTranslation { return nil }
         if isUsingNariSTT || isUsingGrokSTT {
@@ -2392,7 +2434,8 @@ final class TranslationSessionStore {
     }
 
     func pause() {
-        guard isRunning, !isPaused, !isFinishingLocalTranslation, !isFinishingAzureMAI, !isFinishingNariSTT, !isFinishingGrokSTT, !isFinishingQwenTranslation, !isReconnectingQwenTranslation else { return }
+        guard isRunning, !isPaused, !isFinishingLocalTranslation, !isFinishingOpenAITranscription,
+              !isFinishingAzureMAI, !isFinishingNariSTT, !isFinishingGrokSTT, !isFinishingQwenTranslation, !isReconnectingQwenTranslation else { return }
 
         if isUsingQwenTranslation {
             pauseQwenCapture()
@@ -2412,8 +2455,10 @@ final class TranslationSessionStore {
         flushPendingCaptionPresentation()
         transcriptCleanupTask?.cancel()
         transcriptCleanupTask = nil
-        commitCurrentPartial()
-        organizeCurrentTranscript(sourceTextOverride: visibleTranscript())
+        if !isUsingGPTTranscriptionMode {
+            commitCurrentPartial()
+            organizeCurrentTranscript(sourceTextOverride: visibleTranscript())
+        }
         _ = checkpointPendingTranscriptSave()
         setCaptionersPaused(true)
         stopSpeaking()
@@ -2422,7 +2467,8 @@ final class TranslationSessionStore {
     }
 
     func resume() {
-        guard isRunning, isPaused, !isFinishingLocalTranslation, !isFinishingAzureMAI, !isFinishingNariSTT, !isReconnectingNariSTT, !isFinishingGrokSTT, !isReconnectingGrokSTT, !isFinishingQwenTranslation, !isReconnectingQwenTranslation else { return }
+        guard isRunning, isPaused, !isFinishingLocalTranslation, !isFinishingOpenAITranscription,
+              !isFinishingAzureMAI, !isFinishingNariSTT, !isReconnectingNariSTT, !isFinishingGrokSTT, !isReconnectingGrokSTT, !isFinishingQwenTranslation, !isReconnectingQwenTranslation else { return }
         if isUsingQwenTranslation {
             resumeQwenCapture()
             return
@@ -2692,22 +2738,34 @@ final class TranslationSessionStore {
         guard !wasUsingOpenAI || liveOutputMode != mode else { return }
         switch mode {
         case .translation:
-            useGPTRealtimeMode(model: .gptRealtimeTranslate, preservePreferences: wasUsingOpenAI)
+            useGPTLiveTranslationMode()
         case .transcription:
             useGPTTranscriptionMode()
+        }
+    }
+
+    private func useGPTLiveTranslationMode() {
+        preferredOpenAIOutputMode = .translation
+        clearTranscribeOnlyNotice(resetActivation: true)
+        selectedModel = .appleSystem
+        openAITranslationModel = .gpt6Luna
+        openAITranscriptionModel = .gptLiveTranscribe
+        restoreFloatingCaptionDisplayModeAfterTranscribeOnly()
+        if sourceLanguage == targetLanguage {
+            targetLanguage = fallbackTargetLanguage(excluding: sourceLanguage, preferred: .korean)
         }
     }
 
     func useOpenAIOnDeviceRecognition(_ enabled: Bool) {
         guard !isRunning, !isStarting else { return }
         if !enabled {
-            useGPTRealtimeMode(model: .gptRealtimeTranslate)
+            useGPTLiveTranslationMode()
             return
         }
         useAppleDefaultMode()
         preferredOpenAIOutputMode = .translation
         openAITranscriptionModel = .off
-        openAITranslationModel = .gpt41Mini
+        openAITranslationModel = .gpt6Luna
         if !PlatformSupport.supportsAppleSpeech && !whisperRecognitionEnabled {
             localRecognitionEngine = "nemotron"
         }
@@ -2935,9 +2993,8 @@ final class TranslationSessionStore {
             updateLanguagePair(source: sourceLanguage, target: fallbackTargetLanguage(excluding: sourceLanguage, preferred: .korean))
         }
         if openAITranscriptionModel.isEnabled || openAITranslationModel.isEnabled {
-            openAITranscriptionModel = .off
             if !openAITranslationModel.isEnabled {
-                openAITranslationModel = .gptRealtimeTranslate
+                useGPTLiveTranslationMode()
             }
             applyProviderVoiceOutputDefault()
         }
@@ -3781,10 +3838,13 @@ final class TranslationSessionStore {
         }
         activeCaptionerGeneration = generation
 
-        if configuration.isTranscribeOnlyMode, configuration.openAITranscriptionModel.isEnabled {
+        if configuration.openAITranscriptionModel.isEnabled {
+            let context = configuration.isUsingGPTTranscriptionMode ? await videoTranscriptionContext?() : nil
+            try validatePipelineStart(generation: generation, configuration: configuration)
             try await openAITranscriber.start(
                 language: configuration.sourceLanguage,
-                model: configuration.openAITranscriptionModel
+                model: configuration.openAITranscriptionModel,
+                videoContext: context
             )
         } else if configuration.geminiTranslationModel.isEnabled {
             try await geminiLiveTranslator.start(
@@ -3857,11 +3917,6 @@ final class TranslationSessionStore {
             try await openAITranscriber.startRealtimeTranslationOnly(
                 language: configuration.targetLanguage,
                 model: configuration.openAITranslationModel
-            )
-        } else if configuration.openAITranscriptionModel.isEnabled {
-            try await openAITranscriber.start(
-                language: configuration.sourceLanguage,
-                model: configuration.openAITranscriptionModel
             )
         }
     }
@@ -4202,11 +4257,23 @@ final class TranslationSessionStore {
             else {
                 return
             }
-            enqueueRecognizedCaption(
-                sourceText: transcript.text,
-                recognizedLanguage: transcript.language,
-                confidence: transcript.confidence
-            )
+            if isUsingGPTTranscriptionMode {
+                flushPendingRecognizedCaption()
+                appendCaption(
+                    sourceText: transcript.text,
+                    recognizedLanguage: transcript.language,
+                    confidence: transcript.confidence,
+                    isFinal: true,
+                    acceptsWhilePaused: true
+                )
+                commitCurrentPartial()
+            } else {
+                enqueueRecognizedCaption(
+                    sourceText: transcript.text,
+                    recognizedLanguage: transcript.language,
+                    confidence: transcript.confidence
+                )
+            }
         }
     }
 
@@ -4921,6 +4988,9 @@ final class TranslationSessionStore {
         if defaults.string(forKey: SettingsKey.openAITranslationModelID) == "gpt-realtime-translate-only" {
             openAITranslationModel = .gptRealtimeTranslate
         } else if let modelID = defaults.string(forKey: SettingsKey.openAITranslationModelID),
+                  ["gpt-4.1-mini", "gpt-4.1-mini-2025-04-14"].contains(modelID) {
+            openAITranslationModel = .gpt6Luna
+        } else if let modelID = defaults.string(forKey: SettingsKey.openAITranslationModelID),
                   let model = OpenAIRealtimeTranslationModel(rawValue: modelID) {
             openAITranslationModel = (model.isEnabled && !model.isSupportedLiveTranslationModel && !model.usesTextTranslation)
                 ? .gptRealtimeTranslate
@@ -5105,16 +5175,20 @@ final class TranslationSessionStore {
             grokTranscriptionModel = restoredGrokModel
             if selectedModel == .appleSpeechOnly { prepareTranscribeOnlyPresentation() }
         } else if restoredGPTTranscriptionMode {
-            if floatingCaptionDisplayModeBeforeTranscribeOnly == nil {
-                floatingCaptionDisplayModeBeforeTranscribeOnly = floatingCaptionDisplayMode
-            }
-            selectedModel = .appleSpeechOnly
-            openAITranslationModel = .off
             geminiTranslationModel = .off
             metaTranscriptionModel = .off
             openAITranscriptionModel = .gptLiveTranscribe
-            floatingCaptionDisplayMode = .original
-            isDubbingEnabled = false
+            if openAITranslationModel.usesTextTranslation {
+                selectedModel = .appleSystem
+            } else {
+                if floatingCaptionDisplayModeBeforeTranscribeOnly == nil {
+                    floatingCaptionDisplayModeBeforeTranscribeOnly = floatingCaptionDisplayMode
+                }
+                selectedModel = .appleSpeechOnly
+                openAITranslationModel = .off
+                floatingCaptionDisplayMode = .original
+                isDubbingEnabled = false
+            }
         } else if restoredGeminiTranscriptionMode {
             if floatingCaptionDisplayModeBeforeTranscribeOnly == nil {
                 floatingCaptionDisplayModeBeforeTranscribeOnly = floatingCaptionDisplayMode
@@ -5694,9 +5768,10 @@ final class TranslationSessionStore {
         recognizedLanguage: LanguageOption,
         confidence: Double,
         isFinal: Bool,
-        metadata: AppleSpeechRecognitionMetadata? = nil
+        metadata: AppleSpeechRecognitionMetadata? = nil,
+        acceptsWhilePaused: Bool = false
     ) {
-        guard isRunning, !isPaused else { return }
+        guard isRunning, !isPaused || acceptsWhilePaused else { return }
         guard sourceText != lastRecognizedText || isFinal != lastRecognizedWasFinal || metadata != nil else { return }
         guard appleRecognitionTranslationPolicy.acceptsRecognition(
             metadata,

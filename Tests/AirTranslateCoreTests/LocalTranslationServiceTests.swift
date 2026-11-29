@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AirTranslateCore
 @testable import AirTranslate
 
 private final class LocalTranslationMockProtocol: URLProtocol, @unchecked Sendable {
@@ -60,6 +61,48 @@ struct LocalTranslationServiceTests {
         }
         let result = try await client().translate("今日はいい天気です。", source: "ja-JP", target: "zh-CN", configuration: config())
         #expect(result == "今天天气很好。")
+    }
+
+    @Test func onlineIndexTranslatesOnlyTheCaptionUsingStructuredVideoContext() async throws {
+        let caption = "この iX3 は静かです。"
+        let title = "BMW iX3 試乗"
+        let summary = "試乗レポート「iX3」"
+        let context = VideoTranscriptionContext(title: title, summary: summary, keywords: ["BMW"])
+        LocalTranslationMockProtocol.handler = { request in
+            #expect(request.url?.host == "index-translate.bilibili.com")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            var body = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream, body.isEmpty {
+                stream.open()
+                defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 4_096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&bytes, maxLength: bytes.count)
+                    guard count > 0 else { break }
+                    body.append(contentsOf: bytes.prefix(count))
+                }
+            }
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["model"] as? String == LocalTranslationConfiguration.indexModelID)
+            #expect(json["audio"] == nil)
+            let messages = try #require(json["messages"] as? [[String: String]])
+            let message = try #require(messages.first?["content"])
+            let separator = try #require(message.range(of: "\n\n"))
+            #expect(message[..<separator.lowerBound].contains("Translate only the caption field"))
+            let payload = Data(message[separator.upperBound...].utf8)
+            let fields = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            #expect(fields["caption"] as? String == caption)
+            #expect(fields["videoTitle"] as? String == title)
+            #expect(fields["videoSummary"] as? String == summary)
+            #expect(fields["videoKeywords"] as? [String] == ["BMW"])
+            let events = #"data: {"choices":[{"delta":{"content":"这辆 iX3 很安静。"},"finish_reason":"stop"}]}"# + "\n\n"
+            return (200, Data(events.utf8))
+        }
+        var configuration = config()
+        configuration.onlineIndex = true
+        let result = try await client().translate(caption, source: "ja-JP", target: "zh-CN",
+            configuration: configuration, videoContext: context, asSingleCaption: true)
+        #expect(result == "这辆 iX3 很安静。")
     }
 
     @Test func rejectsHTTPFailureMalformedEmptyAndTruncatedOutput() async {

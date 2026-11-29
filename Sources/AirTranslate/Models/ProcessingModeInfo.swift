@@ -19,6 +19,16 @@ struct ProcessingModeInfo {
         )
     }
 
+    static func openAILiveTranslation(model: OpenAIRealtimeTranslationModel) -> Self {
+        Self(modelID: model.apiModelID,
+             summary: AppText.ui(
+                "GPT-Live-Transcribe 云端识别 · \(model.title) 文字翻译",
+                "GPT-Live-Transcribe cloud recognition · \(model.title) text translation",
+                "GPT-Live-Transcribe クラウド認識 · \(model.title) テキスト翻訳"
+             ),
+             price: perMinute("0.017") + AppText.ui(" · 另计文字令牌", " · plus text tokens", " · テキストトークンは別料金"))
+    }
+
     static func information(
         for engine: ProcessingEngine,
         openAIOutputMode: LiveOutputMode = .translation,
@@ -119,11 +129,17 @@ extension ProcessingEngine {
                 summary: CloudflareCopy.detail, price: CloudflareCopy.quota)
         }
         if self == .openAI, session.openAITranslationModel.usesTextTranslation {
+            if session.isUsingGPTTranscriptionMode {
+                return .openAILiveTranslation(model: session.openAITranslationModel)
+            }
             return ProcessingModeInfo(
                 modelID: session.openAITranslationModel.apiModelID,
                 summary: AppText.ui("本机识别 · OpenAI 文字翻译", "On-device recognition · OpenAI text translation", "端末内認識・OpenAI テキスト翻訳"),
                 price: AppText.ui("按文字令牌计费", "Billed by text tokens", "テキストトークンに応じて課金")
             )
+        }
+        if self == .openAI, session.openAIOutputMode == .translation, !session.openAITranslationModel.isEnabled {
+            return .openAILiveTranslation(model: .defaultTextTranslationModel)
         }
         return ProcessingModeInfo.information(
             for: self,

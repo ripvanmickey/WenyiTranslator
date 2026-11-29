@@ -409,10 +409,10 @@ struct TranscriptLibraryView: View {
     private func mediaCard(for entry: VideoSubtitleHistoryEntry) -> some View {
         let source = AppText.languageTitle(for: entry.sourceLanguage, fallback: entry.sourceLanguage)
         let target = AppText.languageTitle(for: entry.targetLanguage, fallback: entry.targetLanguage)
-        let input = entry.input.hasPrefix("import:") ? VideoSubtitleInput.imported : VideoSubtitleInput(rawValue: entry.input)
+        let inputTitle = VideoSubtitleInput.title(forCachedInput: entry.input)
         let translator = entry.provider.hasPrefix("cloudflare:")
             ? VideoSubtitleTranslator.cloudflare : VideoSubtitleTranslator(rawValue: entry.provider)
-        let engineNames = [input?.title, translator?.title].compactMap { $0 }.joined(separator: " · ")
+        let engineNames = [inputTitle, translator?.title].compactMap { $0 }.joined(separator: " · ")
 
         return VStack(alignment: .leading, spacing: 12) {
             Label(AppText.savedMediaSubtitles, systemImage: "play.rectangle")

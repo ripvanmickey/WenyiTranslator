@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var isFloatingCaptionVisible = FloatingCaptionWindowController.isOpen
     @State private var isMainCaptionVisible = false
     @State private var captionViewport = CaptionFeedViewportState()
+    private let liveVideoBrowser = VideoBrowserConnection()
 
     private var captionWorkspace: some View {
         ZStack(alignment: .top) {
@@ -101,8 +102,12 @@ struct ContentView: View {
                 mediaTranslator: isMediaInputSelected ? videoSubtitles.translator : nil
             )
         }
-        .onAppear {
+        .onAppear { [videoSubtitles] in
             videoSubtitles.captionSession = session
+            session.videoTranscriptionContext = { [weak videoSubtitles, liveVideoBrowser] in
+                guard let videoSubtitles, videoSubtitles.automaticallyReadsBrowserTab else { return nil }
+                return await liveVideoBrowser.liveVideoContext(videoSubtitles.browser)
+            }
             syncFloatingCaptionVisibility()
         }
         .onReceive(NotificationCenter.default.publisher(for: FloatingCaptionWindowController.visibilityDidChangeNotification)) { _ in

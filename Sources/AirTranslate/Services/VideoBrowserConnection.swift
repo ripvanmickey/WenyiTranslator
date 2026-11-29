@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import AirTranslateCore
 
@@ -52,8 +53,12 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
 
     /// Discovery uses tab metadata only; it does not execute JavaScript or search other tabs.
     static func currentTabScriptSource(_ browser: VideoPlaybackBrowser) -> String {
-        let selectedTab = browser == .chrome ? "active tab of front window" : "current tab of front window"
         let titleProperty = browser == .chrome ? "title" : "name"
+        return currentYouTubeTabScript(browser, command: "return {candidateURL, \(titleProperty) of selectedTab}")
+    }
+
+    private static func currentYouTubeTabScript(_ browser: VideoPlaybackBrowser, command: String) -> String {
+        let selectedTab = browser == .chrome ? "active tab of front window" : "current tab of front window"
         return """
         with timeout of 3 seconds
           tell application id "\(browser.bundleID)"
@@ -62,10 +67,48 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
             set candidateURL to URL of selectedTab
             if candidateURL is missing value then return {}
             if not ((candidateURL starts with "https://www.youtube.com/") or (candidateURL starts with "https://youtube.com/") or (candidateURL starts with "https://m.youtube.com/") or (candidateURL starts with "https://youtu.be/") or (candidateURL starts with "https://www.youtu.be/")) then return {}
-            return {candidateURL, \(titleProperty) of selectedTab}
+            \(command)
           end tell
         end timeout
         """
+    }
+
+    static func liveContextScriptSource(_ browser: VideoPlaybackBrowser) -> String {
+        let javascript = """
+        (() => {
+          if (!['www.youtube.com', 'youtube.com', 'm.youtube.com'].includes(location.hostname)) return '';
+          const player = document.querySelector('video.html5-main-video');
+          if (!player || player.paused || document.querySelector('.html5-video-player.ad-showing')) return '';
+          const summary = document.querySelector("meta[name='description']")?.content || '';
+          return JSON.stringify({url: location.href, title: document.title.slice(0, 512), summary: summary.slice(0, 2400)});
+        })()
+        """.replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: " ")
+        let command = browser == .chrome
+            ? "return execute selectedTab javascript \"\(javascript)\""
+            : "return do JavaScript \"\(javascript)\" in selectedTab"
+        return currentYouTubeTabScript(browser, command: command)
+    }
+
+    func liveVideoContext(_ browser: VideoPlaybackBrowser) -> VideoTranscriptionContext? {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: browser.bundleID).isEmpty else { return nil }
+        let target = NSAppleEventDescriptor(bundleIdentifier: browser.bundleID)
+        guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr,
+              let script = NSAppleScript(source: Self.liveContextScriptSource(browser)) else { return nil }
+        struct Metadata: Decodable {
+            let url: String
+            let title: String
+            let summary: String
+        }
+        var details: NSDictionary?
+        guard let value = script.executeAndReturnError(&details).stringValue,
+              details == nil, value.utf8.count < 16_384,
+              let metadata = try? JSONDecoder().decode(Metadata.self, from: Data(value.utf8)),
+              (try? YouTubeVideoReference(metadata.url)) != nil else { return nil }
+        let title = metadata.title.replacingOccurrences(
+            of: #"\s+[-–—|]\s*YouTube\s*$"#, with: "", options: [.regularExpression, .caseInsensitive]
+        )
+        let context = VideoTranscriptionContext(title: title, summary: metadata.summary)
+        return context.prompt == nil ? nil : context
     }
 
     func currentVideoTab(_ browser: VideoPlaybackBrowser) async throws -> VideoBrowserTabSnapshot? {

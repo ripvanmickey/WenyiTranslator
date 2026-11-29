@@ -5,7 +5,7 @@ import UserNotifications
 @main
 struct AirTranslateApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var session = TranslationSessionStore()
+    @State private var session = TranslationSessionStore(usesOpenAILiveByDefault: true)
     @State private var videoSubtitles = VideoSubtitlePreloadStore()
     @State private var isMediaInputSelected = false
 

@@ -39,6 +39,21 @@ struct CloudflareTranslationTests {
         let messages = try #require(json["messages"] as? [[String: String]])
         #expect(messages.last?["content"] == "テスト")
     }
+    @Test func sendsVideoContextAsReferenceDataAlongsideCaptionText() throws {
+        let caption = "iX3 に乗ります。"
+        let request = try CloudflareTranslationService.request(caption, source: "ja-JP", target: "zh-CN",
+            configuration: valid, key: "test-token", videoContext: .init(title: "BMW iX3", summary: "車の試乗"))
+        let body = try #require(request.httpBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let messages = try #require(json["messages"] as? [[String: String]])
+        #expect(messages.first?["content"]?.contains("Translate only the caption field") == true)
+        #expect(messages.first?["content"]?.contains("車の試乗") == false)
+        let input = try #require(messages.last?["content"])
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+        #expect(payload["caption"] as? String == caption)
+        #expect(payload["videoTitle"] as? String == "BMW iX3")
+        #expect(payload["videoSummary"] as? String == "車の試乗")
+    }
     @Test func invalidAccountModelTokenAndMissingConsentNeverProduceRequests() {
         for account in ["", "https://example.com", "../" + String(repeating: "a", count: 32), String(repeating: "x", count: 32)] {
             var configuration = valid; configuration.accountID = account

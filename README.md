@@ -42,13 +42,15 @@ Choose **English**, **日本語**, **简体中文**, or **System** under **Setti
 
 ## YouTube subtitle preloading
 
-Keep watching YouTube in Chrome or Safari while Wenyi prepares timed captions. Select **Media** in the bottom bar and use **Connect video** to read the current video, or paste its link. The default uses on-device Nemotron for audio recognition and sends caption text to Index for translation. Download the Nemotron model before recognizing audio. You can also use YouTube captions, import SRT/VTT, or choose OpenAI or Gemini recognition. Complete caches load when their caption source, translation model, and languages match. With an audio transcription source, enable **Review original captions after loading** for context-based corrections, or select **Review original** on a completed cache. The browser needs automation permission and JavaScript from Apple Events. See the [setup and limitations](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md).
+Keep watching YouTube in Chrome or Safari while Wenyi prepares timed captions. Select **Media** in the bottom bar and use **Connect video**, or paste its link. Audio recognition defaults to OpenAI GPT-Transcribe and requires an OpenAI API key. Index translates caption text by default. Select **YouTube captions** to translate existing captions directly. You can also use on-device Nemotron, Gemini, or import an SRT/VTT file. Complete caches load when their caption source, translation model, and languages match. The browser needs automation permission and JavaScript from Apple Events. See the [setup and limitations](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md).
 
 ## Live captions and local translation
 
 ### Live transcription and floating captions
 
 Capture Mac system audio or microphone input and follow the transcript as people speak. Choose **Original Only** or **Original + Translation** at the bottom right of the main window when both are available. Click the language pair at the upper left to change the source or target language. Floating captions have their own display settings. The bottom control bar uses Liquid Glass on macOS 26 and later. Audio-only system capture via Core Audio Tap requires macOS 14.2 or later.
+
+New installations default to GPT-Live-Transcribe for live transcription. In **Original + Translation** mode, GPT-6 Luna translates the text. Both use your configured OpenAI API key. On-device recognition and other providers remain available in Settings.
 
 ### Local speech recognition and segmentation
 
@@ -64,7 +66,7 @@ Choose **Index Online Translation** under **Settings → General → Processing 
 
 ## Acknowledgments
 
-Thanks to Bilibili’s [Index-Translate team](https://github.com/bilibili/Index-Translate#inference) for making its translation API available for free. In Index Online Translation mode, Wenyi recognizes speech on your Mac and sends caption text to Bilibili for translation. Nemotron is the default recognition engine for new installations. Choose an engine or manage its model in either Local Mode or Index Online Translation.
+Thanks to Bilibili’s [Index-Translate team](https://github.com/bilibili/Index-Translate#inference) for making its translation API available for free. In the live Index Online Translation mode, Wenyi recognizes speech on your Mac and sends caption text to Bilibili for translation. Choose an engine or manage its model in either Local Mode or Index Online Translation.
 
 ## Saved transcripts
 

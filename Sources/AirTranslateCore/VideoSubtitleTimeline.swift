@@ -54,16 +54,18 @@ public struct VideoSubtitleDocument: Codable, Sendable {
     public var provider: String
     public var input: String
     public var cues: [VideoSubtitleCue]
+    public var videoContext: VideoTranscriptionContext?
     public var completed: Bool
     public var audioProgress: VideoAudioPreparationProgress?
     public var reviewProgress: VideoSubtitleReviewProgress?
     public var updatedAt: Date
     public init(videoID: String, title: String, sourceLanguage: String, targetLanguage: String,
-                provider: String, input: String, cues: [VideoSubtitleCue], completed: Bool = false,
+                provider: String, input: String, cues: [VideoSubtitleCue], videoContext: VideoTranscriptionContext? = nil,
+                completed: Bool = false,
                 audioProgress: VideoAudioPreparationProgress? = nil, reviewProgress: VideoSubtitleReviewProgress? = nil) {
         self.videoID = videoID; self.title = title; self.sourceLanguage = sourceLanguage
         self.targetLanguage = targetLanguage; self.provider = provider; self.input = input
-        self.cues = cues; self.completed = completed; self.audioProgress = audioProgress
+        self.cues = cues; self.videoContext = videoContext; self.completed = completed; self.audioProgress = audioProgress
         self.reviewProgress = reviewProgress; updatedAt = Date()
     }
 }

@@ -30,6 +30,7 @@ actor VideoAudioTranscription {
     /// Each completed phrase is delivered immediately; media intervals stay fixed on resume.
     func transcribe(_ file: URL, language: LanguageOption, ranges: [VideoAudioRange], from startIndex: Int,
                     engine: VideoAudioRecognitionEngine = .openAI, geminiAPIKey: String? = nil,
+                    context: VideoTranscriptionContext? = nil,
                     resources: URL = ManagedASRRuntime.resources, modelData: URL = ManagedASRRuntime.data,
                     progress: @MainActor @Sendable (VideoSubtitleCue?, Int, Int) async throws -> Void) async throws {
         let key: String
@@ -67,7 +68,8 @@ actor VideoAudioTranscription {
             if engine == .gemini {
                 return .init(text: try await GeminiVideoTranscription.transcribe(clip, language: language, key: key, session: self.session))
             }
-            return try await self.request(clip, language: language, key: key)
+            let request = try Self.gptTranscribeRequest(audio: Data(contentsOf: clip), language: language, context: context, key: key)
+            return try await self.recognize(request)
         } consume: { cue, done, total in
             try await progress(cue, done, total)
         }
@@ -85,7 +87,8 @@ actor VideoAudioTranscription {
             throw VideoSubtitleError.invalidAudio
         }
         try Task.checkCancellation()
-        let recognized = try await request(clip, language: language, key: apiKey)
+        let request = try Self.openAIRequest(audio: Data(contentsOf: clip), language: language, key: apiKey)
+        let recognized = try await recognize(request)
         try Task.checkCancellation()
         return Self.reviewEvidence(from: recognized, range: selected)
     }
@@ -133,8 +136,7 @@ actor VideoAudioTranscription {
         return duration
     }
 
-    private func request(_ file: URL, language: LanguageOption, key: String) async throws -> VideoAudioRecognition {
-        let request = try Self.openAIRequest(audio: Data(contentsOf: file), language: language, key: key)
+    private func recognize(_ request: URLRequest) async throws -> VideoAudioRecognition {
         let (data, response) = try await session.data(for: request, delegate: NoRedirect())
         guard let http = response as? HTTPURLResponse else { throw VideoSubtitleError.invalidAudio }
         guard (200..<300).contains(http.statusCode) else {
@@ -144,17 +146,36 @@ actor VideoAudioTranscription {
     }
 
     static func openAIRequest(audio: Data, language: LanguageOption, key: String) throws -> URLRequest {
+        try multipartRequest(audio: audio, key: key, fields: [
+            ("model", "whisper-1"),
+            ("language", String(language.id.prefix(2))),
+            ("response_format", "verbose_json"),
+            ("timestamp_granularities[]", "word")
+        ])
+    }
+
+    static func gptTranscribeRequest(audio: Data, language: LanguageOption,
+                                     context: VideoTranscriptionContext?, key: String) throws -> URLRequest {
+        let languageID = language.id.lowercased()
+        let languageHint = languageID.hasPrefix("zh-") ? languageID : String(languageID.prefix(2))
+        var fields = [
+            ("model", "gpt-transcribe"),
+            ("response_format", "json"),
+            ("languages[]", languageHint)
+        ]
+        if let prompt = context?.prompt { fields.append(("prompt", prompt)) }
+        if let context { fields.append(contentsOf: context.keywords.map { ("keywords[]", $0) }) }
+        return try multipartRequest(audio: audio, key: key, fields: fields)
+    }
+
+    private static func multipartRequest(audio: Data, key: String, fields: [(String, String)]) throws -> URLRequest {
         guard !audio.isEmpty else { throw VideoSubtitleError.invalidAudio }
         guard audio.count < 24_000_000 else { throw VideoPreloadProblem(message: AppText.ui("音轨片段超过上传上限。", "The audio segment exceeds the upload limit.", "音声区間がアップロード上限を超えています。")) }
         let boundary = "Wenyi-" + UUID().uuidString
         var body = Data()
-        func field(_ name: String, _ value: String) {
+        for (name, value) in fields {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
         }
-        field("model", "whisper-1")
-        field("language", String(language.id.prefix(2)))
-        field("response_format", "verbose_json")
-        field("timestamp_granularities[]", "word")
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8))
         body.append(audio); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/transcriptions")!)

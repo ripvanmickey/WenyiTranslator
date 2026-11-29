@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct OpenAIUnifiedModeTests {
     private let japanese = LanguageOption(id: "ja-JP", title: "Japanese", locale: Locale(identifier: "ja-JP"))
-    private func withSession(seed: [String: Any] = [:],
+    private func withSession(seed: [String: Any] = [:], usesOpenAILiveByDefault: Bool = false,
                              _ body: (TranslationSessionStore, UserDefaults, URL) throws -> Void) throws {
         let name = "OpenAIUnifiedModeTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -14,7 +14,7 @@ struct OpenAIUnifiedModeTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (key, value) in seed { defaults.set(value, forKey: key) }
         let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] },
-            settingsDefaults: defaults, transcriptsDirectoryURL: directory)
+            settingsDefaults: defaults, transcriptsDirectoryURL: directory, usesOpenAILiveByDefault: usesOpenAILiveByDefault)
         session.hasOpenAIAPIKey = true
         defer {
             session.isRunning = false
@@ -29,8 +29,9 @@ struct OpenAIUnifiedModeTests {
         try withSession { session, _, _ in
             #expect(ProcessingEngine.allCases.filter { $0.credentialProvider == .openAI } == [.openAI])
             #expect(ProcessingEngine.openAI.select(in: session))
-            #expect(session.openAITranslationModel == .gptRealtimeTranslate)
-            #expect(ProcessingEngine.openAI.information(in: session).price.contains("0.034"))
+            #expect(session.openAITranscriptionModel == .gptLiveTranscribe)
+            #expect(session.openAITranslationModel.usesTextTranslation)
+            #expect(ProcessingEngine.openAI.information(in: session).price.contains("0.017"))
             session.useLiveOutputMode(.transcription)
             #expect(ProcessingEngine.current(for: session) == .openAI)
             #expect(session.openAITranscriptionModel == .gptLiveTranscribe)
@@ -39,28 +40,46 @@ struct OpenAIUnifiedModeTests {
             #expect(ProcessingEngine.openAI.information(in: session).price.contains("0.017"))
             session.useLiveOutputMode(.translation)
             #expect(ProcessingEngine.current(for: session) == .openAI)
-            #expect(session.openAITranscriptionModel == .off)
-            #expect(session.openAITranslationModel == .gptRealtimeTranslate)
+            #expect(session.openAITranscriptionModel == .gptLiveTranscribe)
+            #expect(session.openAITranslationModel.usesTextTranslation)
+            #expect(!session.isTranscribeOnlyMode)
         }
     }
 
-    @Test func internalRoundTripPreservesLanguageVoiceAndCaptionPreferences() throws {
-        for voiceEnabled in [false, true] {
-            try withSession { session, _, _ in
-                session.useOpenAIMode(.translation)
-                session.targetLanguage = japanese
-                session.isDubbingEnabled = voiceEnabled
-                session.floatingCaptionDisplayMode = .originalAndTranslation
-                session.useOpenAIMode(.transcription)
-                #expect(!session.isDubbingEnabled)
-                #expect(session.floatingCaptionDisplayMode == .original)
-                session.sourceLanguage = .korean
-                #expect(session.targetLanguage == japanese)
-                session.useOpenAIMode(.translation)
-                #expect(session.targetLanguage == japanese)
-                #expect(session.isDubbingEnabled == voiceEnabled)
-                #expect(session.floatingCaptionDisplayMode == .originalAndTranslation)
-            }
+    @Test func firstLaunchDefaultsToCloudASRAndTextTranslationAndKeepsSavedMode() throws {
+        try withSession(usesOpenAILiveByDefault: true) { session, defaults, directory in
+            #expect(session.isUsingGPTTranscriptionMode)
+            #expect(session.openAITranslationModel.usesTextTranslation)
+            #expect(!session.isTranscribeOnlyMode)
+            session.hasOpenAIAPIKey = false
+            #expect(session.startReadinessAssessment().issue == .openAIAPIKeyMissing)
+            session.hasOpenAIAPIKey = true
+            #expect(session.startReadinessAssessment().canStart)
+            session.audioInputSource = .microphone
+            #expect(session.startReadinessAssessment().canStart)
+            let restored = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] },
+                settingsDefaults: defaults, transcriptsDirectoryURL: directory, usesOpenAILiveByDefault: true)
+            #expect(restored.isUsingGPTTranscriptionMode && !restored.isTranscribeOnlyMode)
+            #expect(restored.openAITranslationModel.usesTextTranslation)
+            session.useAppleDefaultMode()
+            let local = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] },
+                settingsDefaults: defaults, transcriptsDirectoryURL: directory, usesOpenAILiveByDefault: true)
+            #expect(ProcessingEngine.current(for: local) == .apple)
+        }
+    }
+
+    @Test func internalRoundTripPreservesLanguageAndCaptionPreferences() throws {
+        try withSession { session, _, _ in
+            session.useOpenAIMode(.translation)
+            session.targetLanguage = japanese
+            session.floatingCaptionDisplayMode = .originalAndTranslation
+            session.useOpenAIMode(.transcription)
+            #expect(session.floatingCaptionDisplayMode == .original)
+            session.sourceLanguage = .korean
+            #expect(session.targetLanguage == japanese)
+            session.useOpenAIMode(.translation)
+            #expect(session.targetLanguage == japanese)
+            #expect(session.floatingCaptionDisplayMode == .originalAndTranslation)
         }
     }
 
@@ -119,13 +138,13 @@ struct OpenAIUnifiedModeTests {
         try withSession { session, _, _ in
             session.useOpenAIMode(.transcription)
             session.useTranslationMode()
-            #expect(session.isUsingOpenAIRealtimeTranslation)
+            #expect(session.isUsingGPTTranscriptionMode && !session.isTranscribeOnlyMode)
             session.useOpenAIMode()
-            #expect(session.isUsingOpenAIRealtimeTranslation)
+            #expect(session.isUsingGPTTranscriptionMode && !session.isTranscribeOnlyMode)
             #expect(session.preferredOpenAIOutputMode == .translation)
             session.useAppleDefaultMode()
             session.useOpenAIMode()
-            #expect(session.isUsingOpenAIRealtimeTranslation)
+            #expect(session.isUsingGPTTranscriptionMode && !session.isTranscribeOnlyMode)
         }
     }
 
@@ -142,7 +161,7 @@ struct OpenAIUnifiedModeTests {
                 session.isPaused = paused
                 session.useOpenAIMode(.transcription)
                 session.useLiveOutputMode(.transcription)
-                #expect(session.isUsingOpenAIRealtimeTranslation)
+                #expect(session.isUsingGPTTranscriptionMode && !session.isTranscribeOnlyMode)
                 #expect(session.preferredOpenAIOutputMode == .translation)
             }
             session.isRunning = false
