@@ -81,6 +81,7 @@ struct VideoSubtitleChecks {
         try await repeatedBrandReviewChecks()
         try await advancedReviewChecks()
         try await advancedAudioReviewChecks()
+        timedReviewOverlapChecks()
         if CommandLine.arguments.count > 1 {
             let real = try VideoSubtitleTimeline.parse(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
             precondition(!real.isEmpty)
@@ -291,11 +292,16 @@ struct VideoSubtitleChecks {
                 .init(text: "BF", start: 92, end: 92.45),
                 .init(text: "を比較", start: 92.45, end: 94)
             ]),
-            .init(id: 3, start: 110, end: 112, source: "BMの話です。", translation: "这是在说 BM。")
+            .init(id: 3, start: 664.120, end: 665.680, source: "BMの場合は、", translation: "说到 BM，")
         ]
         let initial = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "BMW の試乗",
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
             cues: cues, completed: true)
+        var priorReview = initial
+        let oldCheckpoint = #"{"nextCue":4,"correctedCues":0,"mode":"advanced","revision":2,"unconfirmedEdits":1}"#
+        priorReview.reviewProgress = try JSONDecoder().decode(VideoSubtitleReviewProgress.self, from: Data(oldCheckpoint.utf8))
+        precondition(priorReview.reviewCheckpoint(for: .advanced) == nil)
+        precondition(priorReview.reviewCheckpoint(for: .standard)?.nextCue == cues.count)
         var saved = initial
         var requests: [VideoAudioRange] = []
         var translated: [String] = []
@@ -321,19 +327,20 @@ struct VideoSubtitleChecks {
             switch range.start {
             case ..<80: return .init(text: "メーター上端、視認性からいって、")
             case ..<100: return .init(text: cues[2].source, words: cues[2].speechWords ?? [])
-            default: return .init(text: "ビーエムダブリューの話です。")
+            default: return boundaryBMW()
             }
         } translate: { context in
             translated.append(context.source)
             return context.source.contains("メーター")
                 ? "驾驶员前方的仪表盘上沿，关系到仪表和前方道路能否看清。"
-                : "这里在说宝马。"
+                : "就宝马而言，"
         } commit: { saved = $0 }
         precondition(requests.count == 3 && requests.allSatisfy { $0.end - $0.start <= 15 })
         precondition(abs(requests[0].start - 72.860) < 0.0001 && abs(requests[0].end - 79.830) < 0.0001)
-        precondition(requests[1].start >= 88 && requests[2].start >= 108)
+        precondition(requests[1].start >= 88 && abs(requests[2].start - 662.120) < 0.0001
+            && abs(requests[2].end - 667.680) < 0.0001)
         precondition(saved.cues[0] == cues[0] && saved.cues[2] == cues[2])
-        precondition(translated == ["メーター上端、視認性からいって、", "BMWの話です。"])
+        precondition(translated == ["メーター上端、視認性からいって、", "BMWの場合は、"])
         precondition(saved.reviewProgress?.unconfirmedEdits == 1)
         precondition(saved.cues[1].speechWords?.first == .init(text: "メーター上端", start: 74.860, end: 76))
         precondition(saved.cues.map(\.start) == cues.map(\.start) && saved.cues.map(\.end) == cues.map(\.end))
@@ -345,6 +352,35 @@ struct VideoSubtitleChecks {
         precondition(zip(exported, exported.dropFirst()).allSatisfy { $0.end <= $1.start })
         precondition(VideoSubtitleTimeline.activeCue(in: exported, at: 89) == nil)
         print("PASS selective audio review, meter correction, BMW confirmation, BF preservation, timestamps and bilingual 26-character SRT")
+    }
+
+    static func boundaryBMW() -> VideoSubtitleAudioReviewEvidence {
+        .init(text: "がbmwの", words: [
+            .init(text: "が", start: 663.040, end: 663.840),
+            .init(text: "b", start: 663.840, end: 664.160),
+            .init(text: "m", start: 664.160, end: 664.300),
+            .init(text: "w", start: 664.300, end: 664.600),
+            .init(text: "の", start: 664.600, end: 664.780)
+        ])
+    }
+
+    static func timedReviewOverlapChecks() {
+        let actual = VideoSubtitleAudioReviewCandidate(original: "BM", replacement: "BMW", start: 664.120, end: 665.680)
+        precondition(VideoSubtitleAudioReview.confirms(actual, evidence: boundaryBMW()))
+
+        let target = VideoSubtitleAudioReviewCandidate(original: "BF", replacement: "BMW", start: 10, end: 12)
+        for (start, end) in [(9.85, 9.99), (12.01, 12.15), (9.25, 10.25), (9.5, 10.5), (10.5, 10.5)] {
+            let evidence = VideoSubtitleAudioReviewEvidence(text: "BMW", words: [.init(text: "BMW", start: start, end: end)])
+            precondition(!VideoSubtitleAudioReview.confirms(target, evidence: evidence))
+        }
+        for other in ["BMW", "BF"] {
+            let evidence = VideoSubtitleAudioReviewEvidence(text: "BMW " + other, words: [
+                .init(text: "BMW", start: 10, end: 10.5),
+                .init(text: other, start: 11, end: 11.5)
+            ])
+            precondition(!VideoSubtitleAudioReview.confirms(target, evidence: evidence))
+        }
+        print("PASS BMW with majority overlap, adjacent-only rejection, ties and conflicting matches")
     }
 
     static func playbackCaptionChecks() {

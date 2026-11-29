@@ -49,8 +49,9 @@ public enum VideoSubtitleAudioReview {
             guard length > 0, words.indices.contains(lower), words.indices.contains(lower + length - 1) else { return false }
             let start = words[lower].start
             let end = words[lower + length - 1].end
-            let allowance = min(0.2, (candidate.end - candidate.start) / 4)
-            return start >= candidate.start - allowance && end <= candidate.end + allowance
+            let overlap = min(end, candidate.end) - max(start, candidate.start)
+            // Use the spoken term's span, since the saved subtitle can start or end partway through it.
+            return end > start && overlap > (end - start) / 2
         }
 
         guard matches(of: replacement, in: transcript).filter(fallsInCandidate).count == 1 else { return false }

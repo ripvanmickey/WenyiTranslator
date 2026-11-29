@@ -21,7 +21,7 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     }
 
     fileprivate static func revision(for mode: VideoSubtitleReviewMode) -> Int {
-        mode == .advanced ? 2 : 1
+        mode == .advanced ? 3 : 1
     }
 }
 
