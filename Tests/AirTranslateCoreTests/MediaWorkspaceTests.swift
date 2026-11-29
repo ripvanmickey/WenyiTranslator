@@ -239,11 +239,29 @@ struct MediaWorkspaceTests {
         #expect(atLimit.count == 26)
         #expect(VideoSubtitleTimeline.wrapSubtitleLines(atLimit) == atLimit)
 
-        let mixed = atLimit + "BMWiX3测试已经结束。"
+        let mixed = "试驾两台车时，请记录宝马BMW iX3和Toyota两款车型"
         let lines = VideoSubtitleTimeline.wrapSubtitleLines(mixed).split(separator: "\n")
-        #expect(lines.contains { $0.contains("BMWiX3") })
-        #expect(lines.allSatisfy { $0.reduce(0) { $0 + ($1.isASCII ? 1 : 2) } <= 52 })
+        #expect(mixed.count == 30)
+        #expect(lines.count == 2)
+        #expect(lines.contains { $0.contains("BMW") })
+        #expect(lines.contains { $0.contains("iX3") })
+        #expect(lines.contains { $0.contains("Toyota") })
+        #expect(lines.allSatisfy { $0.count <= 26 })
         #expect(lines.joined() == mixed)
+    }
+
+    @Test func japaneseLineLimitCountsPunctuationAndSmallAndVoicedKana() {
+        let atLimit = "がっこうへ行って、きっぷを買ってから家へ帰りますね。"
+            .decomposedStringWithCanonicalMapping
+        #expect(atLimit.count == 26)
+        #expect(atLimit.unicodeScalars.count > 26)
+        #expect(VideoSubtitleTimeline.wrapSubtitleLines(atLimit) == atLimit)
+
+        let longer = atLimit + "またね。"
+        let lines = VideoSubtitleTimeline.wrapSubtitleLines(longer).split(separator: "\n")
+        #expect(lines.count == 2)
+        #expect(lines.allSatisfy { $0.count <= 26 })
+        #expect(lines.joined().unicodeScalars.elementsEqual(longer.unicodeScalars))
     }
 
     @Test(arguments: [

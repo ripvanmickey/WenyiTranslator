@@ -144,15 +144,16 @@ public enum VideoSubtitleTimeline {
             .joined(separator: "\n")
     }
 
-    // Measure the limit in half-width columns for mixed Chinese, Japanese and ASCII text.
-    private static let chineseJapaneseLineWidth = 26 * 2
+    private static let chineseJapaneseLineLimit = 26
     private static let lineBreakMarks = Set("。！？；：，、!?;:,")
     private static let openingLineMarks = Set("（［｛【《「『〈〔“‘([{")
-    private static let closingLineMarks = Set("。！？；：，、…％）］｝】》」』〉〕”’!?;:,.%)]}")
+    private static let closingLineMarks = Set("。！？；：，、…％）］｝】》」』〉〕”’!?;:,.%)]}ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶー")
 
     private static func wrapChineseOrJapaneseLine(_ line: String) -> String {
-        let limit = chineseJapaneseLineWidth
-        guard captionWidth(line) > limit,
+        let limit = chineseJapaneseLineLimit
+        // Count Swift characters so punctuation, spaces and small kana each consume one position.
+        var remaining = line.count
+        guard remaining > limit,
               line.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}]"#, options: .regularExpression) != nil else {
             return line
         }
@@ -162,37 +163,32 @@ public enum VideoSubtitleTimeline {
         let wordEnds = Set(tokenizer.tokens(for: line.startIndex..<line.endIndex).map(\.upperBound))
         var lines: [Substring] = []
         var start = line.startIndex
-        while start < line.endIndex {
+        while remaining > limit {
+            let rows = (remaining + limit - 1) / limit
+            let target = (remaining + rows - 1) / rows
+            let minimum = remaining - (rows - 1) * limit
             var cursor = start
-            var width = 0
-            var lastLegalBreak: String.Index?
-            var wordBreak: String.Index?
-            var punctuationBreak: String.Index?
-            while cursor < line.endIndex {
+            var best: (end: String.Index, count: Int, cost: Int)?
+            for count in 1...limit {
                 let character = line[cursor]
-                let nextWidth = width + captionWidth(of: character)
-                guard nextWidth <= limit else { break }
-                width = nextWidth
                 line.formIndex(after: &cursor)
-                guard cursor < line.endIndex else { break }
-
                 let next = line[cursor]
-                guard !openingLineMarks.contains(character), !closingLineMarks.contains(next) else { continue }
-                lastLegalBreak = cursor
                 let insideASCIIWord = character.isASCII && next.isASCII
                     && (character.isLetter || character.isNumber) && (next.isLetter || next.isNumber)
-                if !insideASCIIWord && (wordEnds.contains(cursor) || character.isWhitespace) {
-                    wordBreak = cursor
-                }
-                // Favor punctuation close to the right edge, without breaking a number such as 3,200.
-                if width >= limit - 10 && lineBreakMarks.contains(character) && !(character.isASCII && next.isNumber) {
-                    punctuationBreak = cursor
-                }
+                guard !insideASCIIWord, !openingLineMarks.contains(character), !closingLineMarks.contains(next) else { continue }
+                let afterPunctuation = lineBreakMarks.contains(character) && !(character.isASCII && next.isNumber)
+                let atWordEnd = wordEnds.contains(cursor) || character.isWhitespace
+                let boundaryCost = afterPunctuation ? 0 : (atWordEnd ? 3 : 8)
+                // Balance the rows, favoring places that do not leave an unnecessary extra row.
+                let cost = abs(count - target) + boundaryCost + (count < minimum ? limit : 0)
+                if cost <= (best?.cost ?? Int.max) { best = (cursor, count, cost) }
             }
-            let end = cursor == line.endIndex ? cursor : punctuationBreak ?? wordBreak ?? lastLegalBreak ?? cursor
+            let end = best?.end ?? cursor
             lines.append(line[start..<end])
             start = end
+            remaining -= best?.count ?? limit
         }
+        lines.append(line[start...])
         return lines.joined(separator: "\n")
     }
 
