@@ -1,4 +1,4 @@
-**1.16.15（ビルド 1286）** では、長い字幕を原文と訳文で対応する節の区切りに合わせて分割します。メイン画面、フローティング字幕、SRT 書き出しに同じ分割ルールを適用します。[リリースノート](docs/releases/1.16.15.md)
+**1.16.16（ビルド 1287）** は音声に合わせて字幕を表示し、中国語と日本語の二言語字幕を1画面あたり合計26文字以内に収めます。[リリースノート](docs/releases/1.16.16.md)
 
 **1.16.6 / build 1268：** 端末内認識・メディア字幕の翻訳に Cloudflare Workers AI を追加しました。Account ID、Token、モデルを個別に設定し、サービスのロゴを同梱します。[設定と検証範囲](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.15（ビルド 1286）
+  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.16（ビルド 1287）
 </p>
 
 <p align="center">

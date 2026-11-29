@@ -1,4 +1,4 @@
-**1.16.15 (build 1286)** improves how long media captions split into corresponding clauses across the original and translation. The shorter cues apply in the main window, floating window, and SRT exports. [Release notes](docs/releases/1.16.15.md).
+**1.16.16 (build 1287)** uses speech timing to place media captions and limits Chinese and Japanese bilingual captions to 26 characters on screen. [Release notes](docs/releases/1.16.16.md).
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.15 (build 1286)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.16 (build 1287)
 </p>
 
 <p align="center">

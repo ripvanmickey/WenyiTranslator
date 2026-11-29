@@ -2,6 +2,11 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.16 - 2026-11-29
+
+- Build 1287 uses detected speech and available word timestamps to align media captions with the audio, including gaps between spoken phrases. OpenAI media transcription uses Whisper word timestamps.
+- Split Chinese and Japanese bilingual media captions into at most 26 characters on screen, including punctuation and spaces. Playback and SRT export share the split. Previously cached captions need to be recognized again to use the new speech timing.
+
 ## 1.16.15 - 2026-11-29
 
 - Build 1286 improves media caption segmentation when a long original sentence has a shorter translation. Split both at corresponding clause boundaries and use matching terms and numbers to keep the text paired. Apply the same timing in the main window, floating window, and SRT exports from existing caches.
