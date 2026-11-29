@@ -47,6 +47,8 @@ struct VideoSubtitlePlaybackPart: Identifiable {
 
 @Observable @MainActor
 final class VideoSubtitlePreloadStore {
+    typealias AudioReviewEvidence = @MainActor (VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence
+
     var videoURL = ""
     var sourceLanguage = LanguageOption.supported.first { $0.id == "ja-JP" }!
     private(set) var automaticallySelectsSourceLanguageFromTitle = true
@@ -115,17 +117,20 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private let connection: any VideoPlaybackReading
     @ObservationIgnored private let browserTabs: any VideoBrowserTabReading
     @ObservationIgnored private let reviewService: TranscriptAIService
+    @ObservationIgnored private let reviewAudioOverride: AudioReviewEvidence?
     @ObservationIgnored private let audio = VideoAudioTranscription()
     @ObservationIgnored private let openAI = OpenAITranslationService()
     @ObservationIgnored private var overlay: VideoSubtitleOverlayController?
     @ObservationIgnored private var playbackPartsCache: [Int: (cue: VideoSubtitleCue, parts: [VideoSubtitleCue])] = [:]
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
-         browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared) {
+         browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared,
+         reviewAudio: AudioReviewEvidence? = nil) {
         self.connection = connection
         self.cache = cache
         self.browserTabs = browserTabs
         self.reviewService = reviewService
+        reviewAudioOverride = reviewAudio
     }
 
     func setVideoURLManually(_ value: String) {
@@ -277,6 +282,11 @@ final class VideoSubtitlePreloadStore {
                 "\(reviewed) / \(count) 件を校正しました。続行できます。")
         }
         let corrected = checkpoint.correctedCues
+        if let unconfirmed = checkpoint.unconfirmedEdits, unconfirmed > 0 {
+            return AppText.ui("高级审查完成，更新了 \(corrected) 段。\(unconfirmed) 处无法从音频确认，已保留原字幕。",
+                "Advanced review completed. Updated \(corrected) captions. Audio did not confirm \(unconfirmed) edits, so the original captions were kept.",
+                "詳細確認が完了しました。字幕 \(corrected) 件を更新し、音声で確認できなかった \(unconfirmed) 箇所は元の字幕を保持しました。")
+        }
         return AppText.ui("AI 校对完成，更新了 \(corrected) 段字幕。",
             "AI review complete. Updated \(corrected) captions.",
             "AI 校正が完了しました。字幕 \(corrected) 件を更新しました。")
@@ -450,12 +460,20 @@ final class VideoSubtitlePreloadStore {
         preparation = Task {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wenyi-video-" + UUID().uuidString, isDirectory: true)
             var finishedNewPreparation = false
+            var preparedAudio: URL?
             defer {
-                try? FileManager.default.removeItem(at: folder)
+                var handedOff = false
                 if generation == token {
                     isPreparing = false; preparation = nil
-                    if reviewAfterPreparation && finishedNewPreparation && !Task.isCancelled { reviewSource() }
+                    if reviewAfterPreparation && finishedNewPreparation && !Task.isCancelled {
+                        if sourceReviewMode == .advanced, let preparedAudio {
+                            handedOff = startSourceReview(reusing: preparedAudio, directory: folder)
+                        } else {
+                            reviewSource()
+                        }
+                    }
                 }
+                if !handedOff { try? FileManager.default.removeItem(at: folder) }
             }
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -484,6 +502,7 @@ final class VideoSubtitlePreloadStore {
                     try await translatePending(source: source, target: target, provider: provider, token: token)
                     statusText = MediaLocalizedText("正在获取视频音轨…已有字幕可先播放。", "Fetching video audio… Ready captions can already be played.", "動画の音声を取得中…準備済みの字幕は再生できます。")
                     let result = try await VideoMediaTools.shared.audio(for: video, directory: folder)
+                    preparedAudio = result.url
                     if document == nil {
                         statusText = MediaLocalizedText("正在划分音轨片段，随后边识别边翻译…", "Segmenting audio, then recognizing and translating each phrase…", "音声を区切り、区間ごとに認識と翻訳を進めます…")
                         let detection = try await audio.prepareRanges(result.url)
@@ -557,8 +576,10 @@ final class VideoSubtitlePreloadStore {
         }
     }
 
-    func reviewSource() {
-        guard canReviewSource, var original = document else { return }
+    func reviewSource() { _ = startSourceReview(reusing: nil, directory: nil) }
+
+    private func startSourceReview(reusing preparedAudio: URL?, directory preparedDirectory: URL?) -> Bool {
+        guard canReviewSource, var original = document, let video = try? YouTubeVideoReference(videoURL) else { return false }
         let savedTitle = original.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if savedTitle.isEmpty || savedTitle == original.videoID,
            let title = browserVideoTitle(for: original.videoID) { original.title = title }
@@ -566,10 +587,19 @@ final class VideoSubtitlePreloadStore {
         let model = provider.textModel(cloudflare: cloudflareConfiguration)
         let mode = sourceReviewMode
         let selection = cacheSelectionKey
+        let whisperModel = captionSession?.whisperModel ?? "base"
+        let whisperBase = captionSession?.whisperModelsDirectory
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("AirTranslate/WhisperKit", isDirectory: true)
+        let whisperFolder = captionSession?.whisperModelFolder
+            ?? WhisperModelFiles.defaultFolder(base: whisperBase, model: whisperModel).path
         let token = UUID(); generation = token
         error = nil; isReviewingSource = true
         preparation = Task {
+            var reviewDirectory = preparedDirectory
+            var verifier: VideoSubtitleAudioVerifier?
             defer {
+                if let reviewDirectory { try? FileManager.default.removeItem(at: reviewDirectory) }
                 if generation == token { isReviewingSource = false; preparation = nil }
             }
             @MainActor func checkSelection() throws {
@@ -583,6 +613,28 @@ final class VideoSubtitlePreloadStore {
                     try checkSelection()
                     return try await self.reviewService.reviewVideoSubtitles(
                         batch, sourceLanguage: source.id, model: model, apiKey: key)
+                } audioEvidence: { range in
+                    try checkSelection()
+                    if let override = self.reviewAudioOverride { return try await override(range) }
+                    if verifier == nil {
+                        try VideoSubtitleAudioVerifier.validateModel(folder: whisperFolder, base: whisperBase, model: whisperModel)
+                        let file: URL
+                        if let preparedAudio {
+                            file = preparedAudio
+                        } else {
+                            let folder = FileManager.default.temporaryDirectory
+                                .appendingPathComponent("wenyi-audio-review-" + UUID().uuidString, isDirectory: true)
+                            reviewDirectory = folder
+                            file = try await VideoMediaTools.shared.audio(for: video, directory: folder).url
+                        }
+                        try checkSelection()
+                        verifier = VideoSubtitleAudioVerifier(file: file, language: source, modelFolder: whisperFolder,
+                            modelBase: whisperBase, model: whisperModel)
+                    }
+                    guard let verifier else { throw VideoSubtitleError.invalidAudio }
+                    let evidence = try await verifier.evidence(for: range)
+                    try checkSelection()
+                    return evidence
                 } translate: { context in
                     try checkSelection()
                     if source == target { return context.source }
@@ -606,6 +658,7 @@ final class VideoSubtitlePreloadStore {
                         "原文の校正が中断されました：\(Self.message(for: error))")
             }
         }
+        return true
     }
 
     private func translatePending(source: LanguageOption, target: LanguageOption,

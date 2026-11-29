@@ -163,7 +163,10 @@ actor TranscriptAIService {
 
             Audit each editable sentence individually. For an unclear sentence, compare the plausible readings
             against the sound of the recognized words, the topic, and what was said immediately before and after.
-            Choose the single most plausible reading only if it is strongly supported. For a necessary ASR
+            Flag an out-of-context homophone or garbled technical term even when the correct spelling is absent
+            from the transcript. Cite nearby wording that supports the topic and propose the smallest plausible
+            replacement in the original language. A separate local audio pass will check your proposal before it is applied.
+            For a necessary ASR
             rewrite, set scope to "sentence". If the original words are plausible but a literal translation
             would miss their intended meaning, keep the original and set scope to "meaning", with the intended
             meaning expressed in the original language as replacement. For those two scopes use the full exact

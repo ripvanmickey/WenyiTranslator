@@ -1,6 +1,6 @@
 import Foundation
 
-public struct VideoAudioRange: Codable, Equatable, Sendable {
+public struct VideoAudioRange: Codable, Hashable, Sendable {
     public let start: Double
     public let end: Double
     public init(start: Double, end: Double) { self.start = start; self.end = end }

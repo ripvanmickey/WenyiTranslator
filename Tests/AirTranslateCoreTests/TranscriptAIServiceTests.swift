@@ -233,7 +233,11 @@ struct TranscriptAIServiceTests {
                 .init(id: 1, start: 8, end: 13, source: "荒れた路面で足回りを確認しました。", translation: "在破损路面上测试了悬架。")
             ], completed: true, reviewProgress: .init(nextCue: 2, correctedCues: 0))
         try await cache.save(initial)
-        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service())
+        var clips: [VideoAudioRange] = []
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service()) { range in
+            clips.append(range)
+            return .init(text: "BMWを試乗しました。 足が気になります。")
+        }
         model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
         TranscriptAIMock.handler = { request in
             #expect(request.url?.host == "index-translate.bilibili.com")
@@ -274,6 +278,7 @@ struct TranscriptAIServiceTests {
         }
         #expect(model.error == nil)
         #expect(TranscriptAIMock.calls == 2)
+        #expect(clips == [.init(start: 0, end: 10)])
         let updated = try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "nemotron")
         #expect(updated?.reviewProgress == .init(nextCue: 2, correctedCues: 1, mode: .advanced))
         #expect(updated?.cues[0].source == "BMWを試乗しました。 足が気になります。")

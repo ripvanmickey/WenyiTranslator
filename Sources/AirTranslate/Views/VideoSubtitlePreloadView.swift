@@ -229,9 +229,9 @@ struct VideoSubtitlePreloadView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaAdvancedReview")
             if model.sourceReviewMode == .advanced {
-                note(AppText.ui("逐句判断含糊的内容，证据充分时采用最可信的解释。审查耗时更长。",
-                    "Review unclear sentences individually and use the most plausible reading when the context supports it. This takes longer.",
-                    "曖昧な文を一つずつ確認し、文脈の裏付けがある場合に最も妥当な解釈を採用します。処理に時間がかかります。"))
+                note(AppText.ui("逐句找出可疑字幕，只在本机用已准备的 WhisperKit 模型复听相关短片段，确认后才修改和重译。旧缓存可能需要重新获取音轨。",
+                    "Check suspicious short excerpts on this Mac with your installed WhisperKit model. Confirmed edits are translated again. Older caches may require fetching the audio track.",
+                    "疑わしい短い区間を準備済みの WhisperKit で端末内確認し、確認できた修正だけ再翻訳します。以前のキャッシュでは音声の再取得が必要な場合があります。"))
             }
             if model.isReviewingSource {
                 Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }

@@ -80,6 +80,7 @@ struct VideoSubtitleChecks {
         try await sourceReviewChecks()
         try await repeatedBrandReviewChecks()
         try await advancedReviewChecks()
+        try await advancedAudioReviewChecks()
         if CommandLine.arguments.count > 1 {
             let real = try VideoSubtitleTimeline.parse(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
             precondition(!real.isEmpty)
@@ -247,6 +248,8 @@ struct VideoSubtitleChecks {
                   {"index":3,"original":"計画は後で発表します。","replacement":"計画は取りやめます。","evidenceIndex":4,"evidence":"地域経済を支える政策","scope":"sentence","confidence":"low"}
                 ]}
                 """
+            } audioEvidence: { range in
+                .init(text: range.start == 0 ? "地域を再興します。予算は150億円です。" : "その土台を固めます。")
             } translate: { context in
                 if context.source.hasPrefix("地域を再興") { return "振兴地方。预算为150亿日元。" }
                 precondition(context.source == phrases[1] && context.interpretations.first?.meaning == "地域経済の基盤を整えます。")
@@ -270,6 +273,78 @@ struct VideoSubtitleChecks {
         precondition(saved.reviewProgress == .init(nextCue: 4, correctedCues: 2, mode: .advanced))
         precondition(saved.reviewCheckpoint(for: .standard) == saved.reviewProgress)
         print("PASS per-sentence review, supported meaning, number preservation, low confidence and advanced resume")
+    }
+
+    @MainActor
+    static func advancedAudioReviewChecks() async throws {
+        let cues: [VideoSubtitleCue] = [
+            .init(id: 0, start: 73.950, end: 74.860, source: "フェンダーのコーナー、", translation: "翼子板的边角，"),
+            .init(id: 1, start: 74.860, end: 77.830, source: "明太上端、非認性からいって、", translation: "明太上端、非识别性来说，", speechWords: [
+                .init(text: "明太", start: 74.860, end: 75.40),
+                .init(text: "上端", start: 75.40, end: 76),
+                .init(text: "非認性", start: 76.25, end: 76.85),
+                .init(text: "からいって", start: 76.85, end: 77.830)
+            ]),
+            .init(id: 2, start: 90, end: 94, source: "BMWとBFを比較。", translation: "比较 BMW 和 BF。", speechWords: [
+                .init(text: "BMW", start: 90, end: 90.45),
+                .init(text: "と", start: 90.45, end: 90.65),
+                .init(text: "BF", start: 92, end: 92.45),
+                .init(text: "を比較", start: 92.45, end: 94)
+            ]),
+            .init(id: 3, start: 110, end: 112, source: "BMの話です。", translation: "这是在说 BM。")
+        ]
+        let initial = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "BMW の試乗",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: cues, completed: true)
+        var saved = initial
+        var requests: [VideoAudioRange] = []
+        var translated: [String] = []
+        var batchCount = 0
+        try await VideoSubtitleReviewPipeline.run(document: initial, mode: .advanced) { _ in
+            batchCount += 1
+            if batchCount == 1 {
+                return """
+                {"corrections":[
+                  {"index":1,"original":"明太上端","replacement":"メーター上端","evidenceIndex":0,"evidence":"フェンダーのコーナー"},
+                  {"index":1,"original":"非認性","replacement":"視認性","evidenceIndex":0,"evidence":"フェンダーのコーナー"},
+                  {"index":2,"original":"BF","replacement":"BMW","evidenceIndex":null,"evidence":"BMW"}
+                ]}
+                """
+            }
+            return """
+            {"corrections":[
+              {"index":3,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW"}
+            ]}
+            """
+        } audioEvidence: { range in
+            requests.append(range)
+            switch range.start {
+            case ..<80: return .init(text: "メーター上端、視認性からいって、")
+            case ..<100: return .init(text: cues[2].source, words: cues[2].speechWords ?? [])
+            default: return .init(text: "ビーエムダブリューの話です。")
+            }
+        } translate: { context in
+            translated.append(context.source)
+            return context.source.contains("メーター")
+                ? "驾驶员前方的仪表盘上沿，关系到仪表和前方道路能否看清。"
+                : "这里在说宝马。"
+        } commit: { saved = $0 }
+        precondition(requests.count == 3 && requests.allSatisfy { $0.end - $0.start <= 15 })
+        precondition(abs(requests[0].start - 72.860) < 0.0001 && abs(requests[0].end - 79.830) < 0.0001)
+        precondition(requests[1].start >= 88 && requests[2].start >= 108)
+        precondition(saved.cues[0] == cues[0] && saved.cues[2] == cues[2])
+        precondition(translated == ["メーター上端、視認性からいって、", "BMWの話です。"])
+        precondition(saved.reviewProgress?.unconfirmedEdits == 1)
+        precondition(saved.cues[1].speechWords?.first == .init(text: "メーター上端", start: 74.860, end: 76))
+        precondition(saved.cues.map(\.start) == cues.map(\.start) && saved.cues.map(\.end) == cues.map(\.end))
+        let parts = saved.cues.flatMap(VideoSubtitleTimeline.playbackParts)
+        precondition(parts.allSatisfy { ($0.source + $0.translation).filter { !$0.isNewline }.count <= 26 })
+        let exported = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt(saved.cues).utf8))
+        precondition(exported.count == parts.count)
+        precondition(zip(exported, parts).allSatisfy { abs($0.start - $1.start) <= 0.0005 && abs($0.end - $1.end) <= 0.0005 })
+        precondition(zip(exported, exported.dropFirst()).allSatisfy { $0.end <= $1.start })
+        precondition(VideoSubtitleTimeline.activeCue(in: exported, at: 89) == nil)
+        print("PASS selective audio review, meter correction, BMW confirmation, BF preservation, timestamps and bilingual 26-character SRT")
     }
 
     static func playbackCaptionChecks() {
