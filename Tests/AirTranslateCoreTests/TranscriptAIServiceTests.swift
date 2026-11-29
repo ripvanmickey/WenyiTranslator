@@ -406,6 +406,101 @@ struct TranscriptAIServiceTests {
         }
     }
 
+    @Test @MainActor func completedRevisionSixCaptionsCanBeReviewedAgainWithoutRestartingOnLoad() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "M7lc1UVf-VE"
+        let cue = VideoSubtitleCue(id: 145, start: 667.552, end: 670.112,
+            source: "ブドウのメインは後ろに持ってきますよ。", translation: "葡萄作为主角，要放到后面哦。")
+        let previousCheckpoint = try JSONDecoder().decode(VideoSubtitleReviewProgress.self, from: Data("""
+        {"mode":"advanced","nextCue":1,"correctedCues":0,"revision":6}
+        """.utf8))
+        let currentCheckpoint = VideoSubtitleReviewProgress(nextCue: 1, correctedCues: 0, mode: .advanced)
+        let document = VideoSubtitleDocument(videoID: videoID, title: "BMW iX3 の試乗レビュー",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: [cue], completed: true, reviewProgress: previousCheckpoint)
+        try await cache.save(document)
+
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: {
+            Issue.record("Loading cached captions must not request an advanced review key")
+            return nil
+        }) { _ in
+            Issue.record("Loading cached captions must not trigger audio review")
+            return .init(text: "")
+        }
+        model.input = .nemotron
+        model.sourceReviewMode = .advanced
+        model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+        TranscriptAIMock.handler = { _ in
+            Issue.record("Loading cached captions must not start review or translation")
+            throw URLError(.badServerResponse)
+        }
+
+        await model.restoreCachedSelection()
+
+        #expect(previousCheckpoint != currentCheckpoint)
+        #expect(model.document?.reviewProgress == previousCheckpoint)
+        #expect(model.sourceReviewCheckpoint == nil)
+        #expect(model.document?.cues == [cue])
+        #expect(model.canReviewSource)
+        #expect(!model.isReviewingSource)
+        #expect(model.error == nil)
+        #expect(TranscriptAIMock.calls == 0)
+    }
+
+    @Test func advancedReviewRelistensWhenNearbyEvidenceIsTheExactTwoCharacterTerm() async throws {
+        let cue = VideoSubtitleCue(id: 145, start: 667.552, end: 670.112,
+            source: "ブドウのメインは後ろに持ってきますよ。", translation: "葡萄作为主角，要放到后面哦。")
+        let neighbor = VideoSubtitleCue(id: 146, start: 671.136, end: 673.568,
+            source: "リアにメイン駆動を持っておいて、", translation: "后部保留主驱动，")
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "BMW iX3 の試乗レビュー",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "openAI", input: "openAI-gpt-transcribe",
+            cues: [cue, neighbor], completed: true)
+        let correctedSource = "駆動のメインは後ろに持ってきますよ。"
+        let correctedTranslation = "驱动力主要分配到后轮。"
+        let cases: [(mode: VideoSubtitleReviewMode, evidence: String, evidenceIndex: Int, audio: String?)] = [
+            (.advanced, "駆動", 1, correctedSource),
+            (.advanced, "駆動", 1, cue.source),
+            (.advanced, "駆動", 0, nil),
+            (.advanced, "リア", 1, nil),
+            (.standard, "駆動", 1, nil)
+        ]
+
+        for testCase in cases {
+            let shouldCorrect = testCase.audio == correctedSource
+            var clips: [VideoAudioRange] = []
+            var retranslations: [String] = []
+            var updated: VideoSubtitleDocument?
+            try await VideoSubtitleReviewPipeline.run(document: document, mode: testCase.mode) { _ in
+                """
+                {"corrections":[{"index":0,"original":"ブドウ","replacement":"駆動",
+                  "evidenceIndex":\(testCase.evidenceIndex),"evidence":"\(testCase.evidence)","scope":"term"}]}
+                """
+            } audioEvidence: { range in
+                clips.append(range)
+                return .init(text: testCase.audio ?? "", clipRange: range)
+            } translate: { context in
+                retranslations.append(context.source)
+                let payload = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(context)) as? [String: Any])
+                #expect(payload["following"] as? [String] == [neighbor.source])
+                return correctedTranslation
+            } commit: {
+                updated = $0
+            }
+
+            #expect(clips == (testCase.audio == nil ? [] : [.init(start: cue.start, end: cue.end)]))
+            #expect(retranslations == (shouldCorrect ? [correctedSource] : []))
+            var expected = cue
+            if shouldCorrect {
+                expected.source = correctedSource
+                expected.translation = correctedTranslation
+            }
+            #expect(updated?.cues == [expected, neighbor])
+            #expect(updated?.reviewProgress?.unconfirmedEdits == (testCase.audio != nil && !shouldCorrect ? 1 : nil))
+        }
+    }
+
     @Test func onlyAnAdvancedReviewWithTheCurrentTranslationCanRetranslateWithoutAudio() async throws {
         let cue = VideoSubtitleCue(id: 8, start: 30, end: 32, source: "フェンダーを説明しました。", translation: "介绍了风筝。", speechWords: [
             .init(text: "フェンダー", start: 30, end: 30.7),

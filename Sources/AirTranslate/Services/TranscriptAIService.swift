@@ -203,9 +203,12 @@ actor TranscriptAIService {
 
     Audit each editable sentence individually. For an unclear sentence, compare the plausible readings
     against the sound of the recognized words, the topic, and what was said immediately before and after.
-    Flag an out-of-context homophone or garbled technical term even when the correct spelling is absent
-    from the transcript. Cite nearby wording that supports the topic and propose the smallest plausible
-    replacement in the original language. For a necessary ASR rewrite, set scope to "sentence". If the
+    If the literal reading conflicts with the topic and nearby wording explicitly repeats a plausible
+    technical term, prioritize that term for audio verification. This includes words that are valid
+    in isolation but make little sense in the utterance. Flag other out-of-context homophones or
+    garbled terms even when the correct spelling is absent from the transcript. Cite a verbatim
+    nearby phrase that supports the smallest plausible replacement in the original language.
+    For a necessary ASR rewrite, set scope to "sentence". If the
     original words are plausible but a literal translation would miss their intended meaning, keep the
     original and set scope to "meaning", with the intended meaning expressed in the original language
     as replacement. For those two scopes use the full exact sentence as original, a one-sentence replacement,

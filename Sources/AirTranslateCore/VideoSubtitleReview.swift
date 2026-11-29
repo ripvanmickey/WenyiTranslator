@@ -21,7 +21,7 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     }
 
     fileprivate static func revision(for mode: VideoSubtitleReviewMode) -> Int {
-        mode == .advanced ? 6 : 1
+        mode == .advanced ? 7 : 1
     }
 }
 
@@ -242,7 +242,8 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         }
         let evidenceText: String
         if let index = edit.evidenceIndex {
-            let minimumLength = scope == .term && edit.evidence == edit.replacement ? 3 : 4
+            let minimumExactTermLength = mode == .advanced ? 2 : 3
+            let minimumLength = scope == .term && edit.evidence == edit.replacement ? minimumExactTermLength : 4
             guard let evidenceLine = visible[index], (minimumLength...180).contains(edit.evidence.count),
                   index != edit.index || Self.termMatches(edit.original, in: edit.evidence).isEmpty else { return nil }
             evidenceText = evidenceLine.text
