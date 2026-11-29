@@ -298,7 +298,7 @@ struct VideoSubtitleChecks {
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
             cues: cues, completed: true)
         var priorReview = initial
-        let oldCheckpoint = #"{"nextCue":4,"correctedCues":0,"mode":"advanced","revision":3,"unconfirmedEdits":1}"#
+        let oldCheckpoint = #"{"nextCue":4,"correctedCues":0,"mode":"advanced","revision":4,"unconfirmedEdits":1}"#
         priorReview.reviewProgress = try JSONDecoder().decode(VideoSubtitleReviewProgress.self, from: Data(oldCheckpoint.utf8))
         precondition(priorReview.reviewCheckpoint(for: .advanced) == nil)
         precondition(priorReview.reviewCheckpoint(for: .standard)?.nextCue == cues.count)

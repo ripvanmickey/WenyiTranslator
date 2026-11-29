@@ -80,7 +80,7 @@ struct VideoSubtitlePreloadView: View {
                     }
                 }.disabled(model.isConfigurationLocked)
                 note(model.input == .nemotron
-                    ? AppText.ui("音轨由本机 Nemotron 识别，不上传音频；仅将字幕文字发送给所选翻译服务。需先下载 Nemotron 模型。", "Nemotron recognizes audio on this Mac without uploading it. Only text is sent to the translation service. Download the Nemotron model first.", "Nemotron がこの Mac で音声を認識し、音声はアップロードしません。翻訳サービスにはテキストのみを送信します。先に Nemotron モデルをダウンロードしてください。")
+                    ? AppText.ui("Nemotron 在本机进行初次音轨识别。字幕文字会发送给所选翻译服务。需先下载 Nemotron 模型。", "Nemotron runs the initial audio recognition on this Mac. Caption text is sent to the selected translation service. Download the Nemotron model first.", "Nemotron がこの Mac で音声を最初に認識します。字幕テキストは選択した翻訳サービスに送信します。先に Nemotron モデルをダウンロードしてください。")
                     : model.input == .gemini
                     ? AppText.ui("音轨按语音分段发送到 Gemini 3.5 Transcribe 识别，字幕文字发送到所选翻译服务。会产生相应 API 用量。", "Speech segments are sent to Gemini 3.5 Transcribe. Caption text is sent to your translation service. API usage applies.", "発話ごとの音声を Gemini 3.5 Transcribe に送信し、字幕テキストを選択した翻訳サービスに送信します。API 利用量が発生します。")
                     : model.input == .openAI
@@ -212,15 +212,14 @@ struct VideoSubtitlePreloadView: View {
     }
     private var sourceReviewControls: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Toggle(AppText.ui("加载后 AI 校对原文", "Review original captions after loading", "字幕の準備後に AI で原文を校正"),
+            Toggle(model.sourceReviewMode == .advanced
+                    ? AppText.ui("生成字幕后自动审查", "Review automatically after preparing captions", "字幕の準備後に自動で確認")
+                    : AppText.ui("加载后 AI 校对原文", "Review original captions after loading", "字幕の準備後に AI で原文を校正"),
                    isOn: $model.automaticallyReviewsSource)
                 .toggleStyle(.checkbox)
                 .disabled(model.isConfigurationLocked)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaReviewSourceAutomatically")
-            note(AppText.ui("所选翻译模型会根据视频标题和前后字幕提出修改。文字校对和重译可能增加 API 用量。",
-                "The selected translation model uses the video title and nearby captions to propose edits. Text review and retranslation may use API quota.",
-                "選択中の翻訳モデルが動画タイトルと前後の字幕を基に修正を提案します。テキストの確認と再翻訳には API の利用量がかかる場合があります。"))
             Toggle(AppText.ui("高级审查（逐句）", "Advanced review (sentence by sentence)", "詳細確認（文ごと）"),
                    isOn: Binding(get: { model.sourceReviewMode == .advanced },
                                  set: { model.sourceReviewMode = $0 ? .advanced : .standard }))
@@ -229,9 +228,16 @@ struct VideoSubtitlePreloadView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaAdvancedReview")
             if model.sourceReviewMode == .advanced {
-                note(AppText.ui("只将本机裁出的可疑短音频发送给 OpenAI Whisper-1，适用于所有音轨识别来源和翻译模型。请在设置 → API 密钥中配置 OpenAI 密钥，复听可能消耗 OpenAI 额度。仅用当前翻译模型重译确认有改动的段落。旧缓存可能需要重新获取音轨。",
-                    "OpenAI Whisper-1 receives only short, suspicious audio excerpts cut on this Mac, regardless of your transcription source or translation model. Set an OpenAI key in API Keys. Verification may use OpenAI quota. Only confirmed edits are retranslated with the selected model. Older caches may need a fresh audio download.",
-                    "認識サービスや翻訳モデルにかかわらず、端末で切り出した疑わしい短い音声だけを OpenAI Whisper-1 に送信します。「API キー」で OpenAI キーを設定してください。確認で OpenAI の利用枠を消費する場合があります。確認できた修正箇所だけを選択中のモデルで再翻訳します。古いキャッシュでは音声の再取得が必要な場合があります。"))
+                note(AppText.ui("OpenAI GPT-6.2 Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，本机裁出可疑短音频并发送给 Whisper-1。需要修改的段落用所选翻译模型重译。高级审查需要 OpenAI API 密钥，可能产生 API 费用。",
+                    "OpenAI GPT-6.2 Astra receives the original and translated text, video title, and nearby captions. When audio verification is needed, Whisper-1 receives a short excerpt cut on this Mac. The selected translation model retranslates affected captions. Advanced review requires an OpenAI API key and may incur API charges.",
+                    "OpenAI GPT-6.2 Astra に原文、訳文、動画タイトル、前後の字幕を送信して確認します。音声の確認が必要な箇所はこの Mac で短く切り出し、Whisper-1 に送信します。修正箇所は選択中の翻訳モデルで再翻訳します。OpenAI の API キーが必要で、API 利用料金が発生する場合があります。"))
+                if !session.hasOpenAIAPIKey && !model.showsOpenAIConfiguration {
+                    configureOpenAI.disabled(model.isConfigurationLocked)
+                }
+            } else {
+                note(AppText.ui("所选翻译模型参考视频标题和前后字幕校对原文。校对和重译可能产生 API 用量。",
+                    "The selected translation model reviews the original text using the video title and nearby captions. Review and retranslation may use API quota.",
+                    "選択中の翻訳モデルが動画タイトルと前後の字幕を参照して原文を校正します。確認と再翻訳で API の利用枠を消費する場合があります。"))
             }
             if model.isReviewingSource {
                 Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }

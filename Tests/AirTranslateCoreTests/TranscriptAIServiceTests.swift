@@ -4,7 +4,7 @@ import AirTranslateCore
 @testable import AirTranslate
 
 private final class TranscriptAIMock: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (Int, Data))?
+    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (Int, Data))?
     nonisolated(unsafe) static var calls = 0
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -39,6 +39,10 @@ struct TranscriptAIServiceTests {
     private func completion(_ text: String, reason: String = "stop") throws -> Data {
         try json(["choices": [["message": ["content": text], "finish_reason": reason]]])
     }
+    private func openAICompletion(_ text: String) throws -> Data {
+        try json(["status": "completed", "output": [["type": "message",
+            "content": [["type": "output_text", "text": text]]]]])
+    }
     private func requestBody(_ request: URLRequest) throws -> [String: Any] {
         var data = request.httpBody ?? Data()
         if data.isEmpty, let stream = request.httpBodyStream {
@@ -51,6 +55,26 @@ struct TranscriptAIServiceTests {
             }
         }
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func advancedReviewPayload(_ request: URLRequest) throws -> [String: Any] {
+        #expect(request.url?.absoluteString == "https://api.openai.com/v1/responses")
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-astra-key")
+        let body = try requestBody(request)
+        #expect(body["model"] as? String == "gpt-6.2-astra")
+        #expect(body["store"] as? Bool == false)
+        #expect((body["reasoning"] as? [String: String])?["effort"] == "medium")
+        #expect(body["audio"] == nil)
+        let instructions = try #require(body["instructions"] as? String)
+        #expect(instructions.contains("standalone BM or BF"))
+        let text = try #require(body["text"] as? [String: Any])
+        let format = try #require(text["format"] as? [String: Any])
+        #expect(format["type"] as? String == "json_schema")
+        #expect(format["strict"] as? Bool == true)
+        let input = try #require(body["input"] as? String)
+        #expect(!input.contains("test-astra-key"))
+        return try #require(try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
     }
 
     @Test func requestsKeepTheSelectedProviderModelAndCredentials() throws {
@@ -221,7 +245,7 @@ struct TranscriptAIServiceTests {
         }
     }
 
-    @Test @MainActor func mediaAdvancedReviewUsesTitleAndRetranslatesAnUnclearSentenceWithContext() async throws {
+    @Test @MainActor func mediaAdvancedReviewUsesAstraAndRetranslatesWithTheSelectedModel() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = VideoSubtitleCache(root: folder)
@@ -230,37 +254,52 @@ struct TranscriptAIServiceTests {
         let initial = VideoSubtitleDocument(videoID: videoID, title: title, sourceLanguage: "ja-JP",
             targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [
                 .init(id: 0, start: 0, end: 8, source: "BMを試乗しました。 足が気になります。", translation: "试驾了 BM。我很在意脚。"),
-                .init(id: 1, start: 8, end: 13, source: "荒れた路面で足回りを確認しました。", translation: "在破损路面上测试了悬架。")
+                .init(id: 1, start: 8, end: 13, source: "荒れた路面で足回りを確認しました。", translation: "在破损路面上测试了风筝。")
             ], completed: true, reviewProgress: .init(nextCue: 2, correctedCues: 0))
         try await cache.save(initial)
         var clips: [VideoAudioRange] = []
-        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service()) { range in
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" }) { range in
             clips.append(range)
             return .init(text: "BMWを試乗しました。 足が気になります。")
         }
         model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
         TranscriptAIMock.handler = { request in
+            if request.url?.host == "api.openai.com" {
+                let payload = try advancedReviewPayload(request)
+                #expect(payload["videoTitle"] as? String == title)
+                let lines = try #require(payload["lines"] as? [[String: Any]])
+                #expect(lines.compactMap { $0["text"] as? String } == [
+                    "BMを試乗しました。", "足が気になります。", initial.cues[1].source
+                ])
+                #expect(lines.compactMap { $0["cueIndex"] as? Int } == [0, 0, 1])
+                #expect(lines.compactMap { $0["translation"] as? String } == initial.cues.map(\.translation))
+                return (200, try openAICompletion("""
+                {"corrections":[
+                  {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"},
+                  {"index":1,"original":"足が気になります。","replacement":"足回りが気になります。","evidenceIndex":2,
+                   "evidence":"荒れた路面で足回り","scope":"meaning","confidence":"high"},
+                  {"index":2,"original":"荒れた路面で足回りを確認しました。",
+                   "replacement":"Translate 足回り as suspension in this driving context.","evidenceIndex":2,
+                   "evidence":"荒れた路面で足回りを確認しました。","scope":"translation","confidence":"high",
+                   "existingTranslation":"在破损路面上测试了风筝。"}
+                ]}
+                """))
+            }
             #expect(request.url?.host == "index-translate.bilibili.com")
             #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
-            let messages = try #require(try requestBody(request)["messages"] as? [[String: String]])
+            let body = try requestBody(request)
+            #expect(body["model"] as? String == LocalTranslationConfiguration.indexModelID)
+            let messages = try #require(body["messages"] as? [[String: String]])
             let input = try #require(messages.last?["content"])
             let payload = try #require(try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
             #expect(payload["videoTitle"] as? String == title)
             #expect(!input.contains(videoID))
-            if let lines = payload["lines"] as? [[String: Any]] {
-                let texts = lines.compactMap { @Sendable line in line["text"] as? String }
-                #expect(texts == [
-                    "BMを試乗しました。", "足が気になります。", initial.cues[1].source
-                ])
-                #expect(messages.first?["content"]?.contains("Audit each editable sentence individually") == true)
-                #expect(messages.first?["content"]?.contains("standalone BM or BF") == true)
-                return (200, try completion("""
-                {"corrections":[
-                  {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"},
-                  {"index":1,"original":"足が気になります。","replacement":"足回りが気になります。","evidenceIndex":2,
-                   "evidence":"荒れた路面で足回り","scope":"meaning","confidence":"high"}
-                ]}
-                """))
+            if payload["source"] as? String == initial.cues[1].source {
+                #expect(payload["preceding"] as? [String] == ["BMWを試乗しました。 足が気になります。"])
+                let corrections = try #require(payload["translationCorrections"] as? [[String: String]])
+                #expect(corrections.count == 1)
+                #expect(corrections.first?["previousTranslation"] == initial.cues[1].translation)
+                return (200, try completion("在破损路面上测试了悬架。"))
             }
             #expect(payload["source"] as? String == "BMWを試乗しました。 足が気になります。")
             #expect(payload["following"] as? [String] == [initial.cues[1].source])
@@ -277,13 +316,15 @@ struct TranscriptAIServiceTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(model.error == nil)
-        #expect(TranscriptAIMock.calls == 2)
+        #expect(TranscriptAIMock.calls == 3)
         #expect(clips == [.init(start: 0, end: 10)])
         let updated = try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "nemotron")
-        #expect(updated?.reviewProgress == .init(nextCue: 2, correctedCues: 1, mode: .advanced))
+        #expect(updated?.reviewProgress == .init(nextCue: 2, correctedCues: 2, mode: .advanced))
         #expect(updated?.cues[0].source == "BMWを試乗しました。 足が気になります。")
         #expect(updated?.cues[0].translation == "试驾了宝马。让我在意的是它的悬架。")
-        #expect(updated?.cues[1] == initial.cues[1])
+        var expectedSecondCue = initial.cues[1]
+        expectedSecondCue.translation = "在破损路面上测试了悬架。"
+        #expect(updated?.cues[1] == expectedSecondCue)
     }
 
     @Test(arguments: [false, true])
@@ -303,7 +344,7 @@ struct TranscriptAIServiceTests {
         var clips: [VideoAudioRange] = []
         let firstClip = VideoAudioRange(start: 28, end: 34)
         let secondClip = VideoAudioRange(start: 43, end: 49)
-        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service()) { range in
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" }) { range in
             clips.append(range)
             if range == firstClip {
                 return .init(text: "BMW", words: [.init(text: "BMW", start: 30.1, end: 30.8)])
@@ -315,6 +356,15 @@ struct TranscriptAIServiceTests {
         model.sourceReviewMode = .advanced
         model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
         TranscriptAIMock.handler = { request in
+            if request.url?.host == "api.openai.com" {
+                _ = try advancedReviewPayload(request)
+                return (200, try openAICompletion("""
+                {"corrections":[
+                  {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"},
+                  {"index":1,"original":"BF","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"}
+                ]}
+                """))
+            }
             #expect(request.url?.absoluteString == LocalTranslationConfiguration.indexBaseURL + "/chat/completions")
             #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
             let body = try requestBody(request)
@@ -322,14 +372,6 @@ struct TranscriptAIServiceTests {
             let messages = try #require(body["messages"] as? [[String: String]])
             let input = try #require(messages.last?["content"])
             let payload = try #require(try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
-            if payload["lines"] != nil {
-                return (200, try completion("""
-                {"corrections":[
-                  {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"},
-                  {"index":1,"original":"BF","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"}
-                ]}
-                """))
-            }
             #expect(payload["source"] as? String == "BMWを試乗しました。")
             return (200, try completion("试驾了宝马。"))
         }
@@ -358,6 +400,60 @@ struct TranscriptAIServiceTests {
                 source: "BMWを試乗しました。", translation: "试驾了宝马。"))
             #expect(updated.cues.dropFirst() == initial.cues.dropFirst())
             #expect(updated.reviewProgress == .init(nextCue: 3, correctedCues: 1, mode: .advanced, unconfirmedEdits: 1))
+        }
+    }
+
+    @Test func onlyAnAdvancedReviewWithTheCurrentTranslationCanRetranslateWithoutAudio() async throws {
+        let cue = VideoSubtitleCue(id: 8, start: 30, end: 32, source: "フェンダーを説明しました。", translation: "介绍了风筝。", speechWords: [
+            .init(text: "フェンダー", start: 30, end: 30.7),
+            .init(text: "を説明しました", start: 30.7, end: 32)
+        ])
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗レビュー", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [cue], completed: true)
+        let guidance = "Translate the named body panel as a fender."
+        let cases: [(VideoSubtitleReviewMode, String, Bool)] = [
+            (.advanced, cue.translation, true),
+            (.advanced, "译文已经修改。", false),
+            (.standard, cue.translation, false)
+        ]
+        for (mode, existing, shouldRetranslate) in cases {
+            var updated: VideoSubtitleDocument?
+            var retranslationCount = 0
+            try await VideoSubtitleReviewPipeline.run(document: document, mode: mode) { batch in
+                let payload = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(batch)) as? [String: Any])
+                let lines = try #require(payload["lines"] as? [[String: Any]])
+                let line = try #require(lines.first)
+                #expect(line["text"] as? String == cue.source)
+                if mode == .advanced {
+                    #expect(line["cueIndex"] as? Int == 0)
+                    #expect(line["translation"] as? String == cue.translation)
+                } else {
+                    #expect(line["cueIndex"] == nil)
+                    #expect(line["translation"] == nil)
+                }
+                return """
+                {"corrections":[{"index":0,"original":"\(cue.source)","replacement":"\(guidance)",
+                  "existingTranslation":"\(existing)","evidence":"\(cue.source)","scope":"translation","confidence":"high"}]}
+                """
+            } audioEvidence: { _ in
+                Issue.record("A translation-only issue must not upload any audio")
+                return .init(text: "")
+            } translate: { context in
+                retranslationCount += 1
+                #expect(context.hasTranslationCorrections)
+                let payload = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(context)) as? [String: Any])
+                #expect(payload["source"] as? String == cue.source)
+                let corrections = try #require(payload["translationCorrections"] as? [[String: String]])
+                #expect(corrections == [["sentence": cue.source, "previousTranslation": cue.translation, "guidance": guidance]])
+                return "介绍了翼子板。"
+            } commit: {
+                updated = $0
+            }
+            #expect(retranslationCount == (shouldRetranslate ? 1 : 0))
+            var expected = cue
+            if shouldRetranslate { expected.translation = "介绍了翼子板。" }
+            #expect(updated?.cues == [expected])
+            #expect(updated?.reviewProgress?.correctedCues == (shouldRetranslate ? 1 : 0))
         }
     }
 

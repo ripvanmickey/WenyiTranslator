@@ -21,7 +21,7 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     }
 
     fileprivate static func revision(for mode: VideoSubtitleReviewMode) -> Int {
-        mode == .advanced ? 4 : 1
+        mode == .advanced ? 5 : 1
     }
 }
 
@@ -45,26 +45,39 @@ public struct VideoSubtitleTranslationContext: Encodable, Sendable {
         let meaning: String
     }
 
+    struct TranslationCorrection: Encodable, Sendable {
+        let sentence: String
+        let previousTranslation: String
+        let guidance: String
+    }
+
     public let source: String
+    public var hasTranslationCorrections: Bool { translationCorrections?.isEmpty == false }
     let videoTitle: String
     let preceding: [String]
     let following: [String]
     let interpretations: [Interpretation]
+    let translationCorrections: [TranslationCorrection]?
 }
 
 public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     private struct Line: Encodable, Sendable {
-        private enum CodingKeys: CodingKey { case index, text, editable }
+        private enum CodingKeys: String, CodingKey {
+            case index, text, editable, translation
+            case bilingualCueIndex = "cueIndex"
+        }
         let index: Int
         let text: String
         let editable: Bool
+        let bilingualCueIndex: Int?
+        let translation: String?
         let cueIndex: Int
         let range: Range<String.Index>
     }
 
     private struct Response: Decodable {
         struct Edit: Decodable {
-            enum Scope: String, Decodable { case term, sentence, meaning }
+            enum Scope: String, Decodable { case term, sentence, meaning, translation }
             let index: Int
             let original: String
             let replacement: String
@@ -73,6 +86,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
             let scope: Scope?
             let confidence: String?
             let occurrence: Int?
+            let existingTranslation: String?
         }
 
         let corrections: [Edit]
@@ -93,6 +107,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
 
         var sources: [Int: SourceChange] = [:]
         var meanings: [Int: [VideoSubtitleTranslationContext.Interpretation]] = [:]
+        var translationCorrections: [Int: [VideoSubtitleTranslationContext.TranslationCorrection]] = [:]
         var unconfirmedEdits = 0
     }
 
@@ -101,6 +116,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     private let lines: [Line]
     public let mode: VideoSubtitleReviewMode
     fileprivate let targets: Range<Int>
+    private static let maximumTranslationContext = 1_200
 
     fileprivate init(cues: [VideoSubtitleCue], at start: Int, title: String, mode: VideoSubtitleReviewMode) {
         self.mode = mode
@@ -113,11 +129,15 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         var lines: [Line] = []
         for cueIndex in context {
             let source = cues[cueIndex].source
+            let translation = cues[cueIndex].translation
+            let reviewTranslation = !translation.isEmpty && translation.count <= Self.maximumTranslationContext ? translation : nil
             let span = source.startIndex..<source.prefix(600).endIndex
             let ranges = mode == .advanced ? VideoSubtitleTimeline.sentenceRanges(in: source) : [span]
-            for range in ranges {
+            for (offset, range) in ranges.enumerated() {
                 lines.append(Line(index: mode == .advanced ? lines.count : cueIndex,
                                   text: String(source[range]), editable: targets.contains(cueIndex),
+                                  bilingualCueIndex: mode == .advanced ? cueIndex : nil,
+                                  translation: mode == .advanced && offset == 0 ? reviewTranslation : nil,
                                   cueIndex: cueIndex, range: range))
             }
         }
@@ -143,7 +163,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         var accepted: [Patch] = []
         var audioByRange: [VideoAudioRange: VideoSubtitleAudioReviewEvidence] = [:]
         for patch in proposed {
-            if mode == .advanced {
+            if mode == .advanced, patch.edit.scope != .translation {
                 guard let audioEvidence, let plan = Self.audioPlan(for: patch, cue: cues[patch.cueIndex]) else {
                     changes.unconfirmedEdits += 1
                     continue
@@ -171,7 +191,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
             var cursor = source.startIndex
             var termBudget = max(6, source.count / 4)
             var applied: [Patch] = []
-            for patch in ordered where patch.edit.scope != .meaning {
+            for patch in ordered where patch.edit.scope != .meaning && patch.edit.scope != .translation {
                 guard patch.range.lowerBound >= cursor else { continue }
                 if mode == .standard {
                     let length = patch.edit.original.count
@@ -193,6 +213,13 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                       interpreted.insert(patch.range).inserted else { continue }
                 changes.meanings[index, default: []].append(.init(sentence: patch.edit.original, meaning: patch.edit.replacement))
             }
+            var translated: Set<Range<String.Index>> = []
+            for patch in ordered where patch.edit.scope == .translation {
+                guard !applied.contains(where: { $0.range.overlaps(patch.range) }),
+                      translated.insert(patch.range).inserted else { continue }
+                changes.translationCorrections[index, default: []].append(.init(sentence: patch.edit.original,
+                    previousTranslation: cues[index].translation, guidance: patch.edit.replacement))
+            }
         }
         return changes
     }
@@ -200,6 +227,18 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     private func validatedPatch(_ edit: Response.Edit, visible: [Int: Line], cues: [VideoSubtitleCue]) -> Patch? {
         let scope = edit.scope ?? .term
         guard let line = visible[edit.index], line.editable, edit.original != edit.replacement else { return nil }
+        if scope == .translation {
+            let previous = cues[line.cueIndex].translation
+            guard mode == .advanced, edit.confidence?.lowercased() == "high",
+                  line.text == edit.original, edit.evidence == line.text,
+                  !previous.isEmpty, previous.count <= Self.maximumTranslationContext,
+                  edit.existingTranslation == previous,
+                  (1...300).contains(edit.replacement.count),
+                  edit.replacement == edit.replacement.trimmingCharacters(in: .whitespacesAndNewlines),
+                  edit.replacement.contains(where: \.isLetter),
+                  !edit.replacement.contains(where: \.isNewline) else { return nil }
+            return Patch(cueIndex: line.cueIndex, range: line.range, sentenceRange: line.range, edit: edit)
+        }
         let evidenceText: String
         if let index = edit.evidenceIndex {
             let minimumLength = scope == .term && edit.evidence == edit.replacement ? 3 : 4
@@ -237,6 +276,8 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                 return nil
             }
             range = line.range
+        case .translation:
+            return nil
         }
         return Patch(cueIndex: line.cueIndex, range: range, sentenceRange: line.range, edit: edit)
     }
@@ -399,7 +440,7 @@ public enum VideoSubtitleReviewPipeline {
                 document.cues[index].source = correction.text
                 document.cues[index].speechWords = correction.speechWords
             }
-            let affected = Set(changes.sources.keys).union(changes.meanings.keys)
+            let affected = Set(changes.sources.keys).union(changes.meanings.keys).union(changes.translationCorrections.keys)
             let radius = mode == .advanced ? 6 : 3
             for index in affected.sorted() {
                 try Task.checkCancellation()
@@ -407,7 +448,8 @@ public enum VideoSubtitleReviewPipeline {
                 let following = document.cues[(index + 1)..<min(document.cues.count, index + radius + 1)]
                     .map { String($0.source.prefix(400)) }
                 let context = VideoSubtitleTranslationContext(source: document.cues[index].source, videoTitle: title,
-                    preceding: preceding, following: following, interpretations: changes.meanings[index] ?? [])
+                    preceding: preceding, following: following, interpretations: changes.meanings[index] ?? [],
+                    translationCorrections: changes.translationCorrections[index])
                 let translation = try await translate(context).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !translation.isEmpty else { throw VideoSubtitleReviewError.emptyTranslation }
                 if changes.sources[index] != nil || translation != document.cues[index].translation { corrected += 1 }

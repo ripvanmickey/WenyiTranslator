@@ -117,6 +117,7 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private let connection: any VideoPlaybackReading
     @ObservationIgnored private let browserTabs: any VideoBrowserTabReading
     @ObservationIgnored private let reviewService: TranscriptAIService
+    @ObservationIgnored private let advancedReviewKey: @Sendable () throws -> String?
     @ObservationIgnored private let reviewAudioOverride: AudioReviewEvidence?
     @ObservationIgnored private let audio = VideoAudioTranscription()
     @ObservationIgnored private let openAI = OpenAITranslationService()
@@ -125,11 +126,13 @@ final class VideoSubtitlePreloadStore {
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
          browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared,
+         advancedReviewKey: @escaping @Sendable () throws -> String? = { try OpenAIAPIKeyStore.readAPIKey(retryAfterFailure: true) },
          reviewAudio: AudioReviewEvidence? = nil) {
         self.connection = connection
         self.cache = cache
         self.browserTabs = browserTabs
         self.reviewService = reviewService
+        self.advancedReviewKey = advancedReviewKey
         reviewAudioOverride = reviewAudio
     }
 
@@ -267,9 +270,9 @@ final class VideoSubtitlePreloadStore {
         let reviewed = checkpoint?.nextCue ?? 0
         if isReviewingSource {
             if sourceReviewMode == .advanced {
-                return AppText.ui("正在逐句审查（已处理 \(reviewed) / \(count) 段）…",
-                    "Reviewing sentence by sentence (\(reviewed) / \(count) captions)…",
-                    "文ごとに確認中（字幕 \(reviewed) / \(count) 件）…")
+                return AppText.ui("Astra 正在审查原文和译文（\(reviewed) / \(count) 段）…",
+                    "Astra is reviewing source and translation (\(reviewed) / \(count) captions)…",
+                    "Astra が原文と翻訳を確認中（字幕 \(reviewed) / \(count) 件）…")
             }
             return AppText.ui("正在按上下文校对原文（\(reviewed) / \(count)）…",
                 "Reviewing the original with context (\(reviewed) / \(count))…",
@@ -586,6 +589,7 @@ final class VideoSubtitlePreloadStore {
         let source = sourceLanguage, target = targetLanguage, provider = translator
         let model = provider.textModel(cloudflare: cloudflareConfiguration)
         let mode = sourceReviewMode
+        let readAdvancedReviewKey = advancedReviewKey
         let selection = cacheSelectionKey
         let token = UUID(); generation = token
         error = nil; isReviewingSource = true
@@ -602,25 +606,38 @@ final class VideoSubtitlePreloadStore {
             }
             do {
                 try checkSelection()
-                let textKey = try await Task.detached { try model.readAPIKey() }.value
-                var audioKey = model == .openAI ? textKey : nil
-                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode) { batch in
-                    try checkSelection()
-                    return try await self.reviewService.reviewVideoSubtitles(
-                        batch, sourceLanguage: source.id, model: model, apiKey: textKey)
-                } audioEvidence: { range in
-                    try checkSelection()
-                    if let override = self.reviewAudioOverride { return try await override(range) }
-                    if audioKey == nil {
-                        audioKey = try await Task.detached { try OpenAIAPIKeyStore.readAPIKey(retryAfterFailure: true) }.value
-                    }
-                    guard let apiKey = audioKey, !apiKey.isEmpty else {
+                let astraKey: String?
+                if mode == .advanced {
+                    let key = try await Task.detached(operation: readAdvancedReviewKey).value
+                    guard let key, !key.isEmpty else {
                         throw VideoPreloadProblem(message: AppText.ui(
                             "高级审查需要 OpenAI API 密钥。请在设置 → API 密钥 → OpenAI 中保存密钥。",
                             "Advanced review needs an OpenAI API key. Save it in Settings → API Keys → OpenAI.",
                             "詳細確認には OpenAI API キーが必要です。「設定 → API キー → OpenAI」で保存してください。"))
                     }
+                    astraKey = key
+                } else {
+                    astraKey = nil
+                }
+                try checkSelection()
+                let textKey: String?
+                if model == .openAI, let astraKey {
+                    textKey = astraKey
+                } else {
+                    textKey = try await Task.detached { try model.readAPIKey() }.value
+                }
+                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode) { batch in
                     try checkSelection()
+                    if let astraKey {
+                        return try await self.reviewService.reviewAdvancedVideoSubtitles(
+                            batch, sourceLanguage: source.id, targetLanguage: target.id, apiKey: astraKey)
+                    }
+                    return try await self.reviewService.reviewVideoSubtitles(
+                        batch, sourceLanguage: source.id, model: model, apiKey: textKey)
+                } audioEvidence: { range in
+                    try checkSelection()
+                    if let override = self.reviewAudioOverride { return try await override(range) }
+                    guard let astraKey else { throw TranscriptAIError.missingKey }
                     if reviewFile == nil {
                         let folder = FileManager.default.temporaryDirectory
                             .appendingPathComponent("wenyi-audio-review-" + UUID().uuidString, isDirectory: true)
@@ -629,7 +646,7 @@ final class VideoSubtitlePreloadStore {
                     }
                     try checkSelection()
                     guard let file = reviewFile else { throw VideoSubtitleError.invalidAudio }
-                    let evidence = try await self.audio.reviewEvidence(from: file, range: range, language: source, apiKey: apiKey)
+                    let evidence = try await self.audio.reviewEvidence(from: file, range: range, language: source, apiKey: astraKey)
                     try checkSelection()
                     return evidence
                 } translate: { context in
@@ -650,9 +667,9 @@ final class VideoSubtitlePreloadStore {
                     ? AppText.ui("校对未完成，模型未返回可用结果。现有字幕可继续播放和导出。",
                         "Review stopped because the model returned no usable result. You can still play and export the captions.",
                         "モデルから有効な結果が返らず校正が中断されました。現在の字幕は再生・書き出しできます。")
-                    : AppText.ui("原文校对未完成：\(Self.message(for: error))",
-                        "Original caption review stopped: \(Self.message(for: error))",
-                        "原文の校正が中断されました：\(Self.message(for: error))")
+                    : AppText.ui("字幕审查未完成：\(Self.message(for: error))",
+                        "Caption review stopped: \(Self.message(for: error))",
+                        "字幕の確認が中断されました：\(Self.message(for: error))")
             }
         }
         return true
