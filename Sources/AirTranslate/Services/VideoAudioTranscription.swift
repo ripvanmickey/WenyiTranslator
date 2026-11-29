@@ -64,10 +64,11 @@ actor VideoAudioTranscription {
             }
             let clip = file.deletingLastPathComponent().appendingPathComponent("clip-\(UUID().uuidString).m4a")
             defer { try? FileManager.default.removeItem(at: clip) }
-            try await self.exportClip(from: asset, range: range, to: clip)
             if engine == .gemini {
+                try await self.exportClip(from: asset, range: range, to: clip)
                 return .init(text: try await GeminiVideoTranscription.transcribe(clip, language: language, key: key, session: self.session))
             }
+            try await self.exportOpenAIClip(from: asset, range: range, to: clip)
             let request = try Self.gptTranscribeRequest(audio: Data(contentsOf: clip), language: language, context: context, key: key)
             return try await self.recognize(request)
         } consume: { cue, done, total in
@@ -81,7 +82,7 @@ actor VideoAudioTranscription {
         let selected = try Self.reviewClipRange(range, duration: try await validatedDuration(asset))
         let clip = file.deletingLastPathComponent().appendingPathComponent("review-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: clip) }
-        try await exportClip(from: asset, range: selected, to: clip)
+        try await exportOpenAIClip(from: asset, range: selected, to: clip)
         let duration = try await AVURLAsset(url: clip).load(.duration).seconds
         guard duration.isFinite, duration > 0, duration <= selected.end - selected.start + 0.1 else {
             throw VideoSubtitleError.invalidAudio
@@ -103,9 +104,25 @@ actor VideoAudioTranscription {
         return .init(start: range.start, end: min(range.end, duration))
     }
 
-    private func exportClip(from asset: AVAsset, range: VideoAudioRange, to destination: URL) async throws {
+    private func exportOpenAIClip(from asset: AVAsset, range: VideoAudioRange, to destination: URL) async throws {
+        do {
+            try await exportClip(from: asset, range: range, to: destination)
+        } catch {
+            if error is CancellationError { throw error }
+            try Task.checkCancellation()
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            // YouTube media already supplies AAC in M4A. Passthrough can crop it without invoking
+            // the encoder if the system cannot perform the default export.
+            try await exportClip(from: asset, range: range, to: destination, preset: AVAssetExportPresetPassthrough)
+        }
+    }
+
+    private func exportClip(from asset: AVAsset, range: VideoAudioRange, to destination: URL,
+                            preset: String = AVAssetExportPresetAppleM4A) async throws {
         try Task.checkCancellation()
-        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw VideoSubtitleError.invalidAudio
         }
         exporter.outputURL = destination

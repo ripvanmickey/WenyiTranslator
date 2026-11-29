@@ -2,6 +2,13 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.18 - 2026-11-30
+
+- Build 1289 defaults new live caption setups to GPT-Live-Transcribe. OpenAI text translation uses GPT-6 Luna.
+- Media defaults to GPT-Transcribe for audio recognition and Index for translation. Subtitle times use locally detected speech intervals when recognition provides no word timestamps.
+- Advanced review uses GPT-6.2 Astra to check subtitle text and GPT-Transcribe to verify short audio excerpts. The selected translation model retranslates affected cues after confirmation.
+- When native AAC encoding fails, the OpenAI media path can copy a bounded excerpt from the existing M4A audio and keep its original timing.
+
 ## 1.16.17 - 2026-11-29
 
 - Build 1288 uses OpenAI `whisper-1` for optional advanced media subtitle review. Wenyi sends only short audio excerpts from suspicious passages. When the audio confirms a correction, the selected translation model retranslates only the changed cues.

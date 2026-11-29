@@ -152,7 +152,7 @@ actor TranscriptAIService {
                                       targetLanguage: String, apiKey: String?) async throws -> String {
         let prompt = Self.videoSourceReviewPrompt(sourceLanguage: sourceLanguage) + Self.advancedSourceReviewGuidance + """
 
-        An independent Whisper audio check must confirm changed source wording before it is applied. Leave unresolved wording
+        An independent transcription of the selected audio excerpt must confirm changed source wording before it is applied. Leave unresolved wording
         unchanged when context supports several readings, even if the existing translation picks a specific reading.
 
         Also audit the existing \(targetLanguage) translation against the spoken \(sourceLanguage). Lines sharing a cueIndex

@@ -1,4 +1,4 @@
-**1.16.17（构建 1288）** 使用 OpenAI Whisper 复听可疑字幕片段，确认后由所选翻译模型重译改动的段落。[发布说明](docs/releases/1.16.17.md)
+**1.16.18（构建 1289）** 新安装默认使用 GPT-Live-Transcribe 实时转写。GPT-Transcribe 用于媒体音轨识别和高级审查中的短音频复听。[发布说明](docs/releases/1.16.18.md)
 
 **1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.17（构建 1288）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.18（构建 1289）
 </p>
 
 <p align="center">
