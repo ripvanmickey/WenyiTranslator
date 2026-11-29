@@ -188,6 +188,7 @@ struct TranscriptAIServiceTests {
                 #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
                 let messages = try #require(body["messages"] as? [[String: String]])
                 let input = try #require(messages.last?["content"])
+                #expect(input.contains("Synthetic media review"))
                 #expect(input.contains("肉モデル") && input.contains("4駆と2駆モデル"))
                 #expect(!input.contains("既存の訳文") && !input.contains(videoID))
                 let response = """
@@ -218,6 +219,65 @@ struct TranscriptAIServiceTests {
             #expect(updated?.cues[1] == .init(id: 2, start: 3, end: 7,
                 source: "2駆モデルに乗りました。", translation: "2駆モデルに乗りました。"))
         }
+    }
+
+    @Test @MainActor func mediaAdvancedReviewUsesTitleAndRetranslatesAnUnclearSentenceWithContext() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "M7lc1UVf-VE"
+        let title = "BMW iX3 の試乗レビュー"
+        let initial = VideoSubtitleDocument(videoID: videoID, title: title, sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [
+                .init(id: 0, start: 0, end: 8, source: "BMを試乗しました。 足が気になります。", translation: "试驾了 BM。我很在意脚。"),
+                .init(id: 1, start: 8, end: 13, source: "荒れた路面で足回りを確認しました。", translation: "在破损路面上测试了悬架。")
+            ], completed: true, reviewProgress: .init(nextCue: 2, correctedCues: 0))
+        try await cache.save(initial)
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service())
+        model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+        TranscriptAIMock.handler = { request in
+            #expect(request.url?.host == "index-translate.bilibili.com")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            let messages = try #require(try requestBody(request)["messages"] as? [[String: String]])
+            let input = try #require(messages.last?["content"])
+            let payload = try #require(try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+            #expect(payload["videoTitle"] as? String == title)
+            #expect(!input.contains(videoID))
+            if let lines = payload["lines"] as? [[String: Any]] {
+                let texts = lines.compactMap { @Sendable line in line["text"] as? String }
+                #expect(texts == [
+                    "BMを試乗しました。", "足が気になります。", initial.cues[1].source
+                ])
+                #expect(messages.first?["content"]?.contains("Audit each editable sentence individually") == true)
+                return (200, try completion("""
+                {"corrections":[
+                  {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"},
+                  {"index":1,"original":"足が気になります。","replacement":"足回りが気になります。","evidenceIndex":2,
+                   "evidence":"荒れた路面で足回り","scope":"meaning","confidence":"high"}
+                ]}
+                """))
+            }
+            #expect(payload["source"] as? String == "BMWを試乗しました。 足が気になります。")
+            #expect(payload["following"] as? [String] == [initial.cues[1].source])
+            #expect((payload["interpretations"] as? [[String: String]])?.first?["meaning"] == "足回りが気になります。")
+            return (200, try completion("试驾了宝马。让我在意的是它的悬架。"))
+        }
+        await model.restoreCachedSelection()
+        #expect(!model.canReviewSource)
+        model.sourceReviewMode = .advanced
+        #expect(model.canReviewSource)
+        model.reviewSource()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.isReviewingSource && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.error == nil)
+        #expect(TranscriptAIMock.calls == 2)
+        let updated = try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "nemotron")
+        #expect(updated?.reviewProgress == .init(nextCue: 2, correctedCues: 1, mode: .advanced))
+        #expect(updated?.cues[0].source == "BMWを試乗しました。 足が気になります。")
+        #expect(updated?.cues[0].translation == "试驾了宝马。让我在意的是它的悬架。")
+        #expect(updated?.cues[1] == initial.cues[1])
     }
 
     @Test @MainActor func selectedModelFollowsLiveAndMediaTranslationChoices() throws {

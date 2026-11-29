@@ -72,71 +72,87 @@ public enum VideoSubtitleTimeline {
         return time < cue.end ? cue : nil
     }
 
-    /// Display the same short cues and timing used for SRT export.
-    public static func floatingText(for cue: VideoSubtitleCue, at time: Double,
-                                    showsSource: Bool = true, showsTranslation: Bool = true)
-        -> (source: String, translation: String) {
-        let parts = playbackParts(for: cue, showsSource: showsSource, showsTranslation: showsTranslation)
-        let current = parts.first { time < $0.end } ?? parts[parts.count - 1]
-        return (current.source, current.translation)
-    }
-
     private struct CaptionBoundary {
         let end: String.Index
-        let fraction: Double
         let endsSentence: Bool
     }
 
-    private struct CaptionCut {
-        let source: CaptionBoundary?
-        let translation: CaptionBoundary?
-
-        var fraction: Double { source?.fraction ?? translation?.fraction ?? 0 }
-
-        func distance(from target: Double) -> Double {
-            max(abs((source?.fraction ?? target) - target), abs((translation?.fraction ?? target) - target))
-        }
-    }
-
-    private static func playbackParts(for cue: VideoSubtitleCue, showsSource: Bool = true,
-                                      showsTranslation: Bool = true) -> [VideoSubtitleCue] {
-        var visible = cue
-        if !showsSource { visible.source = "" }
-        if !showsTranslation { visible.translation = "" }
-        let source = visible.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        let translation = visible.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Derive display and export timing without changing the saved recognition intervals.
+    public static func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
         let duration = cue.end - cue.start
-        guard duration.isFinite, duration >= 2, max(captionWidth(source), captionWidth(translation)) > 60 else { return [visible] }
-
-        let sourceBoundaries = source.isEmpty ? nil : captionBoundaries(in: source)
-        let translationBoundaries = translation.isEmpty ? nil : captionBoundaries(in: translation)
-        // Try thirds first and keep at least a second for each part. Keep the cue intact if
-        // either visible language lacks a safe cut, even when the result is longer.
-        for count in [3, 2] where duration >= Double(count) {
-            let sentenceCuts = alignedCuts(source: sourceBoundaries?.filter(\.endsSentence),
-                                           translation: translationBoundaries?.filter(\.endsSentence), count: count)
-            guard let cuts = sentenceCuts ?? alignedCuts(source: sourceBoundaries, translation: translationBoundaries, count: count)
-            else { continue }
-
-            let sourceParts = captionParts(source, at: cuts.map { $0.source })
-            let translationParts = captionParts(translation, at: cuts.map { $0.translation })
-            var times = [cue.start]
-            for (index, cut) in cuts.enumerated() {
-                let earliest = times[times.count - 1] + 1
-                let latest = cue.end - Double(count - index - 1)
-                times.append(min(latest, max(earliest, cue.start + duration * cut.fraction)))
-            }
-            times.append(cue.end)
-            return (0..<count).map { index in
-                VideoSubtitleCue(id: cue.id, start: times[index], end: times[index + 1],
-                                 source: sourceParts[index], translation: translationParts[index])
-            }
+        guard duration.isFinite, duration > 0 else { return [cue] }
+        let source = playbackRanges(in: cue.source)
+        let translation = playbackRanges(in: cue.translation)
+        let fewer = min(source.count, translation.count)
+        let more = max(source.count, translation.count)
+        // Pair one sentence from each language when possible. Group at most two on the
+        // longer side. When the boundaries differ substantially, allow single-language
+        // parts instead of cutting a sentence or repeating it to fill an empty slot.
+        let count = fewer == 0 ? more : max(fewer, (more + 1) / 2)
+        guard count > 1, duration >= Double(count) / 1_000 else { return [cue] }
+        let originals = groupedParts(cue.source, ranges: source, count: count)
+        let translations = groupedParts(cue.translation, ranges: translation, count: count)
+        let timingText = source.count >= count ? originals : translations
+        let weights = timingText.map { Double(captionWidth($0)) }
+        let total = weights.reduce(0, +)
+        let minimum = max(0.001, min(0.65, duration / Double(count) / 2))
+        var elapsedWeight = 0.0, start = cue.start
+        return (0..<count).map { index in
+            elapsedWeight += weights[index]
+            let estimatedEnd = cue.start + duration * elapsedWeight / total
+            let remaining = count - index - 1
+            let end = remaining == 0 ? cue.end
+                : min(cue.end - Double(remaining) * minimum, max(start + minimum, estimatedEnd))
+            defer { start = end }
+            return VideoSubtitleCue(id: cue.id, start: start, end: end,
+                                    source: originals[index], translation: translations[index])
         }
-        return [visible]
     }
 
     private static func captionWidth(_ text: String) -> Int {
         text.reduce(0) { width, character in width + (character.isASCII ? 1 : 2) }
+    }
+
+    static func sentenceRanges(in text: String) -> [Range<String.Index>] {
+        textRanges(in: text, boundaries: captionBoundaries(in: text).filter(\.endsSentence))
+    }
+
+    private static func playbackRanges(in text: String) -> [Range<String.Index>] {
+        let boundaries = captionBoundaries(in: text)
+        let sentences = textRanges(in: text, boundaries: boundaries.filter(\.endsSentence))
+        var clauses = boundaries.lazy.filter { !$0.endsSentence }.makeIterator()
+        var clause = clauses.next()
+        return sentences.flatMap { sentence -> [Range<String.Index>] in
+            var cuts: [CaptionBoundary] = []
+            while let next = clause, next.end < sentence.upperBound {
+                if next.end > sentence.lowerBound { cuts.append(next) }
+                clause = clauses.next()
+            }
+            guard !cuts.isEmpty, captionWidth(String(text[sentence])) > 96 else { return [sentence] }
+            return textRanges(in: text, within: sentence, boundaries: cuts)
+        }
+    }
+
+    private static func textRanges(in text: String, within range: Range<String.Index>? = nil,
+                                   boundaries: [CaptionBoundary]) -> [Range<String.Index>] {
+        let range = range ?? text.startIndex..<text.endIndex
+        let positions = [range.lowerBound] + boundaries.map(\.end) + [range.upperBound]
+        return zip(positions, positions.dropFirst()).compactMap { start, end in
+            let span = text[start..<end]
+            guard let first = span.firstIndex(where: { !$0.isWhitespace }),
+                  let last = span.lastIndex(where: { !$0.isWhitespace }) else { return nil }
+            return first..<text.index(after: last)
+        }
+    }
+
+    private static func groupedParts(_ text: String, ranges: [Range<String.Index>], count: Int) -> [String] {
+        var start = 0
+        return (1...count).map { slot in
+            let end = (slot * ranges.count + count / 2) / count
+            defer { start = end }
+            guard start < end else { return "" }
+            return String(text[ranges[start].lowerBound..<ranges[end - 1].upperBound])
+        }
     }
 
     private static let pairedPunctuation: [Character: Character] = [
@@ -148,19 +164,22 @@ public enum VideoSubtitleTimeline {
     ]
 
     private static func captionBoundaries(in text: String) -> [CaptionBoundary] {
+        let strongStops = "!?。！？؟۔।॥"
+        let continuingStops = strongStops + ".…"
         let tokenizer = NLTokenizer(unit: .sentence)
         tokenizer.string = text
         let sentenceEnds = Set(tokenizer.tokens(for: text.startIndex..<text.endIndex).compactMap {
             text[$0].lastIndex(where: { !$0.isWhitespace })
         })
-        let totalWidth = Double(captionWidth(text))
-        var width = 0
         var closingMarks: [Character] = []
         var boundaries: [CaptionBoundary] = []
         for index in text.indices {
             let character = text[index]
-            width += character.isASCII ? 1 : 2
+            let end = text.index(after: index)
             if character == closingMarks.last {
+                // A curly apostrophe within a word is not the end of a quotation.
+                if character == "’", index > text.startIndex, end < text.endIndex,
+                   text[text.index(before: index)].isLetter, text[end].isLetter { continue }
                 closingMarks.removeLast()
                 continue
             }
@@ -169,13 +188,12 @@ public enum VideoSubtitleTimeline {
                 continue
             }
             guard closingMarks.isEmpty else { continue }
-            let end = text.index(after: index)
             guard end < text.endIndex else { continue }
-            // Tokenizer can treat line wrapping or abbreviations as sentence ends.
-            let endsSentence = sentenceEnds.contains(index) && ".!?。！？".contains(character)
-                && (character != "." || isFullStop(in: text, at: index))
+            let endsSentence = (strongStops.contains(character) && !continuingStops.contains(text[end])
+                && (!character.isASCII || !text[end].isASCII || text[end].isWhitespace || sentenceEnds.contains(index)))
+                || (character == "." && sentenceEnds.contains(index) && isFullStop(in: text, at: index))
             guard endsSentence || isClauseBoundary(in: text, at: index, after: end) else { continue }
-            boundaries.append(.init(end: end, fraction: Double(width) / totalWidth, endsSentence: endsSentence))
+            boundaries.append(.init(end: end, endsSentence: endsSentence))
         }
         return boundaries
     }
@@ -197,42 +215,6 @@ public enum VideoSubtitleTimeline {
             .contains(where: left.hasSuffix)
             || ["但是", "不过", "不過", "所以", "因此", "然后", "然後", "而且", "然而", "同时", "同時", "接下来", "接下來"]
             .contains(where: right.hasPrefix)
-    }
-
-    private static func alignedCuts(source: [CaptionBoundary]?, translation: [CaptionBoundary]?, count: Int) -> [CaptionCut]? {
-        let ordinalPairs: [CaptionCut]?
-        if let source, let translation, source.count == translation.count {
-            ordinalPairs = zip(source, translation).map { CaptionCut(source: $0, translation: $1) }
-        } else {
-            ordinalPairs = nil
-        }
-        let tolerance = 0.36 / Double(count)
-        var cuts: [CaptionCut] = []
-        for slot in 1..<count {
-            let target = Double(slot) / Double(count)
-            let cut: CaptionCut
-            if let ordinalPairs {
-                guard let closest = ordinalPairs.min(by: { $0.distance(from: target) < $1.distance(from: target) }) else { return nil }
-                cut = closest
-            } else {
-                func nearest(_ candidates: [CaptionBoundary]?) -> CaptionBoundary? {
-                    candidates?.min(by: { abs($0.fraction - target) < abs($1.fraction - target) })
-                }
-                let sourceCut = nearest(source), translationCut = nearest(translation)
-                guard (source == nil || sourceCut != nil), (translation == nil || translationCut != nil) else { return nil }
-                if let sourceCut, let translationCut, abs(sourceCut.fraction - translationCut.fraction) > tolerance { return nil }
-                cut = CaptionCut(source: sourceCut, translation: translationCut)
-            }
-            guard cut.distance(from: target) <= tolerance else { return nil }
-            cuts.append(cut)
-        }
-        return cuts
-    }
-
-    private static func captionParts(_ text: String, at cuts: [CaptionBoundary?]) -> [String] {
-        guard !text.isEmpty else { return Array(repeating: "", count: cuts.count + 1) }
-        let positions = [text.startIndex] + cuts.compactMap { $0?.end } + [text.endIndex]
-        return zip(positions, positions.dropFirst()).map { text[$0..<$1].trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     /// Main-window reading context remains visible in gaps; overlays use activeCue.
@@ -318,11 +300,11 @@ public enum VideoSubtitleTimeline {
     public static func srt(_ cues: [VideoSubtitleCue], bilingual: Bool = true) -> String {
         var blocks: [String] = []
         blocks.reserveCapacity(cues.count)
-        for cue in cues.lazy.flatMap({ playbackParts(for: $0, showsTranslation: bilingual) }) {
+        for cue in cues.lazy.flatMap({ playbackParts(for: $0) }) {
             guard cue.start >= 0,
                   let start = Int64(exactly: (cue.start * 1_000).rounded()),
                   let end = Int64(exactly: (cue.end * 1_000).rounded()), end > start else { continue }
-            let text = srtText(cue.source + "\n" + cue.translation)
+            let text = srtText(bilingual ? cue.source + "\n" + cue.translation : cue.source)
             guard !text.isEmpty else { continue }
             blocks.append("\(blocks.count + 1)\n\(srtTime(start)) --> \(srtTime(end))\n\(text)\n")
         }

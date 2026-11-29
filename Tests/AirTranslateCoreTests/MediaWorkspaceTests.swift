@@ -82,16 +82,19 @@ struct MediaWorkspaceTests {
         #expect(parts.last?.end == cue.end)
         #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.end == $1.start })
         for (index, part) in parts.enumerated() {
-            let overlay = VideoSubtitleTimeline.floatingText(for: cue, at: (part.start + part.end) / 2)
+            let overlay = try #require(VideoSubtitleTimeline.playbackParts(for: cue).first {
+                $0.start <= (part.start + part.end) / 2 && $0.end > (part.start + part.end) / 2
+            })
             #expect(overlay.source == source[index])
             #expect(overlay.translation == translation[index])
         }
 
         cue.translation = "这辆车在雨天路面上通过调整前轮和后轮驱动力保持稳定并且在最后一段高速公路试驾中展示了加速能力和乘坐舒适性。"
         let paired = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
-        #expect(paired.map(\.source) == [cue.source + "\n" + cue.translation])
+        #expect(paired.map(\.source) == [source[0] + source[1] + "\n" + cue.translation, source[2]])
         let sourceOnly = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue], bilingual: false).utf8))
-        #expect(sourceOnly.map(\.source) == source)
+        #expect(sourceOnly.map(\.source) == [source[0] + source[1], source[2]])
+        #expect(sourceOnly.map(\.start) == paired.map(\.start))
     }
 
     @Test func mediaSRTCanSplitOnClearClausesWhenThereIsOnlyOneSentence() throws {
@@ -113,8 +116,7 @@ struct MediaWorkspaceTests {
         let cue = VideoSubtitleCue(id: 0, start: 0, end: 15, source: source)
         let parts = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
         #expect(parts.map(\.source) == [source])
-        #expect(VideoSubtitleTimeline.floatingText(for: cue, at: 3).source == source)
-        #expect(VideoSubtitleTimeline.floatingText(for: cue, at: 12).source == source)
+        #expect(VideoSubtitleTimeline.playbackParts(for: cue) == [cue])
     }
 
     @Test(arguments: [
@@ -648,13 +650,36 @@ struct MediaWorkspaceTests {
         model.document = .init(videoID: "fixture", title: "Fixture", sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: cues)
         #expect(model.visibleCaptionContext.isEmpty)
         model.activeCue = cues[2]
-        #expect(model.visibleCaptionContext.map(\.id) == [1, 2, 3])
+        #expect(model.visibleCaptionContext.map(\.cue.id) == [1, 2, 3])
         model.activeCue = cues[0]
-        #expect(model.visibleCaptionContext.map(\.id) == [0, 1])
+        #expect(model.visibleCaptionContext.map(\.cue.id) == [0, 1])
         model.activeCue = cues[4]
-        #expect(model.visibleCaptionContext.map(\.id) == [3, 4])
+        #expect(model.visibleCaptionContext.map(\.cue.id) == [3, 4])
         model.activeCue = nil
         #expect(model.visibleCaptionContext.isEmpty)
+    }
+
+    @Test func cachedLongCaptionUsesTheSameSentenceInTheMainWindowOverlayAndSRT() throws {
+        let model = VideoSubtitlePreloadStore()
+        let originals = ["はい。", "次に進みます。", "これで終わります。", "ありがとう。"]
+        let translations = ["是的。", "继续往下讲。", "到这里就结束了。", "谢谢。"]
+        let cue = VideoSubtitleCue(id: 0, start: 0, end: 15, source: originals.joined(), translation: translations.joined())
+        model.document = .init(videoID: "fixture", title: "Fixture", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "openAI", cues: [cue], completed: true)
+        model.activeCue = cue
+        let exported = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
+        #expect(exported.count == originals.count)
+        for index in [2, 0, 3, 1] {
+            let part = exported[index]
+            model.playbackTime = (part.start + part.end) / 2
+            let main = try #require(model.mainCaptionPart)
+            #expect(main.cue.source == originals[index])
+            #expect(main.cue.translation == translations[index])
+            #expect(model.activePlaybackPart?.id == main.id)
+            #expect(model.visibleCaptionContext.contains { $0.id == main.id })
+            #expect(part.source == main.cue.source + "\n" + main.cue.translation)
+        }
+        #expect(model.document?.cues == [cue])
     }
 
     @Test func inspectorPreservesSingleRowConsoleAtEveryAllowedWidth() {

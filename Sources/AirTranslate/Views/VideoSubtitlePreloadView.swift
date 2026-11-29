@@ -180,15 +180,29 @@ struct VideoSubtitlePreloadView: View {
                 .disabled(model.isConfigurationLocked)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaReviewSourceAutomatically")
-            note(AppText.ui("用所选翻译模型复核前后字幕。校对仅发送文字，改动的段落会重新翻译，可能产生额外 API 用量。",
-                "The selected model reviews nearby captions. Review sends text and retranslates edited captions. Additional API usage may apply.",
-                "選択中の翻訳モデルで前後の字幕を確認します。校正にはテキストを送り、修正した区間を再翻訳します。API 利用量が増える場合があります。"))
+            note(AppText.ui("用所选模型结合视频标题和前后字幕校对。校对只发送标题和字幕文字，改动后会重新翻译，可能增加 API 用量。",
+                "The selected model uses the video title and nearby captions. Review sends only this text and retranslates edits. API usage may increase.",
+                "選択中のモデルで動画タイトルと前後の字幕を参照します。送信するのはタイトルと字幕テキストです。修正後の再翻訳で API 利用量が増える場合があります。"))
+            Toggle(AppText.ui("高级审查（逐句）", "Advanced review (sentence by sentence)", "詳細確認（文ごと）"),
+                   isOn: Binding(get: { model.sourceReviewMode == .advanced },
+                                 set: { model.sourceReviewMode = $0 ? .advanced : .standard }))
+                .toggleStyle(.checkbox)
+                .disabled(model.isPreparing || model.isReviewingSource)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("mediaAdvancedReview")
+            if model.sourceReviewMode == .advanced {
+                note(AppText.ui("逐句判断含糊的内容，证据充分时采用最可信的解释。审查耗时更长。",
+                    "Review unclear sentences individually and use the most plausible reading when the context supports it. This takes longer.",
+                    "曖昧な文を一つずつ確認し、文脈の裏付けがある場合に最も妥当な解釈を採用します。処理に時間がかかります。"))
+            }
             if model.isReviewingSource {
                 Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }
             } else if model.canReviewSource {
-                let title = model.document?.reviewProgress == nil
-                    ? AppText.ui("校对原文", "Review original", "原文を校正")
-                    : AppText.ui("继续校对", "Continue review", "校正を再開")
+                let title = model.sourceReviewCheckpoint != nil
+                    ? AppText.ui("继续校对", "Continue review", "校正を再開")
+                    : model.sourceReviewMode == .advanced
+                        ? AppText.ui("开始逐句审查", "Review sentence by sentence", "文ごとに確認")
+                        : AppText.ui("校对原文", "Review original", "原文を校正")
                 Button(title, systemImage: "sparkles") { model.reviewSource() }
                     .accessibilityIdentifier("mediaReviewSource")
             }
@@ -279,24 +293,25 @@ struct MediaCaptionBoardView: View {
                         }.font(.system(size: 12)).monospacedDigit()
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
 
-                        if model.visibleCaptionContext.isEmpty {
+                        let context = model.visibleCaptionContext.filter { model.showsTranslation || !$0.cue.source.isEmpty }
+                        if context.isEmpty {
                             VideoSubtitleTextView(cue: nil,
                                 placeholder: model.isAd ? AppText.ui("广告播放中", "Ad playing", "広告再生中") : model.isConnected ? AppText.ui("播放到已准备的时间段时显示字幕", "Captions appear when playback reaches a prepared segment.", "準備済みの区間に達すると字幕を表示します。") : AppText.ui("在右侧准备字幕并连接浏览器，字幕将在这里随视频显示。", "Prepare captions on the right and connect your browser to show synchronized captions here.", "右側で字幕を準備し、ブラウザに接続すると、動画に合わせてここに字幕を表示します。"),
                                 sourceColor: AirTranslateDesign.Palette.captionSource,
                                   translationColor: AirTranslateDesign.Palette.captionTranslation)
                                 .padding(.vertical, 18)
                         } else {
-                            ForEach(model.visibleCaptionContext) { cue in
-                                MediaCaptionCueView(cue: cue, isCurrent: cue.id == model.mainCaptionCue?.id,
+                            ForEach(context) { part in
+                                MediaCaptionCueView(cue: part.cue, isCurrent: part.id == model.mainCaptionPart?.id,
                                                     showsTranslation: model.showsTranslation)
-                                    .id(cue.id)
+                                    .id(part.id)
                             }
                         }
                     }
                     .padding(.horizontal, 40).padding(.top, 26).padding(.bottom, 24)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onChange(of: model.mainCaptionCue?.id) { _, id in
+                .onChange(of: model.mainCaptionPart?.id) { _, id in
                     if let id {
                         withAnimation(reduceMotion ? nil : AirTranslateDesign.Motion.quick) { proxy.scrollTo(id, anchor: .center) }
                     }
@@ -324,7 +339,8 @@ private struct MediaCaptionCueView: View {
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(showsTranslation && !cue.translation.isEmpty ? cue.source + "\n" + cue.translation : cue.source, forType: .string)
+                    let lines = showsTranslation ? [cue.source, cue.translation] : [cue.source]
+                    NSPasteboard.general.setString(lines.filter { !$0.isEmpty }.joined(separator: "\n"), forType: .string)
                     copied = true
                 } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 15)) }
                     .buttonStyle(.plain).foregroundStyle(.gray).help(AppText.ui("复制字幕", "Copy captions", "字幕をコピー"))
@@ -353,7 +369,7 @@ struct VideoSubtitleTextView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
             if let cue {
-                Text(cue.source).font(.system(size: 18)).foregroundStyle(sourceColor)
+                if !cue.source.isEmpty { Text(cue.source).font(.system(size: 18)).foregroundStyle(sourceColor) }
                 if showsTranslation && !cue.translation.isEmpty {
                     Text(cue.translation).font(.system(size: 23, weight: .medium))
                         .foregroundStyle(translationColor)
@@ -393,15 +409,15 @@ private struct VideoSubtitleOverlayView: View {
     private var preferredHeight: CGFloat { FloatingCaptionAppearance.compactWindowHeight(contentHeight: measuredCaptionHeight) }
     var body: some View {
         let style = UnifiedFloatingCaptionStyle(session: model.captionSession)
+        let cue = model.activePlaybackPart?.cue
+        let source = style.mode == .translation ? "" : cue?.source ?? ""
+        let translation = model.showsTranslation && style.mode != .original ? cue?.translation ?? "" : ""
         UnifiedFloatingCaptionSurface(title: AppText.ui("视频字幕", "Video captions", "動画字幕"),
             style: style, close: { model.toggleOverlay() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let cue = model.activeCue {
-                        let text = VideoSubtitleTimeline.floatingText(for: cue, at: model.playbackTime - model.timingOffset,
-                            showsSource: style.mode != .translation,
-                            showsTranslation: model.showsTranslation && style.mode != .original)
-                        UnifiedFloatingCaptionBlock(source: text.source, translation: text.translation, style: style)
+                    if cue != nil {
+                        UnifiedFloatingCaptionBlock(source: source, translation: translation, style: style)
                     } else {
                         Text(model.isConnected ? (model.isAd ? AppText.ui("广告播放中", "Ad playing", "広告再生中") : AppText.ui("等待当前时间段的字幕…", "Waiting for captions at this position…", "現在の区間の字幕を待機中…")) : AppText.ui("请在闻译中连接浏览器", "Connect your browser in Wenyi.", "聞訳でブラウザに接続してください。"))
                             .foregroundStyle(.white.opacity(0.7))
@@ -417,7 +433,7 @@ private struct VideoSubtitleOverlayView: View {
             preferredWindowWidth: model.captionSession?.floatingCaptionWindowWidth ?? FloatingCaptionAppearance.defaultWindowWidth,
             minimumWindowSize: FloatingCaptionWindowController.minimumWindowSize,
             keepsAboveOtherWindows: model.captionSession?.keepsFloatingCaptionAboveOtherWindows ?? true,
-            hasCaptionText: model.activeCue != nil,
+            hasCaptionText: !source.isEmpty || !translation.isEmpty,
             onWidthChanged: { model.captionSession?.floatingCaptionWindowWidth = $0 }))
     }
 }

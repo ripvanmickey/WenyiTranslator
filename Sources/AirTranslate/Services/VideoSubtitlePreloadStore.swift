@@ -34,6 +34,17 @@ enum VideoSubtitleTranslator: String, CaseIterable, Identifiable {
     }
 }
 
+struct VideoSubtitlePlaybackPart: Identifiable {
+    struct ID: Hashable {
+        let cue: Int
+        let part: Int
+    }
+
+    let cue: VideoSubtitleCue
+    let partIndex: Int
+    var id: ID { ID(cue: cue.id, part: partIndex) }
+}
+
 @Observable @MainActor
 final class VideoSubtitlePreloadStore {
     var videoURL = ""
@@ -58,6 +69,7 @@ final class VideoSubtitlePreloadStore {
     var input = VideoSubtitleInput.nemotron
     var translator = VideoSubtitleTranslator.index
     var automaticallyReviewsSource = false
+    var sourceReviewMode = VideoSubtitleReviewMode.standard
     var browser = VideoPlaybackBrowser.chrome
     var automaticallyReadsBrowserTab = true
     private var browserTabStatusText = MediaLocalizedText("正在读取当前标签页…", "Reading the current tab…", "現在のタブを読み取り中…")
@@ -105,6 +117,7 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private let audio = VideoAudioTranscription()
     @ObservationIgnored private let openAI = OpenAITranslationService()
     @ObservationIgnored private var overlay: VideoSubtitleOverlayController?
+    @ObservationIgnored private var playbackPartsCache: [Int: (cue: VideoSubtitleCue, parts: [VideoSubtitleCue])] = [:]
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
          browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared) {
@@ -236,28 +249,36 @@ final class VideoSubtitlePreloadStore {
         guard input.requiresAudioRecognition, !isPreparing, !isReviewingSource, hasMatchingDocument,
               let document, document.completed, document.audioProgress?.isRecognitionComplete != false,
               !document.cues.isEmpty else { return false }
-        return document.reviewProgress?.nextCue != document.cues.count
+        return sourceReviewCheckpoint?.nextCue != document.cues.count
     }
+
+    var sourceReviewCheckpoint: VideoSubtitleReviewProgress? { document?.reviewCheckpoint(for: sourceReviewMode) }
 
     var sourceReviewSummary: String? {
         guard hasMatchingDocument, let document else { return nil }
         let count = document.cues.count
-        let reviewed = document.reviewProgress?.nextCue ?? 0
+        let checkpoint = sourceReviewCheckpoint
+        let reviewed = checkpoint?.nextCue ?? 0
         if isReviewingSource {
+            if sourceReviewMode == .advanced {
+                return AppText.ui("正在逐句审查（已处理 \(reviewed) / \(count) 段）…",
+                    "Reviewing sentence by sentence (\(reviewed) / \(count) captions)…",
+                    "文ごとに確認中（字幕 \(reviewed) / \(count) 件）…")
+            }
             return AppText.ui("正在按上下文校对原文（\(reviewed) / \(count)）…",
                 "Reviewing the original with context (\(reviewed) / \(count))…",
                 "文脈から原文を校正中（\(reviewed) / \(count)）…")
         }
-        guard let checkpoint = document.reviewProgress else { return nil }
+        guard let checkpoint else { return nil }
         if reviewed < count {
             return AppText.ui("已校对 \(reviewed) / \(count) 段，可继续校对。",
                 "Reviewed \(reviewed) / \(count) captions. You can continue the review.",
                 "\(reviewed) / \(count) 件を校正しました。続行できます。")
         }
         let corrected = checkpoint.correctedCues
-        return AppText.ui("AI 校对完成，纠正了 \(corrected) 段原文。",
-            "AI review complete. Corrected \(corrected) original captions.",
-            "AI 校正が完了しました。原文 \(corrected) 件を修正しました。")
+        return AppText.ui("AI 校对完成，更新了 \(corrected) 段字幕。",
+            "AI review complete. Updated \(corrected) captions.",
+            "AI 校正が完了しました。字幕 \(corrected) 件を更新しました。")
     }
 
     /// Keep reading context on the main window during pauses and gaps between cues.
@@ -268,11 +289,44 @@ final class VideoSubtitlePreloadStore {
         return VideoSubtitleTimeline.mostRecentCue(in: document.cues, at: playbackTime - timingOffset)
     }
 
-    var visibleCaptionContext: [VideoSubtitleCue] {
-        guard let activeCue = mainCaptionCue else { return [] }
+    var activePlaybackPart: VideoSubtitlePlaybackPart? { activeCue.map(playbackPart) }
+    var mainCaptionPart: VideoSubtitlePlaybackPart? { mainCaptionCue.map(playbackPart) }
+
+    var visibleCaptionContext: [VideoSubtitlePlaybackPart] {
+        guard let cue = mainCaptionCue else { return [] }
+        let current = playbackPart(for: cue)
+        let parts = playbackParts(for: cue)
         guard let cues = document?.cues,
-              let index = cues.firstIndex(where: { $0.id == activeCue.id }) else { return [activeCue] }
-        return Array(cues[max(0, index - 1)..<min(cues.count, index + 2)])
+              let index = cues.firstIndex(where: { $0.id == cue.id }) else { return [current] }
+        var context: [VideoSubtitlePlaybackPart] = []
+        if current.partIndex > 0 {
+            context.append(.init(cue: parts[current.partIndex - 1], partIndex: current.partIndex - 1))
+        } else if index > cues.startIndex {
+            let preceding = playbackParts(for: cues[index - 1])
+            context.append(.init(cue: preceding[preceding.count - 1], partIndex: preceding.count - 1))
+        }
+        context.append(current)
+        if current.partIndex + 1 < parts.count {
+            context.append(.init(cue: parts[current.partIndex + 1], partIndex: current.partIndex + 1))
+        } else if index + 1 < cues.endIndex {
+            context.append(.init(cue: playbackParts(for: cues[index + 1])[0], partIndex: 0))
+        }
+        return context
+    }
+
+    private func playbackPart(for cue: VideoSubtitleCue) -> VideoSubtitlePlaybackPart {
+        let time = playbackTime - timingOffset
+        let parts = playbackParts(for: cue)
+        let index = parts.firstIndex { time < $0.end } ?? parts.count - 1
+        return .init(cue: parts[index], partIndex: index)
+    }
+
+    private func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
+        if let cached = playbackPartsCache[cue.id], cached.cue == cue { return cached.parts }
+        let parts = VideoSubtitleTimeline.playbackParts(for: cue)
+        if playbackPartsCache.count >= 8 { playbackPartsCache.removeAll(keepingCapacity: true) }
+        playbackPartsCache[cue.id] = (cue, parts)
+        return parts
     }
 
     var mainActionTitle: String {
@@ -453,9 +507,13 @@ final class VideoSubtitlePreloadStore {
     }
 
     func reviewSource() {
-        guard canReviewSource, let original = document else { return }
+        guard canReviewSource, var original = document else { return }
+        let savedTitle = original.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if savedTitle.isEmpty || savedTitle == original.videoID,
+           let title = browserVideoTitle(for: original.videoID) { original.title = title }
         let source = sourceLanguage, target = targetLanguage, provider = translator
         let model = provider.textModel(cloudflare: cloudflareConfiguration)
+        let mode = sourceReviewMode
         let selection = cacheSelectionKey
         let token = UUID(); generation = token
         error = nil; isReviewingSource = true
@@ -470,13 +528,15 @@ final class VideoSubtitlePreloadStore {
             do {
                 try checkSelection()
                 let key = try await Task.detached { try model.readAPIKey() }.value
-                try await VideoSubtitleReviewPipeline.run(document: original) { batch in
+                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode) { batch in
                     try checkSelection()
                     return try await self.reviewService.reviewVideoSubtitles(
                         batch, sourceLanguage: source.id, model: model, apiKey: key)
-                } translate: { text in
+                } translate: { context in
                     try checkSelection()
-                    return try await self.translatedText(text, source: source, target: target, provider: provider)
+                    if source == target { return context.source }
+                    return try await self.reviewService.translateReviewedSubtitle(
+                        context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: key)
                 } commit: { corrected in
                     try checkSelection()
                     try await self.cache.save(corrected)

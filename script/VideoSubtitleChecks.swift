@@ -36,7 +36,7 @@ struct VideoSubtitleChecks {
         let srt = VideoSubtitleTimeline.srt(cues)
         let roundTrip = try VideoSubtitleTimeline.parse(Data(srt.utf8))
         precondition(roundTrip == cues)
-        floatingCaptionChecks()
+        playbackCaptionChecks()
         let rolling = """
         WEBVTT
 
@@ -67,6 +67,7 @@ struct VideoSubtitleChecks {
         precondition(paused.count == 2 && paused[0].upperBound < paused[1].lowerBound)
         try await progressiveChecks()
         try await sourceReviewChecks()
+        try await advancedReviewChecks()
         if CommandLine.arguments.count > 1 {
             let real = try VideoSubtitleTimeline.parse(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
             precondition(!real.isEmpty)
@@ -79,10 +80,10 @@ struct VideoSubtitleChecks {
     static func sourceReviewChecks() async throws {
         enum SimulatedFailure: Error { case interrupted }
         struct Line: Decodable { let index: Int; let text: String; let editable: Bool }
-        struct Request: Decodable { let lines: [Line] }
-        let phrases = ["試乗車には4駆と2駆モデルがあります。", "肉モデルを試乗しました。", "出力は150kWです。",
+        struct Request: Decodable { let videoTitle: String; let lines: [Line] }
+        let phrases = ["試乗車には4駆と2駆モデルがあります。", "肉モデルを試乗しました。BMの話をします。", "出力は150kWです。",
                        "肉料理と鶏肉料理を選びました。"] + Array(repeating: "試乗の感想を話します。", count: 8)
-        let initial = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "Synthetic test", sourceLanguage: "ja-JP",
+        let initial = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "BMW の試乗レビュー", sourceLanguage: "ja-JP",
             targetLanguage: "zh-CN", provider: "openAI", input: "openAI",
             cues: phrases.enumerated().map { index, text in
                 .init(id: index * 2, start: Double(index * 3), end: Double(index * 3 + 2),
@@ -96,6 +97,7 @@ struct VideoSubtitleChecks {
         let response = """
         {"corrections":[
           {"index":1,"original":"肉","replacement":"2駆","evidenceIndex":0,"evidence":"4駆と2駆モデル"},
+          {"index":1,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW"},
           {"index":2,"original":"150kW","replacement":"160kW","evidenceIndex":0,"evidence":"4駆と2駆モデル"},
           {"index":3,"original":"肉","replacement":"2駆","evidenceIndex":0,"evidence":"4駆と2駆モデル"},
           {"index":10,"original":"試乗","replacement":"試作","evidenceIndex":0,"evidence":"4駆と2駆モデル"}
@@ -108,22 +110,25 @@ struct VideoSubtitleChecks {
             try await VideoSubtitleReviewPipeline.run(document: decoded) { batch in
                 requests += 1
                 let payload = try JSONDecoder().decode(Request.self, from: JSONEncoder().encode(batch))
+                precondition(payload.videoTitle == "BMW の試乗レビュー")
                 if requests > 1 {
                     precondition(payload.lines.first?.index == 7 && payload.lines.first?.editable == false)
                     throw SimulatedFailure.interrupted
                 }
                 precondition(payload.lines.count == 12 && payload.lines.filter(\.editable).count == 10)
                 return response
-            } translate: { corrected in
-                translated.append(corrected)
-                return "试驾了两驱车型。"
+            } translate: { context in
+                precondition(context.videoTitle == initial.title && context.preceding == [phrases[0]])
+                precondition(context.following.first == phrases[2])
+                translated.append(context.source)
+                return "试驾了两驱车型。聊一下宝马。"
             } commit: { document in saved = document }
             preconditionFailure("Expected interruption after one committed batch")
         } catch SimulatedFailure.interrupted { }
 
-        precondition(translated == ["2駆モデルを試乗しました。"])
+        precondition(translated == ["2駆モデルを試乗しました。BMWの話をします。"])
         precondition(saved.reviewProgress == .init(nextCue: 10, correctedCues: 1))
-        precondition(saved.cues[1].source == translated[0] && saved.cues[1].translation == "试驾了两驱车型。")
+        precondition(saved.cues[1].source == translated[0] && saved.cues[1].translation == "试驾了两驱车型。聊一下宝马。")
         precondition(saved.cues[2...] == initial.cues[2...])
         precondition(saved.cues.map(\.id) == initial.cues.map(\.id))
         precondition(saved.cues.map(\.start) == initial.cues.map(\.start))
@@ -156,39 +161,87 @@ struct VideoSubtitleChecks {
         print("PASS preceding context corrections, changed-cue translation, original timings, legacy cache and review resume")
     }
 
-    static func floatingCaptionChecks() {
-        let firstSource = "この車は発進するときの加速がとてもなめらかです。"
-        let secondSource = "高速道路に入ってからも車内はとても静かです。"
-        let firstTranslation = "这辆车刚开始起步时，加速的感觉非常平顺。"
-        let secondTranslation = "驶入高速公路以后，车内也依然十分安静。"
-        let cue = VideoSubtitleCue(id: 0, start: 10, end: 18,
-            source: firstSource + secondSource, translation: firstTranslation + secondTranslation)
+    @MainActor
+    static func advancedReviewChecks() async throws {
+        struct Line: Decodable { let index: Int; let text: String; let editable: Bool }
+        struct Request: Decodable { let lines: [Line] }
+        enum SimulatedFailure: Error { case stopped }
+        let phrases = ["地域を再起動します。 予算は150億円です。", "その土台を固めます。 計画は後で発表します。",
+                       "地域経済を支える政策を進めます。", "引き続き皆さんのご協力をお願いします。"]
+        let initial = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "地方創生に関する演説", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "openAI", input: "openAI",
+            cues: phrases.enumerated().map { index, phrase in
+                .init(id: index, start: Double(index * 5), end: Double(index * 5 + 5),
+                      source: phrase, translation: "旧译文 \(index)")
+            }, completed: true, reviewProgress: .init(nextCue: 4, correctedCues: 0))
+        var saved = initial
+        var requests = 0
+        do {
+            try await VideoSubtitleReviewPipeline.run(document: initial, mode: .advanced) { batch in
+                requests += 1
+                let request = try JSONDecoder().decode(Request.self, from: JSONEncoder().encode(batch))
+                precondition(batch.mode == .advanced)
+                if requests > 1 {
+                    precondition(request.lines.filter(\.editable).map(\.text) == [phrases[3]])
+                    throw SimulatedFailure.stopped
+                }
+                precondition(request.lines.filter(\.editable).map(\.text) == [
+                    "地域を再起動します。", "予算は150億円です。", "その土台を固めます。", "計画は後で発表します。", phrases[2]
+                ])
+                return """
+                {"corrections":[
+                  {"index":0,"original":"地域を再起動します。","replacement":"地域を再興します。","evidenceIndex":4,"evidence":"地域経済を支える政策","scope":"sentence","confidence":"high"},
+                  {"index":1,"original":"予算は150億円です。","replacement":"予算は160億円です。","evidenceIndex":4,"evidence":"地域経済を支える政策","scope":"sentence","confidence":"high"},
+                  {"index":2,"original":"その土台を固めます。","replacement":"地域経済の基盤を整えます。","evidenceIndex":4,"evidence":"地域経済を支える政策","scope":"meaning","confidence":"high"},
+                  {"index":3,"original":"計画は後で発表します。","replacement":"計画は取りやめます。","evidenceIndex":4,"evidence":"地域経済を支える政策","scope":"sentence","confidence":"low"}
+                ]}
+                """
+            } translate: { context in
+                if context.source.hasPrefix("地域を再興") { return "振兴地方。预算为150亿日元。" }
+                precondition(context.source == phrases[1] && context.interpretations.first?.meaning == "地域経済の基盤を整えます。")
+                precondition(context.preceding.first == "地域を再興します。 予算は150億円です。")
+                return "我们将夯实地方经济的基础。计划稍后公布。"
+            } commit: { saved = $0 }
+            preconditionFailure("Expected interruption between advanced review batches")
+        } catch SimulatedFailure.stopped { }
+        precondition(saved.reviewProgress == .init(nextCue: 3, correctedCues: 2, mode: .advanced))
+        precondition(saved.cues[0].source == "地域を再興します。 予算は150億円です。")
+        precondition(saved.cues[1].source == initial.cues[1].source && saved.cues[1].translation != initial.cues[1].translation)
+        precondition(saved.cues[2...] == initial.cues[2...])
+        let resumed = try JSONDecoder().decode(VideoSubtitleDocument.self, from: JSONEncoder().encode(saved))
+        try await VideoSubtitleReviewPipeline.run(document: resumed, mode: .advanced) { batch in
+            let request = try JSONDecoder().decode(Request.self, from: JSONEncoder().encode(batch))
+            precondition(request.lines.filter(\.editable).map(\.text) == [phrases[3]])
+            return "{\"corrections\":[]}"
+        } translate: { _ in
+            preconditionFailure("Unchanged captions must not be translated again")
+        } commit: { saved = $0 }
+        precondition(saved.reviewProgress == .init(nextCue: 4, correctedCues: 2, mode: .advanced))
+        precondition(saved.reviewCheckpoint(for: .standard) == saved.reviewProgress)
+        print("PASS per-sentence review, supported meaning, number preservation, low confidence and advanced resume")
+    }
 
-        let switchTime = cue.start + (cue.end - cue.start) * Double(firstSource.count) / Double(cue.source.count)
-        let later = VideoSubtitleTimeline.floatingText(for: cue, at: switchTime + 0.01)
-        let earlier = VideoSubtitleTimeline.floatingText(for: cue, at: switchTime - 0.01)
-        precondition(earlier.source == firstSource && earlier.translation == firstTranslation)
-        precondition(later.source == secondSource && later.translation == secondTranslation)
-        precondition(VideoSubtitleTimeline.floatingText(for: cue, at: switchTime + 0.01).source == secondSource)
-        let originalOnly = VideoSubtitleTimeline.floatingText(for: cue, at: 10, showsTranslation: false)
-        precondition(originalOnly.source == firstSource && originalOnly.translation.isEmpty)
-        let translationOnly = VideoSubtitleTimeline.floatingText(for: cue, at: 17.9, showsSource: false)
-        precondition(translationOnly.source.isEmpty && translationOnly.translation == secondTranslation)
-        let saved = VideoSubtitleTimeline.srt([cue])
-        precondition(saved.contains(cue.source + "\n" + cue.translation))
-
-        let short = VideoSubtitleCue(id: 1, start: 20, end: 24, source: "はい。", translation: "是的。")
-        precondition(VideoSubtitleTimeline.floatingText(for: short, at: 23.9).source == short.source)
-        var brief = cue
-        brief.end = 11.5
-        precondition(VideoSubtitleTimeline.floatingText(for: brief, at: 11.4).source == cue.source)
-
-        let english = "The cabin stays remarkably quiet while the driver accelerates smoothly onto the highway"
-        let englishCue = VideoSubtitleCue(id: 2, start: 25, end: 31, source: english)
-        let englishStart = VideoSubtitleTimeline.floatingText(for: englishCue, at: 25).source
-        let englishEnd = VideoSubtitleTimeline.floatingText(for: englishCue, at: 30.9).source
-        precondition(englishStart + " " + englishEnd == english)
-        print("PASS shorter floating cues, bilingual sentence boundaries, seek, single-language display and complete SRT export")
+    static func playbackCaptionChecks() {
+        let source = ["はい。", "そうです。", "次に進みます。", "どうぞ！", "ではまた。"]
+        let translation = ["是的。", "对。", "接着往下讲。", "请吧！", "再见。"]
+        var cue = VideoSubtitleCue(id: 0, start: 10, end: 11.5, source: source.joined(), translation: translation.joined())
+        let parts = VideoSubtitleTimeline.playbackParts(for: cue)
+        precondition(parts.map(\.source) == source && parts.map(\.translation) == translation)
+        precondition(parts.first?.start == cue.start && parts.last?.end == cue.end)
+        precondition(zip(parts, parts.dropFirst()).allSatisfy { $0.end == $1.start })
+        let text = VideoSubtitleTimeline.srt([cue])
+        precondition(parts.allSatisfy { text.contains($0.source + "\n" + $0.translation) })
+        cue.translation = "这是一句完整的译文。"
+        let unequal = VideoSubtitleTimeline.playbackParts(for: cue)
+        precondition(unequal.count == 3 && unequal.map(\.source).joined() == cue.source)
+        precondition(unequal.map(\.translation).joined() == cue.translation)
+        precondition(unequal.allSatisfy { $0.source.filter { "。！".contains($0) }.count <= 2 })
+        let english = "Dr. Smith tested the car at 1.5 mph. It stayed stable. The test ended."
+        let englishCue = VideoSubtitleCue(id: 1, start: 12, end: 20, source: english)
+        precondition(VideoSubtitleTimeline.playbackParts(for: englishCue).map(\.source) == [
+            "Dr. Smith tested the car at 1.5 mph.", "It stayed stable.", "The test ended."
+        ])
+        print("PASS short bilingual sentences, misaligned sentence counts, abbreviation protection and shared SRT timing")
     }
 
     @MainActor
