@@ -2,6 +2,11 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.17 - 2026-11-29
+
+- Build 1288 uses OpenAI `whisper-1` for optional advanced media subtitle review. Wenyi sends only short audio excerpts from suspicious passages. When the audio confirms a correction, the selected translation model retranslates only the changed cues.
+- Use word timing to match the correction to the intended cue and preserve the saved subtitles when the evidence is inconclusive or the request fails.
+
 ## 1.16.16 - 2026-11-29
 
 - Build 1287 uses detected speech and available word timestamps to align media captions with the audio, including gaps between spoken phrases. OpenAI media transcription uses Whisper word timestamps.

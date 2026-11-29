@@ -1,4 +1,4 @@
-**1.16.16（ビルド 1287）** は音声に合わせて字幕を表示し、中国語と日本語の二言語字幕を1画面あたり合計26文字以内に収めます。[リリースノート](docs/releases/1.16.16.md)
+**1.16.17（ビルド 1288）** では、詳細レビューで OpenAI Whisper を使って聞き取りが疑わしい箇所を再確認し、確認できた修正箇所を選択中の翻訳モデルで再翻訳します。[リリースノート](docs/releases/1.16.17.md)
 
 **1.16.6 / build 1268：** 端末内認識・メディア字幕の翻訳に Cloudflare Workers AI を追加しました。Account ID、Token、モデルを個別に設定し、サービスのロゴを同梱します。[設定と検証範囲](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.16（ビルド 1287）
+  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.17（ビルド 1288）
 </p>
 
 <p align="center">
