@@ -40,8 +40,9 @@ struct MediaWorkspaceTests {
         #expect(Set(history.map(\.id)).count == 2)
         let old = try #require(history.first { $0.completed })
         #expect(old.title == "Historical video")
-        let restored = try await reader.load(old)
-        #expect(restored?.cues == [cue])
+        let restored = try #require(try await reader.load(old))
+        #expect(restored.cues == [cue])
+        #expect(VideoSubtitlePreloadStore.srtExportFileName(for: restored) == "wenyi-Historical video.srt")
 
         let checkpoint = try #require(history.first { !$0.completed })
         let loadedPartial = try await reader.load(checkpoint)
@@ -66,6 +67,19 @@ struct MediaWorkspaceTests {
         #expect(parsed.map(\.start) == [1.25, 9])
         #expect(parsed.map(\.end) == [3.125, 10])
         #expect(parsed.map(\.source) == ["初めまして。\n初次见面。\n很高兴见到你。", "次の話です。"])
+    }
+
+    @Test(arguments: [
+        ("【試乗】BMW iX3 とトヨタ", "Current browser title", "wenyi-【試乗】BMW iX3 とトヨタ.srt"),
+        (" BMW iX3: 试驾/4WD?\n台词\\翻译\t👩‍💻 ", nil, "wenyi-BMW iX3 试驾 4WD 台词 翻译 👩‍💻.srt"),
+        ("\n/:*?", nil, "wenyi-PMGSdzyRZUw.srt"),
+        ("PMGSdzyRZUw", "浏览器视频标题", "wenyi-浏览器视频标题.srt"),
+        (String(repeating: "日", count: 100), nil, "wenyi-" + String(repeating: "日", count: 81) + ".srt")
+    ] as [(String, String?, String)])
+    func srtExportUsesVideoTitleInFileName(example: (title: String, browserTitle: String?, fileName: String)) {
+        let document = VideoSubtitleDocument(videoID: "PMGSdzyRZUw", title: example.title,
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [])
+        #expect(VideoSubtitlePreloadStore.srtExportFileName(for: document, browserTitle: example.browserTitle) == example.fileName)
     }
 
     @Test(arguments: [

@@ -145,6 +145,14 @@ final class VideoSubtitlePreloadStore {
         }
     }
 
+    private func browserVideoTitle(for videoID: String) -> String? {
+        guard titleVideoID == videoID else { return nil }
+        let title = detectedVideoTitle
+            .replacingOccurrences(of: #"\s+[-–—|]\s*YouTube\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty || title.lowercased() == "youtube" ? nil : title
+    }
+
     /// The view owns this task, so leaving Media or changing browsers cancels discovery.
     func monitorCurrentBrowserTab() async {
         guard automaticallyReadsBrowserTab else { return }
@@ -414,7 +422,8 @@ final class VideoSubtitlePreloadStore {
                         let result = try await VideoMediaTools.shared.subtitles(for: video, language: String(source.id.prefix(2)), directory: folder)
                         title = result.title; cues = result.cues
                     case .imported:
-                        title = video.id; cues = importedCues
+                        title = browserVideoTitle(for: video.id) ?? video.id
+                        cues = importedCues
                     case .openAI, .gemini, .nemotron:
                         throw VideoSubtitleError.invalidAudio
                     }
@@ -647,15 +656,35 @@ final class VideoSubtitlePreloadStore {
     }
     func export() {
         guard let document else { return }
-        do { try Self.exportSRT(document) }
+        do { try Self.exportSRT(document, browserTitle: browserVideoTitle(for: document.videoID)) }
         catch { self.error = AppText.subtitleExportFailed }
     }
 
-    static func exportSRT(_ document: VideoSubtitleDocument) throws {
+    static func srtExportFileName(for document: VideoSubtitleDocument, browserTitle: String? = nil) -> String {
+        let savedTitle = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = savedTitle.isEmpty || savedTitle == document.videoID ? browserTitle ?? savedTitle : savedTitle
+        let safeTitle = title.replacingOccurrences(of: #"[/\\:*?"<>|\p{Cc}\s]+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let prefix = "wenyi-"
+        let suffix = ".srt"
+        // Fit the filename in one filesystem component without cutting a Unicode character.
+        var remainingBytes = 255 - prefix.utf8.count - suffix.utf8.count
+        var shortenedTitle = ""
+        for character in safeTitle {
+            let size = String(character).utf8.count
+            guard size <= remainingBytes else { break }
+            shortenedTitle.append(character)
+            remainingBytes -= size
+        }
+        let fileTitle = shortenedTitle.trimmingCharacters(in: .whitespaces)
+        return prefix + (fileTitle.isEmpty ? document.videoID : fileTitle) + suffix
+    }
+
+    static func exportSRT(_ document: VideoSubtitleDocument, browserTitle: String? = nil) throws {
         let text = VideoSubtitleTimeline.srt(document.cues)
         guard !text.isEmpty else { throw VideoSubtitleError.noSubtitles }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Wenyi-\(document.videoID)-\(document.targetLanguage).srt"
+        panel.nameFieldStringValue = srtExportFileName(for: document, browserTitle: browserTitle)
         if let srtType = UTType(filenameExtension: "srt") {
             panel.allowedContentTypes = [srtType]
         }
