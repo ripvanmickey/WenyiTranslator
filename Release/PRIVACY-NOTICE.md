@@ -33,6 +33,8 @@ GPT mode is optional and works only after the user provides an OpenAI API key.
 
 When GPT mode or an OpenAI translation model is enabled, AirTranslate sends the necessary audio or text to OpenAI's API to produce realtime transcription, translation, or translated audio output.
 
+Media advanced review sends short audio excerpts around proposed subtitle corrections to OpenAI Whisper-1 when the user enables that review. The app cuts the excerpts locally. The selected translation provider receives the text needed to review and retranslate captions.
+
 OpenAI API keys are user-provided runtime data. AirTranslate stores them in macOS Keychain and does not include API keys in the source tree, release scripts, or generated release bundles.
 
 ## Optional Gemini Live and Transcription Modes

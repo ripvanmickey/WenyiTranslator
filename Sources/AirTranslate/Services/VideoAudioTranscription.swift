@@ -6,6 +6,12 @@ import AirTranslateCore
 enum VideoAudioRecognitionEngine: Sendable { case openAI, gemini, nemotron }
 
 actor VideoAudioTranscription {
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    }
+
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
@@ -57,15 +63,7 @@ actor VideoAudioTranscription {
             }
             let clip = file.deletingLastPathComponent().appendingPathComponent("clip-\(UUID().uuidString).m4a")
             defer { try? FileManager.default.removeItem(at: clip) }
-            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
-                throw VideoSubtitleError.invalidAudio
-            }
-            exporter.outputURL = clip; exporter.outputFileType = .m4a
-            exporter.timeRange = CMTimeRange(start: CMTime(seconds: range.start, preferredTimescale: 600),
-                end: CMTime(seconds: range.end, preferredTimescale: 600))
-            try await VideoAudioExport(exporter).run()
-            try Task.checkCancellation()
-            guard exporter.status == .completed else { throw VideoSubtitleError.invalidAudio }
+            try await self.exportClip(from: asset, range: range, to: clip)
             if engine == .gemini {
                 return .init(text: try await GeminiVideoTranscription.transcribe(clip, language: language, key: key, session: self.session))
             }
@@ -73,6 +71,58 @@ actor VideoAudioTranscription {
         } consume: { cue, done, total in
             try await progress(cue, done, total)
         }
+    }
+
+    func reviewEvidence(from file: URL, range: VideoAudioRange, language: LanguageOption,
+                        apiKey: String) async throws -> VideoSubtitleAudioReviewEvidence {
+        let asset = AVURLAsset(url: file)
+        let selected = try Self.reviewClipRange(range, duration: try await validatedDuration(asset))
+        let clip = file.deletingLastPathComponent().appendingPathComponent("review-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: clip) }
+        try await exportClip(from: asset, range: selected, to: clip)
+        let duration = try await AVURLAsset(url: clip).load(.duration).seconds
+        guard duration.isFinite, duration > 0, duration <= selected.end - selected.start + 0.1 else {
+            throw VideoSubtitleError.invalidAudio
+        }
+        try Task.checkCancellation()
+        let recognized = try await request(clip, language: language, key: apiKey)
+        try Task.checkCancellation()
+        return Self.reviewEvidence(from: recognized, range: selected)
+    }
+
+    static func reviewClipRange(_ range: VideoAudioRange, duration: Double) throws -> VideoAudioRange {
+        guard duration.isFinite, range.start.isFinite, range.end.isFinite, range.start >= 0,
+              range.start < duration, range.end > range.start, range.end - range.start <= 15.1 else {
+            throw VideoSubtitleError.invalidAudio
+        }
+        return .init(start: range.start, end: min(range.end, duration))
+    }
+
+    static func reviewEvidence(from recognition: VideoAudioRecognition, range: VideoAudioRange) -> VideoSubtitleAudioReviewEvidence {
+        let duration = range.end - range.start
+        // Untimed text cannot locate a match inside the target rather than in the clip padding.
+        guard !recognition.words.isEmpty, recognition.words.allSatisfy({ word in
+            word.start.isFinite && word.end.isFinite && word.start >= 0 && word.end >= word.start
+                && word.start < duration && word.end <= duration + 0.1
+        }) else { return .init(text: "") }
+        let words = recognition.words.map { word in
+            VideoSubtitleWord(text: word.text, start: range.start + word.start, end: min(range.end, range.start + word.end))
+        }
+        return .init(text: recognition.text, words: words)
+    }
+
+    private func exportClip(from asset: AVAsset, range: VideoAudioRange, to destination: URL) async throws {
+        try Task.checkCancellation()
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw VideoSubtitleError.invalidAudio
+        }
+        exporter.outputURL = destination
+        exporter.outputFileType = .m4a
+        exporter.timeRange = CMTimeRange(start: CMTime(seconds: range.start, preferredTimescale: 600),
+            end: CMTime(seconds: range.end, preferredTimescale: 600))
+        try await VideoAudioExport(exporter).run()
+        try Task.checkCancellation()
+        guard exporter.status == .completed else { throw VideoSubtitleError.invalidAudio }
     }
 
     private func validatedDuration(_ asset: AVAsset) async throws -> Double {
@@ -84,7 +134,17 @@ actor VideoAudioTranscription {
     }
 
     private func request(_ file: URL, language: LanguageOption, key: String) async throws -> VideoAudioRecognition {
-        let audio = try Data(contentsOf: file)
+        let request = try Self.openAIRequest(audio: Data(contentsOf: file), language: language, key: key)
+        let (data, response) = try await session.data(for: request, delegate: NoRedirect())
+        guard let http = response as? HTTPURLResponse else { throw VideoSubtitleError.invalidAudio }
+        guard (200..<300).contains(http.statusCode) else {
+            throw VideoPreloadProblem(message: AppText.ui("OpenAI 音轨识别失败（\(http.statusCode)）。请检查 API 密钥、额度和网络。", "OpenAI audio recognition failed (\(http.statusCode)). Check your API key, quota, and network.", "OpenAI 音声認識に失敗しました（\(http.statusCode)）。API キー、利用枠、ネットワークを確認してください。"))
+        }
+        return try Self.decodeTimedOpenAITranscript(data)
+    }
+
+    static func openAIRequest(audio: Data, language: LanguageOption, key: String) throws -> URLRequest {
+        guard !audio.isEmpty else { throw VideoSubtitleError.invalidAudio }
         guard audio.count < 24_000_000 else { throw VideoPreloadProblem(message: AppText.ui("音轨片段超过上传上限。", "The audio segment exceeds the upload limit.", "音声区間がアップロード上限を超えています。")) }
         let boundary = "Wenyi-" + UUID().uuidString
         var body = Data()
@@ -101,12 +161,7 @@ actor VideoAudioTranscription {
         request.httpMethod = "POST"; request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
         request.httpBody = body
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw VideoSubtitleError.invalidAudio }
-        guard (200..<300).contains(http.statusCode) else {
-            throw VideoPreloadProblem(message: AppText.ui("OpenAI 音轨识别失败（\(http.statusCode)）。请检查 API 密钥、额度和网络。", "OpenAI audio recognition failed (\(http.statusCode)). Check your API key, quota, and network.", "OpenAI 音声認識に失敗しました（\(http.statusCode)）。API キー、利用枠、ネットワークを確認してください。"))
-        }
-        return try Self.decodeTimedOpenAITranscript(data)
+        return request
     }
 
     static func decodeTimedOpenAITranscript(_ data: Data) throws -> VideoAudioRecognition {

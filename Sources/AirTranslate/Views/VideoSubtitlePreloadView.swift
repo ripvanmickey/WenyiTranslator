@@ -218,9 +218,9 @@ struct VideoSubtitlePreloadView: View {
                 .disabled(model.isConfigurationLocked)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaReviewSourceAutomatically")
-            note(AppText.ui("用所选模型结合视频标题和前后字幕校对。校对只发送标题和字幕文字，改动后会重新翻译，可能增加 API 用量。",
-                "The selected model uses the video title and nearby captions. Review sends only this text and retranslates edits. API usage may increase.",
-                "選択中のモデルで動画タイトルと前後の字幕を参照します。送信するのはタイトルと字幕テキストです。修正後の再翻訳で API 利用量が増える場合があります。"))
+            note(AppText.ui("所选翻译模型会根据视频标题和前后字幕提出修改。文字校对和重译可能增加 API 用量。",
+                "The selected translation model uses the video title and nearby captions to propose edits. Text review and retranslation may use API quota.",
+                "選択中の翻訳モデルが動画タイトルと前後の字幕を基に修正を提案します。テキストの確認と再翻訳には API の利用量がかかる場合があります。"))
             Toggle(AppText.ui("高级审查（逐句）", "Advanced review (sentence by sentence)", "詳細確認（文ごと）"),
                    isOn: Binding(get: { model.sourceReviewMode == .advanced },
                                  set: { model.sourceReviewMode = $0 ? .advanced : .standard }))
@@ -229,9 +229,9 @@ struct VideoSubtitlePreloadView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaAdvancedReview")
             if model.sourceReviewMode == .advanced {
-                note(AppText.ui("逐句找出可疑字幕，只在本机用已准备的 WhisperKit 模型复听相关短片段，确认后才修改和重译。旧缓存可能需要重新获取音轨。",
-                    "Check suspicious short excerpts on this Mac with your installed WhisperKit model. Confirmed edits are translated again. Older caches may require fetching the audio track.",
-                    "疑わしい短い区間を準備済みの WhisperKit で端末内確認し、確認できた修正だけ再翻訳します。以前のキャッシュでは音声の再取得が必要な場合があります。"))
+                note(AppText.ui("只将本机裁出的可疑短音频发送给 OpenAI Whisper-1，适用于所有音轨识别来源和翻译模型。请在设置 → API 密钥中配置 OpenAI 密钥，复听可能消耗 OpenAI 额度。仅用当前翻译模型重译确认有改动的段落。旧缓存可能需要重新获取音轨。",
+                    "OpenAI Whisper-1 receives only short, suspicious audio excerpts cut on this Mac, regardless of your transcription source or translation model. Set an OpenAI key in API Keys. Verification may use OpenAI quota. Only confirmed edits are retranslated with the selected model. Older caches may need a fresh audio download.",
+                    "認識サービスや翻訳モデルにかかわらず、端末で切り出した疑わしい短い音声だけを OpenAI Whisper-1 に送信します。「API キー」で OpenAI キーを設定してください。確認で OpenAI の利用枠を消費する場合があります。確認できた修正箇所だけを選択中のモデルで再翻訳します。古いキャッシュでは音声の再取得が必要な場合があります。"))
             }
             if model.isReviewingSource {
                 Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }

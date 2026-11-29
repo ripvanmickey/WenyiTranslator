@@ -286,6 +286,81 @@ struct TranscriptAIServiceTests {
         #expect(updated?.cues[1] == initial.cues[1])
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func mediaAdvancedReviewRetranslatesOnlyAudioConfirmedEditsWithIndex(audioFails: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "M7lc1UVf-VE"
+        let initial = VideoSubtitleDocument(videoID: videoID, title: "BMWの試乗レビュー", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [
+                .init(id: 0, start: 30, end: 32, source: "BMを試乗しました。", translation: "译文一"),
+                .init(id: 1, start: 45, end: 47, source: "BFも試乗しました。", translation: "译文二"),
+                .init(id: 2, start: 60, end: 62, source: "静かな室内でした。", translation: "译文三")
+            ], completed: true)
+        try await cache.save(initial)
+
+        var clips: [VideoAudioRange] = []
+        let firstClip = VideoAudioRange(start: 28, end: 34)
+        let secondClip = VideoAudioRange(start: 43, end: 49)
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service()) { range in
+            clips.append(range)
+            if range == firstClip {
+                return .init(text: "BMW", words: [.init(text: "BMW", start: 30.1, end: 30.8)])
+            }
+            #expect(range == secondClip)
+            if audioFails { throw VideoPreloadProblem(message: "Whisper audio verification failed") }
+            return .init(text: "BMW", words: [.init(text: "BMW", start: 43.5, end: 44)])
+        }
+        model.sourceReviewMode = .advanced
+        model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+        TranscriptAIMock.handler = { request in
+            #expect(request.url?.absoluteString == LocalTranslationConfiguration.indexBaseURL + "/chat/completions")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            let body = try requestBody(request)
+            #expect(body["model"] as? String == LocalTranslationConfiguration.indexModelID)
+            let messages = try #require(body["messages"] as? [[String: String]])
+            let input = try #require(messages.last?["content"])
+            let payload = try #require(try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+            if payload["lines"] != nil {
+                return (200, try completion("""
+                {"corrections":[
+                  {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"},
+                  {"index":1,"original":"BF","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"}
+                ]}
+                """))
+            }
+            #expect(payload["source"] as? String == "BMWを試乗しました。")
+            return (200, try completion("试驾了宝马。"))
+        }
+
+        await model.restoreCachedSelection()
+        try #require(model.canReviewSource)
+        model.reviewSource()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.isReviewingSource {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(clips == [firstClip, secondClip])
+        let updated = try #require(try await cache.load(videoID: videoID, source: "ja-JP",
+            target: "zh-CN", provider: "index", input: "nemotron"))
+        if audioFails {
+            #expect(model.error?.contains("Whisper audio verification failed") == true)
+            #expect(TranscriptAIMock.calls == 1)
+            #expect(updated.cues == initial.cues)
+            #expect(updated.reviewProgress == nil)
+        } else {
+            #expect(model.error == nil)
+            #expect(TranscriptAIMock.calls == 2)
+            #expect(updated.cues[0] == .init(id: 0, start: 30, end: 32,
+                source: "BMWを試乗しました。", translation: "试驾了宝马。"))
+            #expect(updated.cues.dropFirst() == initial.cues.dropFirst())
+            #expect(updated.reviewProgress == .init(nextCue: 3, correctedCues: 1, mode: .advanced, unconfirmedEdits: 1))
+        }
+    }
+
     @Test @MainActor func selectedModelFollowsLiveAndMediaTranslationChoices() throws {
         let suiteName = "TranscriptAI-routing-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

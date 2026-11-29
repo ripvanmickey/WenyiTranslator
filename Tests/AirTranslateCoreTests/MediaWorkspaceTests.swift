@@ -287,6 +287,55 @@ struct MediaWorkspaceTests {
         #expect(recovered.start == old.start && recovered.end == old.end && recovered.speechWords == nil)
     }
 
+    @Test func advancedAudioReviewSendsOnlyTheWhisperClipAndAnchorsWordEvidence() throws {
+        let japanese = try #require(LanguageOption.supported.first { $0.id == "ja-JP" })
+        let clipBytes = Data([0x00, 0x13, 0xFF, 0x5A])
+        let request = try VideoAudioTranscription.openAIRequest(audio: clipBytes, language: japanese, key: "fixture-key")
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.scheme == "https")
+        #expect(request.url?.host == "api.openai.com")
+        #expect(request.url?.path == "/v1/audio/transcriptions")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-key")
+        let contentType = try #require(request.value(forHTTPHeaderField: "Content-Type"))
+        let boundary = try #require(contentType.split(separator: "=").last)
+        #expect(contentType == "multipart/form-data; boundary=\(boundary)")
+        let body = try #require(request.httpBody)
+        let fileHeader = try #require(body.range(of: Data(#"name="file""#.utf8)))
+        let delimiter = try #require(body.range(of: Data("\r\n\r\n".utf8), in: fileHeader.upperBound..<body.endIndex))
+        let fields = String(decoding: body[..<delimiter.upperBound], as: UTF8.self)
+        #expect(fields.components(separatedBy: "--\(boundary)\r\n").count == 6)
+        #expect(fields.components(separatedBy: "filename=").count == 2)
+        #expect(fields.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"))
+        #expect(fields.contains("name=\"language\"\r\n\r\nja\r\n"))
+        #expect(fields.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"))
+        #expect(fields.contains("name=\"timestamp_granularities[]\"\r\n\r\nword\r\n"))
+        #expect(fields.contains("name=\"file\"; filename=\"speech.m4a\"\r\nContent-Type: audio/mp4\r\n"))
+        let expectedUpload = clipBytes + Data("\r\n--\(boundary)--\r\n".utf8)
+        #expect(Data(body[delimiter.upperBound...]) == expectedUpload)
+
+        let range = try VideoAudioTranscription.reviewClipRange(.init(start: 95, end: 105), duration: 100)
+        #expect(range == .init(start: 95, end: 100))
+        #expect(throws: VideoSubtitleError.self) {
+            try VideoAudioTranscription.reviewClipRange(.init(start: 80, end: 96), duration: 100)
+        }
+        #expect(throws: VideoSubtitleError.self) {
+            try VideoAudioTranscription.reviewClipRange(.init(start: 100, end: 102), duration: 100)
+        }
+
+        let recognition = VideoAudioRecognition(text: "メーター", words: [
+            .init(text: "メ", start: 0.25, end: 0.25),
+            .init(text: "ーター", start: 0.25, end: 0.75)
+        ])
+        let evidence = VideoAudioTranscription.reviewEvidence(from: recognition, range: range)
+        #expect(evidence.text == recognition.text)
+        #expect(evidence.words == [
+            .init(text: "メ", start: 95.25, end: 95.25),
+            .init(text: "ーター", start: 95.25, end: 95.75)
+        ])
+        let untimed = VideoAudioTranscription.reviewEvidence(from: .init(text: "メーター"), range: range)
+        #expect(untimed.text.isEmpty && untimed.words.isEmpty)
+    }
+
     @Test func captionWrappingKeepsExactLimitAndMixedModelNames() {
         let atLimit = "这段字幕需要在当前画面上完整显示每行最多只能显示文字"
         #expect(atLimit.count == 26)

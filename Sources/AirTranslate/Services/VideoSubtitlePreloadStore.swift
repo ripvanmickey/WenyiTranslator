@@ -587,17 +587,11 @@ final class VideoSubtitlePreloadStore {
         let model = provider.textModel(cloudflare: cloudflareConfiguration)
         let mode = sourceReviewMode
         let selection = cacheSelectionKey
-        let whisperModel = captionSession?.whisperModel ?? "base"
-        let whisperBase = captionSession?.whisperModelsDirectory
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("AirTranslate/WhisperKit", isDirectory: true)
-        let whisperFolder = captionSession?.whisperModelFolder
-            ?? WhisperModelFiles.defaultFolder(base: whisperBase, model: whisperModel).path
         let token = UUID(); generation = token
         error = nil; isReviewingSource = true
         preparation = Task {
             var reviewDirectory = preparedDirectory
-            var verifier: VideoSubtitleAudioVerifier?
+            var reviewFile = preparedAudio
             defer {
                 if let reviewDirectory { try? FileManager.default.removeItem(at: reviewDirectory) }
                 if generation == token { isReviewingSource = false; preparation = nil }
@@ -608,38 +602,41 @@ final class VideoSubtitlePreloadStore {
             }
             do {
                 try checkSelection()
-                let key = try await Task.detached { try model.readAPIKey() }.value
+                let textKey = try await Task.detached { try model.readAPIKey() }.value
+                var audioKey = model == .openAI ? textKey : nil
                 try await VideoSubtitleReviewPipeline.run(document: original, mode: mode) { batch in
                     try checkSelection()
                     return try await self.reviewService.reviewVideoSubtitles(
-                        batch, sourceLanguage: source.id, model: model, apiKey: key)
+                        batch, sourceLanguage: source.id, model: model, apiKey: textKey)
                 } audioEvidence: { range in
                     try checkSelection()
                     if let override = self.reviewAudioOverride { return try await override(range) }
-                    if verifier == nil {
-                        try VideoSubtitleAudioVerifier.validateModel(folder: whisperFolder, base: whisperBase, model: whisperModel)
-                        let file: URL
-                        if let preparedAudio {
-                            file = preparedAudio
-                        } else {
-                            let folder = FileManager.default.temporaryDirectory
-                                .appendingPathComponent("wenyi-audio-review-" + UUID().uuidString, isDirectory: true)
-                            reviewDirectory = folder
-                            file = try await VideoMediaTools.shared.audio(for: video, directory: folder).url
-                        }
-                        try checkSelection()
-                        verifier = VideoSubtitleAudioVerifier(file: file, language: source, modelFolder: whisperFolder,
-                            modelBase: whisperBase, model: whisperModel)
+                    if audioKey == nil {
+                        audioKey = try await Task.detached { try OpenAIAPIKeyStore.readAPIKey(retryAfterFailure: true) }.value
                     }
-                    guard let verifier else { throw VideoSubtitleError.invalidAudio }
-                    let evidence = try await verifier.evidence(for: range)
+                    guard let apiKey = audioKey, !apiKey.isEmpty else {
+                        throw VideoPreloadProblem(message: AppText.ui(
+                            "高级审查需要 OpenAI API 密钥。请在设置 → API 密钥 → OpenAI 中保存密钥。",
+                            "Advanced review needs an OpenAI API key. Save it in Settings → API Keys → OpenAI.",
+                            "詳細確認には OpenAI API キーが必要です。「設定 → API キー → OpenAI」で保存してください。"))
+                    }
+                    try checkSelection()
+                    if reviewFile == nil {
+                        let folder = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("wenyi-audio-review-" + UUID().uuidString, isDirectory: true)
+                        reviewDirectory = folder
+                        reviewFile = try await VideoMediaTools.shared.audio(for: video, directory: folder).url
+                    }
+                    try checkSelection()
+                    guard let file = reviewFile else { throw VideoSubtitleError.invalidAudio }
+                    let evidence = try await self.audio.reviewEvidence(from: file, range: range, language: source, apiKey: apiKey)
                     try checkSelection()
                     return evidence
                 } translate: { context in
                     try checkSelection()
                     if source == target { return context.source }
                     return try await self.reviewService.translateReviewedSubtitle(
-                        context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: key)
+                        context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: textKey)
                 } commit: { corrected in
                     try checkSelection()
                     try await self.cache.save(corrected)
