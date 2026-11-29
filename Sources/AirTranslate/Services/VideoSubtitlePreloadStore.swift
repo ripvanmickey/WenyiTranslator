@@ -324,7 +324,12 @@ final class VideoSubtitlePreloadStore {
 
     private func playbackParts(for cue: VideoSubtitleCue) -> [VideoSubtitleCue] {
         if let cached = playbackPartsCache[cue.id], cached.cue == cue { return cached.parts }
-        let parts = VideoSubtitleTimeline.playbackParts(for: cue)
+        let parts = VideoSubtitleTimeline.playbackParts(for: cue).map { part in
+            var wrapped = part
+            wrapped.source = VideoSubtitleTimeline.wrapSubtitleLines(part.source)
+            wrapped.translation = VideoSubtitleTimeline.wrapSubtitleLines(part.translation)
+            return wrapped
+        }
         if playbackPartsCache.count >= 8 { playbackPartsCache.removeAll(keepingCapacity: true) }
         playbackPartsCache[cue.id] = (cue, parts)
         return parts

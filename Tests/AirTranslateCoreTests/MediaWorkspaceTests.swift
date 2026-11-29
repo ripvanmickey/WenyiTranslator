@@ -161,9 +161,11 @@ struct MediaWorkspaceTests {
 
         cue.translation = "这辆车在雨天路面上通过调整前轮和后轮驱动力保持稳定并且在最后一段高速公路试驾中展示了加速能力和乘坐舒适性。"
         let paired = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
-        #expect(paired.map(\.source) == [source[0] + source[1] + "\n" + cue.translation, source[2]])
+        #expect(paired.map(\.source) == [
+            VideoSubtitleTimeline.wrapSubtitleLines(source[0] + source[1] + "\n" + cue.translation), source[2]
+        ])
         let sourceOnly = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue], bilingual: false).utf8))
-        #expect(sourceOnly.map(\.source) == [source[0] + source[1], source[2]])
+        #expect(sourceOnly.map(\.source) == [VideoSubtitleTimeline.wrapSubtitleLines(source[0] + source[1]), source[2]])
         #expect(sourceOnly.map(\.start) == paired.map(\.start))
     }
 
@@ -187,7 +189,9 @@ struct MediaWorkspaceTests {
         #expect(playback.map(\.translation) == translation)
         let srt = VideoSubtitleTimeline.srt([cue])
         let exported = try VideoSubtitleTimeline.parse(Data(srt.utf8))
-        #expect(exported.map(\.source) == zip(source, translation).map { $0 + "\n" + $1 })
+        #expect(exported.map(\.source) == zip(source, translation).map {
+            VideoSubtitleTimeline.wrapSubtitleLines($0 + "\n" + $1)
+        })
         #expect(srt.contains("00:01:13,076 --> "))
         #expect(srt.contains(" --> 00:01:22,284"))
         #expect(exported.first?.end == exported.last?.start)
@@ -202,8 +206,44 @@ struct MediaWorkspaceTests {
     func longMediaSentenceIsKeptWholeWithoutAClearBoundary(source: String) throws {
         let cue = VideoSubtitleCue(id: 0, start: 0, end: 15, source: source)
         let parts = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
-        #expect(parts.map(\.source) == [source])
+        #expect(parts.map(\.source) == [VideoSubtitleTimeline.wrapSubtitleLines(source)])
+        #expect(parts.first?.end == cue.end)
         #expect(VideoSubtitleTimeline.playbackParts(for: cue) == [cue])
+    }
+
+    @Test func chineseAndJapaneseCaptionsWrapAt26AcrossMediaPlaybackAndSRT() throws {
+        let original = "それではこれからくるまのうごきをみながらそれぞれのはたらきをひとつずつたしかめていきます。"
+        let translation = "这段字幕需要在当前画面上完整显示每行最多只能显示文字，接下来继续保留完整的字幕和时间轴。"
+        let cue = VideoSubtitleCue(id: 0, start: 12.345, end: 18.456, source: original, translation: translation)
+        let model = VideoSubtitlePreloadStore()
+        model.activeCue = cue
+        model.playbackTime = 15
+        let overlay = try #require(model.activePlaybackPart?.cue)
+        #expect(model.mainCaptionPart?.cue == overlay)
+        #expect(overlay.start == cue.start && overlay.end == cue.end)
+        for (wrapped, raw) in [(overlay.source, original), (overlay.translation, translation)] {
+            let lines = wrapped.split(separator: "\n")
+            #expect(lines.count > 1)
+            #expect(lines.allSatisfy { $0.count <= 26 })
+            #expect(lines.joined() == raw)
+            #expect(lines.dropFirst().allSatisfy { !$0.hasPrefix("，") && !$0.hasPrefix("。") })
+        }
+        let exported = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
+        #expect(exported.count == 1)
+        #expect(exported.first?.start == cue.start && exported.first?.end == cue.end)
+        #expect(exported.first?.source == overlay.source + "\n" + overlay.translation)
+    }
+
+    @Test func captionWrappingKeepsExactLimitAndMixedModelNames() {
+        let atLimit = "这段字幕需要在当前画面上完整显示每行最多只能显示文字"
+        #expect(atLimit.count == 26)
+        #expect(VideoSubtitleTimeline.wrapSubtitleLines(atLimit) == atLimit)
+
+        let mixed = atLimit + "BMWiX3测试已经结束。"
+        let lines = VideoSubtitleTimeline.wrapSubtitleLines(mixed).split(separator: "\n")
+        #expect(lines.contains { $0.contains("BMWiX3") })
+        #expect(lines.allSatisfy { $0.reduce(0) { $0 + ($1.isASCII ? 1 : 2) } <= 52 })
+        #expect(lines.joined() == mixed)
     }
 
     @Test(arguments: [

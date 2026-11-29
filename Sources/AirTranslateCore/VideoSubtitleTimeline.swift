@@ -130,7 +130,70 @@ public enum VideoSubtitleTimeline {
     }
 
     private static func captionWidth(_ text: String) -> Int {
-        text.reduce(0) { width, character in width + (character.isASCII ? 1 : 2) }
+        text.reduce(0) { $0 + captionWidth(of: $1) }
+    }
+
+    private static func captionWidth(of character: Character) -> Int {
+        character.isASCII ? 1 : 2
+    }
+
+    /// Insert reading breaks after cue timing and bilingual alignment have been determined.
+    public static func wrapSubtitleLines(_ text: String) -> String {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { wrapChineseOrJapaneseLine(String($0)) }
+            .joined(separator: "\n")
+    }
+
+    // Measure the limit in half-width columns for mixed Chinese, Japanese and ASCII text.
+    private static let chineseJapaneseLineWidth = 26 * 2
+    private static let lineBreakMarks = Set("。！？；：，、!?;:,")
+    private static let openingLineMarks = Set("（［｛【《「『〈〔“‘([{")
+    private static let closingLineMarks = Set("。！？；：，、…％）］｝】》」』〉〕”’!?;:,.%)]}")
+
+    private static func wrapChineseOrJapaneseLine(_ line: String) -> String {
+        let limit = chineseJapaneseLineWidth
+        guard captionWidth(line) > limit,
+              line.range(of: #"[\p{Han}\p{Hiragana}\p{Katakana}]"#, options: .regularExpression) != nil else {
+            return line
+        }
+
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = line
+        let wordEnds = Set(tokenizer.tokens(for: line.startIndex..<line.endIndex).map(\.upperBound))
+        var lines: [Substring] = []
+        var start = line.startIndex
+        while start < line.endIndex {
+            var cursor = start
+            var width = 0
+            var lastLegalBreak: String.Index?
+            var wordBreak: String.Index?
+            var punctuationBreak: String.Index?
+            while cursor < line.endIndex {
+                let character = line[cursor]
+                let nextWidth = width + captionWidth(of: character)
+                guard nextWidth <= limit else { break }
+                width = nextWidth
+                line.formIndex(after: &cursor)
+                guard cursor < line.endIndex else { break }
+
+                let next = line[cursor]
+                guard !openingLineMarks.contains(character), !closingLineMarks.contains(next) else { continue }
+                lastLegalBreak = cursor
+                let insideASCIIWord = character.isASCII && next.isASCII
+                    && (character.isLetter || character.isNumber) && (next.isLetter || next.isNumber)
+                if !insideASCIIWord && (wordEnds.contains(cursor) || character.isWhitespace) {
+                    wordBreak = cursor
+                }
+                // Favor punctuation close to the right edge, without breaking a number such as 3,200.
+                if width >= limit - 10 && lineBreakMarks.contains(character) && !(character.isASCII && next.isNumber) {
+                    punctuationBreak = cursor
+                }
+            }
+            let end = cursor == line.endIndex ? cursor : punctuationBreak ?? wordBreak ?? lastLegalBreak ?? cursor
+            lines.append(line[start..<end])
+            start = end
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func sentenceRanges(in text: String) -> [Range<String.Index>] {
@@ -263,7 +326,7 @@ public enum VideoSubtitleTimeline {
         var width = 0
         for index in text.indices {
             let character = text[index]
-            width += character.isASCII ? 1 : 2
+            width += captionWidth(of: character)
             let end = text.index(after: index)
             if character == closingMarks.last {
                 // A curly apostrophe within a word is not the end of a quotation.
@@ -427,7 +490,7 @@ public enum VideoSubtitleTimeline {
 
     private static func srtText(_ text: String) -> String {
         // A blank line separates cues in SRT, even when a translator returns paragraphs.
-        text.components(separatedBy: .newlines)
+        wrapSubtitleLines(text).components(separatedBy: "\n")
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             .joined(separator: "\n")
     }
