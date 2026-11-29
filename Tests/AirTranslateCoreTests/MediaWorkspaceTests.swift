@@ -69,6 +69,54 @@ struct MediaWorkspaceTests {
         #expect(parsed.map(\.source) == ["初めまして。\n初次见面。\n很高兴见到你。", "次の話です。"])
     }
 
+    @Test func mediaSRTAndFloatingCaptionsUseThreeCompleteSentencesWithSharedTiming() throws {
+        let source = ["この車は雨の中でも落ち着いて走ります。", "前輪と後輪の力を場面に応じて調整します。",
+                      "最後に高速道路で加速と乗り心地を確認します。"]
+        let translation = ["这辆车在雨天行驶时也很稳定。", "车辆会根据路况调整前轮和后轮的驱动力。", "最后在高速公路上检查加速和乘坐舒适性。"]
+        var cue = VideoSubtitleCue(id: 0, start: 10, end: 25,
+            source: source.joined(), translation: translation.joined())
+
+        let parts = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
+        #expect(parts.map(\.source) == zip(source, translation).map { $0 + "\n" + $1 })
+        #expect(parts.first?.start == cue.start)
+        #expect(parts.last?.end == cue.end)
+        #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.end == $1.start })
+        for (index, part) in parts.enumerated() {
+            let overlay = VideoSubtitleTimeline.floatingText(for: cue, at: (part.start + part.end) / 2)
+            #expect(overlay.source == source[index])
+            #expect(overlay.translation == translation[index])
+        }
+
+        cue.translation = "这辆车在雨天路面上通过调整前轮和后轮驱动力保持稳定并且在最后一段高速公路试驾中展示了加速能力和乘坐舒适性。"
+        let paired = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
+        #expect(paired.map(\.source) == [cue.source + "\n" + cue.translation])
+        let sourceOnly = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue], bilingual: false).utf8))
+        #expect(sourceOnly.map(\.source) == source)
+    }
+
+    @Test func mediaSRTCanSplitOnClearClausesWhenThereIsOnlyOneSentence() throws {
+        let source = ["この車は普段は前輪で駆動していて、", "高速では車速と路面に合わせて出力を制御しており、", "急な上り坂では前後の力を細かく調節します。"]
+        let translation = ["这辆车在普通道路上主要由前轮驱动，", "同时系统会在较高车速下根据路面的情况调节动力，", "然后在攀爬陡坡时细致地平衡前后轮的动力。"]
+        let cue = VideoSubtitleCue(id: 0, start: 0, end: 15,
+            source: source.joined(), translation: translation.joined())
+        let parts = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
+        #expect(parts.map(\.source) == zip(source, translation).map { $0 + "\n" + $1 })
+    }
+
+    @Test(arguments: [
+        "During the first review of the winter test data by Dr. Smith at the proving ground our team found several inconsistencies.",
+        "試験チームで過去十年間の全データを読み返した技術担当者は「この数値はもう一度測り直してください。」と現場スタッフに報告書の欄外で丁寧に伝えました。",
+        "桥面结冰后在湿滑路段的制动表现和通过长弯时的横向稳定性，给参加试驾的每位工程师都留下了十分深刻的印象。",
+        "检查过去几个月在不同天气条件下取得的数据\n并对高速公路行驶时采集的电池和驱动系统数据逐项进行比较。"
+    ])
+    func longMediaSentenceIsKeptWholeWithoutAClearBoundary(source: String) throws {
+        let cue = VideoSubtitleCue(id: 0, start: 0, end: 15, source: source)
+        let parts = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
+        #expect(parts.map(\.source) == [source])
+        #expect(VideoSubtitleTimeline.floatingText(for: cue, at: 3).source == source)
+        #expect(VideoSubtitleTimeline.floatingText(for: cue, at: 12).source == source)
+    }
+
     @Test(arguments: [
         ("【試乗】BMW iX3 とトヨタ", "Current browser title", "wenyi-【試乗】BMW iX3 とトヨタ.srt"),
         (" BMW iX3: 试驾/4WD?\n台词\\翻译\t👩‍💻 ", nil, "wenyi-BMW iX3 试驾 4WD 台词 翻译 👩‍💻.srt"),
