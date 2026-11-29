@@ -78,6 +78,7 @@ struct VideoSubtitleChecks {
         }
         try await progressiveChecks()
         try await sourceReviewChecks()
+        try await repeatedBrandReviewChecks()
         try await advancedReviewChecks()
         if CommandLine.arguments.count > 1 {
             let real = try VideoSubtitleTimeline.parse(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
@@ -170,6 +171,45 @@ struct VideoSubtitleChecks {
             preconditionFailure("Expected an empty translation error")
         } catch VideoSubtitleReviewError.emptyTranslation { }
         print("PASS preceding context corrections, changed-cue translation, original timings, legacy cache and review resume")
+    }
+
+    @MainActor
+    static func repeatedBrandReviewChecks() async throws {
+        let initial = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "トヨタとBMWの比較",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "openAI", input: "openAI", cues: [
+                .init(id: 1, start: 0, end: 4, source: "BMWとBMを比較。", translation: "旧译文", speechWords: [
+                    .init(text: "BMWと", start: 0, end: 1),
+                    .init(text: "BM", start: 2, end: 2.5),
+                    .init(text: "を比較", start: 2.5, end: 4)
+                ]),
+                .init(id: 2, start: 4, end: 8, source: "BFはFRと違う。", translation: "旧译文"),
+                .init(id: 3, start: 8, end: 12, source: "bfはタイヤ、bfは自動車。", translation: "旧译文")
+            ], completed: true)
+        var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(initial)) as! [String: Any]
+        old["reviewProgress"] = ["mode": "standard", "nextCue": 3, "correctedCues": 0]
+        let legacy = try JSONDecoder().decode(VideoSubtitleDocument.self, from: JSONSerialization.data(withJSONObject: old))
+        precondition(legacy.reviewCheckpoint(for: .standard) == nil)
+
+        var saved = legacy
+        let response = """
+        {"corrections":[
+          {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":0,"evidence":"BMW"},
+          {"index":1,"original":"BF","replacement":"BMW","evidenceIndex":null,"evidence":"BMW"},
+          {"index":2,"original":"bf","replacement":"BMW","evidenceIndex":null,"evidence":"BMW"},
+          {"index":2,"original":"bf","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","occurrence":5},
+          {"index":2,"original":"bf","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","occurrence":2}
+        ]}
+        """
+        try await VideoSubtitleReviewPipeline.run(document: legacy) { _ in response } translate: { context in
+            "译文 \(context.source)"
+        } commit: { saved = $0 }
+        precondition(saved.cues.map(\.source) == ["BMWとBMWを比較。", "BMWはFRと違う。", "bfはタイヤ、BMWは自動車。"])
+        precondition(saved.cues.allSatisfy { $0.translation == "译文 \($0.source)" })
+        precondition(saved.cues[0].speechWords?[1] == .init(text: "BMW", start: 2, end: 2.5))
+        precondition(saved.cues.map(\.start) == initial.cues.map(\.start))
+        precondition(saved.cues.map(\.end) == initial.cues.map(\.end))
+        precondition(saved.reviewCheckpoint(for: .standard)?.nextCue == 3)
+        print("PASS standalone BM, BF and lowercase aliases, selective repeated edits, anchored word timing and review migration")
     }
 
     @MainActor

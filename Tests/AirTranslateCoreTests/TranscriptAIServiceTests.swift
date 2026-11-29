@@ -249,6 +249,7 @@ struct TranscriptAIServiceTests {
                     "BMを試乗しました。", "足が気になります。", initial.cues[1].source
                 ])
                 #expect(messages.first?["content"]?.contains("Audit each editable sentence individually") == true)
+                #expect(messages.first?["content"]?.contains("standalone BM or BF") == true)
                 return (200, try completion("""
                 {"corrections":[
                   {"index":0,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"},

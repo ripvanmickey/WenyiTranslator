@@ -5,23 +5,27 @@ public enum VideoSubtitleReviewMode: String, Codable, Sendable {
 }
 
 public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
+    fileprivate static let currentRevision = 1
+
     public let nextCue: Int
     public let correctedCues: Int
     public let mode: VideoSubtitleReviewMode?
+    private(set) var revision: Int?
 
     public init(nextCue: Int, correctedCues: Int, mode: VideoSubtitleReviewMode = .standard) {
         self.nextCue = nextCue
         self.correctedCues = correctedCues
         self.mode = mode
+        revision = Self.currentRevision
     }
 }
 
 extension VideoSubtitleDocument {
     public func reviewCheckpoint(for mode: VideoSubtitleReviewMode) -> VideoSubtitleReviewProgress? {
-        guard let progress = reviewProgress else { return nil }
+        // Older reviews may have skipped a short name when a longer spelling appeared in the same line.
+        guard let progress = reviewProgress, progress.revision == VideoSubtitleReviewProgress.currentRevision else { return nil }
         if progress.mode == mode { return progress }
         if mode == .standard, progress.mode == .advanced, progress.nextCue == cues.count { return progress }
-        // Earlier checkpoints predate title-aware review. Keep their subtitles eligible for review.
         return nil
     }
 }
@@ -63,6 +67,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
             let evidence: String
             let scope: Scope?
             let confidence: String?
+            let occurrence: Int?
         }
 
         let corrections: [Edit]
@@ -75,7 +80,12 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     }
 
     fileprivate struct Changes {
-        var sources: [Int: String] = [:]
+        struct SourceChange {
+            let text: String
+            let speechWords: [VideoSubtitleWord]?
+        }
+
+        var sources: [Int: SourceChange] = [:]
         var meanings: [Int: [VideoSubtitleTranslationContext.Interpretation]] = [:]
     }
 
@@ -127,7 +137,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
             var updated = ""
             var cursor = source.startIndex
             var termBudget = max(6, source.count / 4)
-            var applied: [Range<String.Index>] = []
+            var applied: [Patch] = []
             for patch in ordered where patch.edit.scope != .meaning {
                 guard patch.range.lowerBound >= cursor else { continue }
                 if patch.edit.scope != .sentence {
@@ -138,12 +148,15 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                 updated += source[cursor..<patch.range.lowerBound]
                 updated += patch.edit.replacement
                 cursor = patch.range.upperBound
-                applied.append(patch.range)
+                applied.append(patch)
             }
-            if !applied.isEmpty { changes.sources[index] = updated + source[cursor...] }
+            if !applied.isEmpty {
+                changes.sources[index] = .init(text: updated + source[cursor...],
+                    speechWords: Self.updatedSpeechWords(for: cues[index], applying: applied))
+            }
             var interpreted: Set<Range<String.Index>> = []
             for patch in ordered where patch.edit.scope == .meaning {
-                guard !applied.contains(where: { $0.overlaps(patch.range) }),
+                guard !applied.contains(where: { $0.range.overlaps(patch.range) }),
                       interpreted.insert(patch.range).inserted else { continue }
                 changes.meanings[index, default: []].append(.init(sentence: patch.edit.original, meaning: patch.edit.replacement))
             }
@@ -156,8 +169,9 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         guard let line = visible[edit.index], line.editable, edit.original != edit.replacement else { return nil }
         let evidenceText: String
         if let index = edit.evidenceIndex {
-            guard let evidenceLine = visible[index], (4...180).contains(edit.evidence.count),
-                  index != edit.index || !edit.evidence.contains(edit.original) else { return nil }
+            let minimumLength = scope == .term && edit.evidence == edit.replacement ? 3 : 4
+            guard let evidenceLine = visible[index], (minimumLength...180).contains(edit.evidence.count),
+                  index != edit.index || Self.termMatches(edit.original, in: edit.evidence).isEmpty else { return nil }
             evidenceText = evidenceLine.text
         } else {
             guard scope == .term, (2...180).contains(edit.evidence.count), edit.evidence.contains(edit.replacement) else { return nil }
@@ -172,10 +186,16 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         switch scope {
         case .term:
             guard Self.isTerm(edit.original), Self.isTerm(edit.replacement),
-                  let match = Self.uniqueTerm(edit.original, in: source, within: line.range),
                   oldNumbers == newNumbers || (oldNumbers.isEmpty && edit.evidence.contains(edit.replacement))
             else { return nil }
-            range = match
+            let matches = Self.termMatches(edit.original, in: source, within: line.range)
+            if let occurrence = edit.occurrence {
+                guard occurrence > 0, matches.indices.contains(occurrence - 1) else { return nil }
+                range = matches[occurrence - 1]
+            } else {
+                guard matches.count == 1, let match = matches.first else { return nil }
+                range = match
+            }
         case .sentence, .meaning:
             guard mode == .advanced, edit.confidence?.lowercased() == "high", edit.evidenceIndex != edit.index,
                   line.text == edit.original, oldNumbers == newNumbers,
@@ -188,15 +208,44 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         return Patch(cueIndex: line.cueIndex, range: range, edit: edit)
     }
 
-    private static func uniqueTerm(_ term: String, in source: String, within span: Range<String.Index>) -> Range<String.Index>? {
-        guard let match = source.range(of: term, options: .literal, range: span),
-              source.range(of: term, options: .literal, range: match.upperBound..<span.upperBound) == nil else { return nil }
+    private static func termMatches(_ term: String, in source: String,
+                                    within span: Range<String.Index>? = nil) -> [Range<String.Index>] {
+        guard let first = term.first, let last = term.last else { return [] }
         func isASCIIWordCharacter(_ char: Character) -> Bool { char.isASCII && (char.isLetter || char.isNumber) }
-        if let first = term.first, isASCIIWordCharacter(first), match.lowerBound > source.startIndex,
-           isASCIIWordCharacter(source[source.index(before: match.lowerBound)]) { return nil }
-        if let last = term.last, isASCIIWordCharacter(last), match.upperBound < source.endIndex,
-           isASCIIWordCharacter(source[match.upperBound]) { return nil }
-        return match
+        let searchRange = span ?? source.startIndex..<source.endIndex
+        var matches: [Range<String.Index>] = []
+        var cursor = searchRange.lowerBound
+        while cursor < searchRange.upperBound,
+              let match = source.range(of: term, options: .literal, range: cursor..<searchRange.upperBound) {
+            cursor = match.upperBound
+            if isASCIIWordCharacter(first), match.lowerBound > source.startIndex,
+               isASCIIWordCharacter(source[source.index(before: match.lowerBound)]) { continue }
+            if isASCIIWordCharacter(last), match.upperBound < source.endIndex,
+               isASCIIWordCharacter(source[match.upperBound]) { continue }
+            matches.append(match)
+        }
+        return matches
+    }
+
+    private static func updatedSpeechWords(for cue: VideoSubtitleCue, applying patches: [Patch]) -> [VideoSubtitleWord]? {
+        let lexical = VideoSubtitleTimeline.timingLexical
+        guard var words = cue.speechWords, patches.allSatisfy({ $0.edit.scope != .sentence }),
+              lexical(cue.source) == words.map({ lexical($0.text) }).joined() else { return nil }
+        var wordIndices: [Range<Int>: Int] = [:]
+        var offset = 0
+        for (index, word) in words.enumerated() {
+            let end = offset + lexical(word.text).count
+            if end > offset { wordIndices[offset..<end] = index }
+            offset = end
+        }
+        for patch in patches {
+            let start = lexical(String(cue.source[..<patch.range.lowerBound])).count
+            let end = start + lexical(patch.edit.original).count
+            guard let index = wordIndices[start..<end] else { return nil }
+            let word = words[index]
+            words[index] = .init(text: patch.edit.replacement, start: word.start, end: word.end)
+        }
+        return words
     }
 
     private static func numbers(in text: String) -> [Substring] {
@@ -250,9 +299,9 @@ public enum VideoSubtitleReviewPipeline {
             let response = try await review(batch)
             try Task.checkCancellation()
             let changes = try batch.changes(from: response, in: document.cues)
-            for (index, source) in changes.sources {
-                document.cues[index].source = source
-                document.cues[index].speechWords = nil
+            for (index, correction) in changes.sources {
+                document.cues[index].source = correction.text
+                document.cues[index].speechWords = correction.speechWords
             }
             let affected = Set(changes.sources.keys).union(changes.meanings.keys)
             let radius = mode == .advanced ? 6 : 3
