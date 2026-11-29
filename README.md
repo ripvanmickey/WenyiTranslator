@@ -1,4 +1,4 @@
-**1.16.14 (build 1285)** keeps media captions to one or two sentences in the main window, floating window, and SRT. AI review uses the video title and surrounding captions, with optional sentence-by-sentence review. The Media panel can clear cached subtitles for the current video or all videos. [Release notes](docs/releases/1.16.14.md).
+**1.16.15 (build 1286)** improves how long media captions split into corresponding clauses across the original and translation. The shorter cues apply in the main window, floating window, and SRT exports. [Release notes](docs/releases/1.16.15.md).
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.14 (build 1285)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.15 (build 1286)
 </p>
 
 <p align="center">
