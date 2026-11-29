@@ -411,13 +411,13 @@ struct TranscriptAIServiceTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = VideoSubtitleCache(root: folder)
         let videoID = "M7lc1UVf-VE"
-        let cue = VideoSubtitleCue(id: 145, start: 667.552, end: 670.112,
-            source: "ブドウのメインは後ろに持ってきますよ。", translation: "葡萄作为主角，要放到后面哦。")
+        let cue = VideoSubtitleCue(id: 1, start: 1, end: 3,
+            source: "保存済みの字幕です。", translation: "这是已保存的字幕。")
         let previousCheckpoint = try JSONDecoder().decode(VideoSubtitleReviewProgress.self, from: Data("""
         {"mode":"advanced","nextCue":1,"correctedCues":0,"revision":6}
         """.utf8))
         let currentCheckpoint = VideoSubtitleReviewProgress(nextCue: 1, correctedCues: 0, mode: .advanced)
-        let document = VideoSubtitleDocument(videoID: videoID, title: "BMW iX3 の試乗レビュー",
+        let document = VideoSubtitleDocument(videoID: videoID, title: "Cached review fixture",
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
             cues: [cue], completed: true, reviewProgress: previousCheckpoint)
         try await cache.save(document)
@@ -450,20 +450,20 @@ struct TranscriptAIServiceTests {
     }
 
     @Test func advancedReviewRelistensWhenNearbyEvidenceIsTheExactTwoCharacterTerm() async throws {
-        let cue = VideoSubtitleCue(id: 145, start: 667.552, end: 670.112,
-            source: "ブドウのメインは後ろに持ってきますよ。", translation: "葡萄作为主角，要放到后面哦。")
-        let neighbor = VideoSubtitleCue(id: 146, start: 671.136, end: 673.568,
-            source: "リアにメイン駆動を持っておいて、", translation: "后部保留主驱动，")
-        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "BMW iX3 の試乗レビュー",
+        let cue = VideoSubtitleCue(id: 1, start: 1, end: 3,
+            source: "ブドウは前輪で行います。", translation: "用前轮处理葡萄。")
+        let neighbor = VideoSubtitleCue(id: 2, start: 4, end: 6,
+            source: "駆動力は前輪に伝わります。", translation: "驱动力传到前轮。")
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "駆動方式の解説",
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "openAI", input: "openAI-gpt-transcribe",
             cues: [cue, neighbor], completed: true)
-        let correctedSource = "駆動のメインは後ろに持ってきますよ。"
-        let correctedTranslation = "驱动力主要分配到后轮。"
+        let correctedSource = "駆動は前輪で行います。"
+        let correctedTranslation = "由前轮驱动。"
         let cases: [(mode: VideoSubtitleReviewMode, evidence: String, evidenceIndex: Int, audio: String?)] = [
             (.advanced, "駆動", 1, correctedSource),
             (.advanced, "駆動", 1, cue.source),
             (.advanced, "駆動", 0, nil),
-            (.advanced, "リア", 1, nil),
+            (.advanced, "前輪", 1, nil),
             (.standard, "駆動", 1, nil)
         ]
 
