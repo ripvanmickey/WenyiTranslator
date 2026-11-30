@@ -2,6 +2,11 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.20 - 2026-11-30
+
+- Build 1291 saves per-caption advanced review outcomes in the local cache, including whether a correction was proposed, verified against audio, retranslated, and saved.
+- Select **Review Every Sentence Again** to rerun advanced review on cached media subtitles. Captions remain available while the new review runs.
+
 ## 1.16.19 - 2026-11-30
 
 - Build 1290 lets you scroll through earlier media captions during playback. Select **Return to Current Caption** to resume following the video.

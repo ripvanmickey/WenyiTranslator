@@ -1,4 +1,4 @@
-**1.16.19（构建 1290）** 支持向上翻看媒体字幕，并一键返回当前字幕。高级审查引用前后字幕中逐字匹配的两字术语时，也可触发音频复听。[发布说明](docs/releases/1.16.19.md)
+**1.16.20（构建 1291）** 会在本机保存每条字幕的高级审查结果。已缓存的媒体字幕可手动「重新逐句审查」。[发布说明](docs/releases/1.16.20.md)
 
 **1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.19（构建 1290）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.20（构建 1291）
 </p>
 
 <p align="center">
