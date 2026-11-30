@@ -9,14 +9,16 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     public let correctedCues: Int
     public let mode: VideoSubtitleReviewMode?
     public let unconfirmedEdits: Int?
+    public let diagnostics: [VideoSubtitleReviewDiagnostic]?
     private(set) var revision: Int?
 
     public init(nextCue: Int, correctedCues: Int, mode: VideoSubtitleReviewMode = .standard,
-                unconfirmedEdits: Int? = nil) {
+                unconfirmedEdits: Int? = nil, diagnostics: [VideoSubtitleReviewDiagnostic]? = nil) {
         self.nextCue = nextCue
         self.correctedCues = correctedCues
         self.mode = mode
         self.unconfirmedEdits = unconfirmedEdits
+        self.diagnostics = diagnostics
         revision = Self.revision(for: mode)
     }
 
@@ -37,6 +39,27 @@ extension VideoSubtitleDocument {
 
 public enum VideoSubtitleReviewError: Error, Sendable {
     case invalidResult, incompleteCaptions, emptyTranslation
+}
+
+/// A phase of advanced review for one subtitle, without storing the model's text or the audio.
+public struct VideoSubtitleReviewDiagnostic: Codable, Equatable, Sendable {
+    public enum Outcome: Codable, Equatable, Sendable {
+        case noProposal, invalidProposal, invalidResponse
+        case invalidAudioRange, ambiguousAudioCandidate, audioUnavailable
+        case audioAccepted, audioRejected, audioRequestFailed
+        case retranslated
+        case committed(sourceChanged: Bool, translationChanged: Bool)
+    }
+
+    public let cueID: Int
+    public let outcome: Outcome
+    public let audioRange: VideoAudioRange?
+
+    fileprivate init(cueID: Int, outcome: Outcome, audioRange: VideoAudioRange? = nil) {
+        self.cueID = cueID
+        self.outcome = outcome
+        self.audioRange = audioRange
+    }
 }
 
 public struct VideoSubtitleTranslationContext: Encodable, Sendable {
@@ -98,6 +121,11 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         let edit: Response.Edit
     }
 
+    private enum AudioCandidate {
+        case available(VideoSubtitleAudioReviewCandidate)
+        case rejected(VideoSubtitleReviewDiagnostic.Outcome, VideoAudioRange?)
+    }
+
     fileprivate struct Changes {
         struct SourceChange {
             let text: String
@@ -145,7 +173,8 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
 
     fileprivate func changes(from response: String, in cues: [VideoSubtitleCue],
                              isolation: isolated (any Actor)? = #isolation,
-                             audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)?) async throws -> Changes {
+                             audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)?,
+                             diagnostic: ((VideoSubtitleReviewDiagnostic) -> Void)?) async throws -> Changes {
         var json = response.trimmingCharacters(in: .whitespacesAndNewlines)
         if json.hasPrefix("```"), json.hasSuffix("```"), let newline = json.firstIndex(of: "\n") {
             json = String(json[json.index(after: newline)...].dropLast(3))
@@ -153,18 +182,43 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         guard json.utf8.count <= 48_000,
               let result = try? JSONDecoder().decode(Response.self, from: Data(json.utf8)),
               result.corrections.count <= lines.lazy.filter(\.editable).count * 3 else {
+            if let diagnostic {
+                for index in targets { diagnostic(.init(cueID: cues[index].id, outcome: .invalidResponse)) }
+            }
             throw VideoSubtitleReviewError.invalidResult
         }
 
         let visible = Dictionary(uniqueKeysWithValues: lines.map { ($0.index, $0) })
         var changes = Changes()
-        let proposed = result.corrections.compactMap { validatedPatch($0, visible: visible, cues: cues) }
+        var referencedCues = Set<Int>()
+        let proposed = result.corrections.compactMap { edit in
+            let patch = validatedPatch(edit, visible: visible, cues: cues)
+            if let diagnostic, let line = visible[edit.index], line.editable {
+                referencedCues.insert(line.cueIndex)
+                if patch == nil { diagnostic(.init(cueID: cues[line.cueIndex].id, outcome: .invalidProposal)) }
+            }
+            return patch
+        }
+        if let diagnostic {
+            for index in targets where !referencedCues.contains(index) {
+                diagnostic(.init(cueID: cues[index].id, outcome: .noProposal))
+            }
+        }
         var accepted: [Patch] = []
         var audioByRange: [VideoAudioRange: VideoSubtitleAudioReviewEvidence] = [:]
         for patch in proposed {
             if mode == .advanced, patch.edit.scope != .translation {
-                guard let audioEvidence,
-                      let candidate = Self.audioCandidate(for: patch, cue: cues[patch.cueIndex]) else {
+                let cue = cues[patch.cueIndex]
+                guard let audioEvidence else {
+                    diagnostic?(.init(cueID: cue.id, outcome: .audioUnavailable))
+                    changes.unconfirmedEdits += 1
+                    continue
+                }
+                let candidate: VideoSubtitleAudioReviewCandidate
+                switch Self.audioCandidate(for: patch, cue: cue) {
+                case let .available(value): candidate = value
+                case let .rejected(outcome, range):
+                    diagnostic?(.init(cueID: cue.id, outcome: outcome, audioRange: range))
                     changes.unconfirmedEdits += 1
                     continue
                 }
@@ -174,14 +228,21 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                 if let saved = audioByRange[clip] {
                     evidence = saved
                 } else {
-                    evidence = try await audioEvidence(clip)
+                    do {
+                        evidence = try await audioEvidence(clip)
+                    } catch {
+                        diagnostic?(.init(cueID: cue.id, outcome: .audioRequestFailed, audioRange: clip))
+                        throw error
+                    }
                     try Task.checkCancellation()
                     audioByRange[clip] = evidence
                 }
                 guard VideoSubtitleAudioReview.confirms(candidate, evidence: evidence) else {
+                    diagnostic?(.init(cueID: cue.id, outcome: .audioRejected, audioRange: clip))
                     changes.unconfirmedEdits += 1
                     continue
                 }
+                diagnostic?(.init(cueID: cue.id, outcome: .audioAccepted, audioRange: clip))
             }
             accepted.append(patch)
         }
@@ -284,13 +345,13 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         return Patch(cueIndex: line.cueIndex, range: range, edit: edit)
     }
 
-    private static func audioCandidate(for patch: Patch, cue: VideoSubtitleCue)
-        -> VideoSubtitleAudioReviewCandidate? {
+    private static func audioCandidate(for patch: Patch, cue: VideoSubtitleCue) -> AudioCandidate {
         let words = alignedWordPositions(for: cue)
         let wordInterval = wordRange(for: patch.range, source: cue.source, words: words)
         let suspect = wordInterval ?? VideoAudioRange(start: cue.start, end: cue.end)
-        guard suspect.start.isFinite, suspect.end.isFinite, suspect.start >= 0, suspect.end > suspect.start,
-              suspect.end - suspect.start <= 15 else { return nil }
+        guard suspect.start.isFinite, suspect.end.isFinite else { return .rejected(.invalidAudioRange, nil) }
+        guard suspect.start >= 0, suspect.end > suspect.start,
+              suspect.end - suspect.start <= 15 else { return .rejected(.invalidAudioRange, suspect) }
 
         // A whole-cue transcript cannot distinguish repeated terms or an existing mention elsewhere in the cue.
         if wordInterval == nil && (patch.edit.scope ?? .term) == .term {
@@ -298,12 +359,14 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
             let after = String(cue.source[patch.range.upperBound...])
             guard VideoSubtitleAudioReview.occurrences(of: patch.edit.original, in: cue.source) == 1,
                   VideoSubtitleAudioReview.occurrences(of: patch.edit.replacement, in: before) == 0,
-                  VideoSubtitleAudioReview.occurrences(of: patch.edit.replacement, in: after) == 0 else { return nil }
+                  VideoSubtitleAudioReview.occurrences(of: patch.edit.replacement, in: after) == 0 else {
+                return .rejected(.ambiguousAudioCandidate, suspect)
+            }
         }
         let meaningOnly = patch.edit.scope == .meaning
-        return .init(original: meaningOnly ? "" : patch.edit.original,
-                     replacement: meaningOnly ? patch.edit.original : patch.edit.replacement,
-                     start: suspect.start, end: suspect.end)
+        return .available(.init(original: meaningOnly ? "" : patch.edit.original,
+                                replacement: meaningOnly ? patch.edit.original : patch.edit.replacement,
+                                start: suspect.start, end: suspect.end))
     }
 
     private static func alignedWordPositions(for cue: VideoSubtitleCue) -> [(offsets: Range<Int>, word: VideoSubtitleWord)] {
@@ -410,10 +473,12 @@ public enum VideoSubtitleReviewPipeline {
         document initial: VideoSubtitleDocument,
         mode: VideoSubtitleReviewMode = .standard,
         isolation: isolated (any Actor)? = #isolation,
+        recordDiagnostics: Bool = false,
         review: (VideoSubtitleReviewBatch) async throws -> String,
         audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)? = nil,
         translate: (VideoSubtitleTranslationContext) async throws -> String,
-        commit: (VideoSubtitleDocument) async throws -> Void
+        commit: (VideoSubtitleDocument) async throws -> Void,
+        diagnostic: ((VideoSubtitleReviewDiagnostic) -> Void)? = nil
     ) async throws {
         guard initial.completed, initial.audioProgress?.isRecognitionComplete != false, !initial.cues.isEmpty else {
             throw VideoSubtitleReviewError.incompleteCaptions
@@ -423,6 +488,9 @@ public enum VideoSubtitleReviewPipeline {
         var start = checkpoint?.nextCue ?? 0
         var corrected = checkpoint?.correctedCues ?? 0
         var unconfirmed = checkpoint?.unconfirmedEdits ?? 0
+        let report = mode == .advanced ? diagnostic : nil
+        var savedDiagnostics: [VideoSubtitleReviewDiagnostic]? = mode == .advanced && recordDiagnostics
+            ? checkpoint?.diagnostics ?? [] : nil
         let savedTitle = initial.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = savedTitle == initial.videoID ? "" : String(savedTitle.prefix(512))
         guard (0...document.cues.count).contains(start), (0...start).contains(corrected) else {
@@ -434,7 +502,14 @@ public enum VideoSubtitleReviewPipeline {
             let batch = VideoSubtitleReviewBatch(cues: document.cues, at: start, title: title, mode: mode)
             let response = try await review(batch)
             try Task.checkCancellation()
-            let changes = try await batch.changes(from: response, in: document.cues, audioEvidence: audioEvidence)
+            var batchDiagnostics: [VideoSubtitleReviewDiagnostic] = []
+            let capture: ((VideoSubtitleReviewDiagnostic) -> Void)? = savedDiagnostics == nil ? report : { event in
+                batchDiagnostics.append(event)
+                report?(event)
+            }
+            let changes = try await batch.changes(from: response, in: document.cues,
+                                                 audioEvidence: audioEvidence, diagnostic: capture)
+            let originalCues = capture == nil ? nil : Array(document.cues[batch.targets])
             unconfirmed += changes.unconfirmedEdits
             for (index, correction) in changes.sources {
                 document.cues[index].source = correction.text
@@ -454,13 +529,25 @@ public enum VideoSubtitleReviewPipeline {
                 guard !translation.isEmpty else { throw VideoSubtitleReviewError.emptyTranslation }
                 if changes.sources[index] != nil || translation != document.cues[index].translation { corrected += 1 }
                 document.cues[index].translation = translation
+                capture?(.init(cueID: document.cues[index].id, outcome: .retranslated))
             }
             try Task.checkCancellation()
+            let committed: [VideoSubtitleReviewDiagnostic] = originalCues.map { originals in
+                zip(batch.targets, originals).map { index, originalCue in
+                    let cue = document.cues[index]
+                    return VideoSubtitleReviewDiagnostic(cueID: cue.id, outcome: .committed(
+                        sourceChanged: cue.source != originalCue.source,
+                        translationChanged: cue.translation != originalCue.translation))
+                }
+            } ?? []
+            savedDiagnostics?.append(contentsOf: batchDiagnostics)
+            savedDiagnostics?.append(contentsOf: committed)
             start = batch.targets.upperBound
             document.reviewProgress = .init(nextCue: start, correctedCues: corrected, mode: mode,
-                unconfirmedEdits: unconfirmed > 0 ? unconfirmed : nil)
+                unconfirmedEdits: unconfirmed > 0 ? unconfirmed : nil, diagnostics: savedDiagnostics)
             document.updatedAt = Date()
             try await commit(document)
+            if let report { committed.forEach(report) }
         }
     }
 }

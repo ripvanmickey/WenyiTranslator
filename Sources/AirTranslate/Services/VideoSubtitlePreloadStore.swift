@@ -122,6 +122,7 @@ final class VideoSubtitlePreloadStore {
     var error: String?
     var isPreparing = false
     private(set) var isReviewingSource = false
+    private var reviewRestartPending = false
     private(set) var isClearingCache = false
     var progress = 0.0
     var document: VideoSubtitleDocument?
@@ -278,11 +279,15 @@ final class VideoSubtitlePreloadStore {
     var showsGeminiConfiguration: Bool { input == .gemini }
     var showsOpenAIConfiguration: Bool { input == .openAI || translator == .openAI }
 
-    var canReviewSource: Bool {
+    var canReviewSource: Bool { canRunSourceReview(restarting: false) }
+    var canRerunAdvancedReview: Bool { canRunSourceReview(restarting: true) }
+
+    private func canRunSourceReview(restarting: Bool) -> Bool {
         guard input.requiresAudioRecognition, !isPreparing, !isReviewingSource, !isClearingCache, hasMatchingDocument,
               let document, document.completed, document.audioProgress?.isRecognitionComplete != false,
               !document.cues.isEmpty else { return false }
-        return sourceReviewCheckpoint?.nextCue != document.cues.count
+        let reviewComplete = sourceReviewCheckpoint?.nextCue == document.cues.count
+        return restarting ? sourceReviewMode == .advanced && reviewComplete : !reviewComplete
     }
 
     var sourceReviewCheckpoint: VideoSubtitleReviewProgress? { document?.reviewCheckpoint(for: sourceReviewMode) }
@@ -291,7 +296,7 @@ final class VideoSubtitlePreloadStore {
         guard hasMatchingDocument, let document else { return nil }
         let count = document.cues.count
         let checkpoint = sourceReviewCheckpoint
-        let reviewed = checkpoint?.nextCue ?? 0
+        let reviewed = reviewRestartPending ? 0 : (checkpoint?.nextCue ?? 0)
         if isReviewingSource {
             if sourceReviewMode == .advanced {
                 return AppText.ui("Astra 正在审查原文和译文（\(reviewed) / \(count) 段）…",
@@ -598,9 +603,12 @@ final class VideoSubtitlePreloadStore {
     }
 
     func reviewSource() { _ = startSourceReview(reusing: nil, directory: nil) }
+    func rerunAdvancedReview() { _ = startSourceReview(reusing: nil, directory: nil, restarting: true) }
 
-    private func startSourceReview(reusing preparedAudio: URL?, directory preparedDirectory: URL?) -> Bool {
-        guard canReviewSource, var original = document, let video = try? YouTubeVideoReference(videoURL) else { return false }
+    private func startSourceReview(reusing preparedAudio: URL?, directory preparedDirectory: URL?, restarting: Bool = false) -> Bool {
+        guard canRunSourceReview(restarting: restarting), var original = document,
+              let video = try? YouTubeVideoReference(videoURL) else { return false }
+        if restarting { original.reviewProgress = nil }
         let savedTitle = original.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if savedTitle.isEmpty || savedTitle == original.videoID,
            let title = browserVideoTitle(for: original.videoID) { original.title = title }
@@ -611,12 +619,17 @@ final class VideoSubtitlePreloadStore {
         let selection = cacheSelectionKey
         let token = UUID(); generation = token
         error = nil; isReviewingSource = true
+        reviewRestartPending = restarting
         preparation = Task {
             var reviewDirectory = preparedDirectory
             var reviewFile = preparedAudio
             defer {
                 if let reviewDirectory { try? FileManager.default.removeItem(at: reviewDirectory) }
-                if generation == token { isReviewingSource = false; preparation = nil }
+                if generation == token {
+                    reviewRestartPending = false
+                    isReviewingSource = false
+                    preparation = nil
+                }
             }
             @MainActor func checkSelection() throws {
                 try Task.checkCancellation()
@@ -644,7 +657,7 @@ final class VideoSubtitlePreloadStore {
                 } else {
                     textKey = try await Task.detached { try model.readAPIKey() }.value
                 }
-                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode) { batch in
+                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode, recordDiagnostics: mode == .advanced) { batch in
                     try checkSelection()
                     if let astraKey {
                         return try await self.reviewService.reviewAdvancedVideoSubtitles(
@@ -677,6 +690,7 @@ final class VideoSubtitlePreloadStore {
                     try await self.cache.save(corrected)
                     guard self.generation == token, self.cacheSelectionKey == selection else { throw CancellationError() }
                     self.document = corrected
+                    self.reviewRestartPending = false
                     self.refreshCue()
                 }
             } catch {

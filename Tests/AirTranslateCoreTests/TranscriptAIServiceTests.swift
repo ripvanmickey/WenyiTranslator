@@ -321,7 +321,9 @@ struct TranscriptAIServiceTests {
         #expect(TranscriptAIMock.calls == 3)
         #expect(clips == [.init(start: 0, end: 8)])
         let updated = try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "nemotron")
-        #expect(updated?.reviewProgress == .init(nextCue: 2, correctedCues: 2, mode: .advanced))
+        #expect(updated?.reviewProgress?.nextCue == 2)
+        #expect(updated?.reviewProgress?.correctedCues == 2)
+        #expect(updated?.reviewProgress?.mode == .advanced)
         #expect(updated?.cues[0].source == "BMWを試乗しました。 足が気になります。")
         #expect(updated?.cues[0].translation == "试驾了宝马。让我在意的是它的悬架。")
         var expectedSecondCue = initial.cues[1]
@@ -402,7 +404,10 @@ struct TranscriptAIServiceTests {
             #expect(updated.cues[0] == .init(id: 0, start: 30, end: 32,
                 source: "BMWを試乗しました。", translation: "试驾了宝马。"))
             #expect(updated.cues.dropFirst() == initial.cues.dropFirst())
-            #expect(updated.reviewProgress == .init(nextCue: 3, correctedCues: 1, mode: .advanced, unconfirmedEdits: 1))
+            #expect(updated.reviewProgress?.nextCue == 3)
+            #expect(updated.reviewProgress?.correctedCues == 1)
+            #expect(updated.reviewProgress?.unconfirmedEdits == 1)
+            #expect(updated.reviewProgress?.diagnostics?.filter { $0.outcome == .audioRejected }.count == 1)
         }
     }
 
@@ -449,6 +454,63 @@ struct TranscriptAIServiceTests {
         #expect(TranscriptAIMock.calls == 0)
     }
 
+    @Test @MainActor func completedAdvancedReviewRerunsWithoutDiscardingSavedCaptions() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "M7lc1UVf-VE"
+        let cue = VideoSubtitleCue(id: 1, start: 1, end: 3,
+            source: "保存済みの字幕です。", translation: "这是已保存的字幕。")
+        let oldProgress = VideoSubtitleReviewProgress(nextCue: 1, correctedCues: 1, mode: .advanced)
+        let document = VideoSubtitleDocument(videoID: videoID, title: "Cached review fixture",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: [cue], completed: true, reviewProgress: oldProgress)
+        try await cache.save(document)
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" })
+        model.input = .nemotron
+        model.sourceReviewMode = .advanced
+        model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+        await model.restoreCachedSelection()
+        #expect(!model.canReviewSource)
+        #expect(model.canRerunAdvancedReview)
+        model.reviewSource()
+        #expect(!model.isReviewingSource)
+
+        for shouldFail in [true, false] {
+            TranscriptAIMock.handler = { request in
+                let payload = try advancedReviewPayload(request)
+                let lines = try #require(payload["lines"] as? [[String: Any]])
+                #expect(lines.first?["text"] as? String == cue.source)
+                #expect(lines.first?["editable"] as? Bool == true)
+                return shouldFail ? (503, Data()) : (200, try openAICompletion(#"{"corrections":[]}"#))
+            }
+            model.rerunAdvancedReview()
+            #expect(model.isReviewingSource)
+            #expect(model.document?.cues == [cue])
+            #expect(model.document?.reviewProgress == oldProgress)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while model.isReviewingSource {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let stored = try #require(try await cache.load(videoID: videoID, source: "ja-JP",
+                target: "zh-CN", provider: "index", input: "nemotron"))
+            #expect(stored.cues == [cue])
+            if shouldFail {
+                #expect(stored.reviewProgress == oldProgress)
+                #expect(model.error != nil)
+            } else {
+                #expect(model.error == nil)
+                #expect(stored.reviewProgress?.nextCue == 1)
+                #expect(stored.reviewProgress?.correctedCues == 0)
+                #expect(stored.reviewProgress?.diagnostics?.map(\.outcome) == [
+                    .noProposal, .committed(sourceChanged: false, translationChanged: false)
+                ])
+            }
+        }
+        #expect(TranscriptAIMock.calls == 2)
+    }
+
     @Test func advancedReviewRelistensWhenNearbyEvidenceIsTheExactTwoCharacterTerm() async throws {
         let cue = VideoSubtitleCue(id: 1, start: 1, end: 3,
             source: "ブドウは前輪で行います。", translation: "用前轮处理葡萄。")
@@ -471,8 +533,9 @@ struct TranscriptAIServiceTests {
             let shouldCorrect = testCase.audio == correctedSource
             var clips: [VideoAudioRange] = []
             var retranslations: [String] = []
+            var diagnostics: [VideoSubtitleReviewDiagnostic] = []
             var updated: VideoSubtitleDocument?
-            try await VideoSubtitleReviewPipeline.run(document: document, mode: testCase.mode) { _ in
+            try await VideoSubtitleReviewPipeline.run(document: document, mode: testCase.mode, recordDiagnostics: true) { _ in
                 """
                 {"corrections":[{"index":0,"original":"ブドウ","replacement":"駆動",
                   "evidenceIndex":\(testCase.evidenceIndex),"evidence":"\(testCase.evidence)","scope":"term"}]}
@@ -487,6 +550,8 @@ struct TranscriptAIServiceTests {
                 return correctedTranslation
             } commit: {
                 updated = $0
+            } diagnostic: {
+                diagnostics.append($0)
             }
 
             #expect(clips == (testCase.audio == nil ? [] : [.init(start: cue.start, end: cue.end)]))
@@ -498,6 +563,22 @@ struct TranscriptAIServiceTests {
             }
             #expect(updated?.cues == [expected, neighbor])
             #expect(updated?.reviewProgress?.unconfirmedEdits == (testCase.audio != nil && !shouldCorrect ? 1 : nil))
+            if testCase.mode == .standard {
+                #expect(diagnostics.isEmpty)
+                #expect(updated?.reviewProgress?.diagnostics == nil)
+            } else {
+                #expect(updated?.reviewProgress?.diagnostics == diagnostics)
+                let cueDiagnostics = diagnostics.filter { $0.cueID == cue.id }
+                var outcomes: [VideoSubtitleReviewDiagnostic.Outcome] = [.invalidProposal]
+                if shouldCorrect { outcomes = [.audioAccepted, .retranslated] }
+                else if testCase.audio != nil { outcomes = [.audioRejected] }
+                outcomes.append(.committed(sourceChanged: shouldCorrect, translationChanged: shouldCorrect))
+                #expect(cueDiagnostics.map(\.outcome) == outcomes)
+                #expect(cueDiagnostics.compactMap(\.audioRange) == clips)
+                #expect(diagnostics.filter { $0.cueID == neighbor.id }.map(\.outcome) == [
+                    .noProposal, .committed(sourceChanged: false, translationChanged: false)
+                ])
+            }
         }
     }
 

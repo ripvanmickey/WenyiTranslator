@@ -238,14 +238,22 @@ struct VideoSubtitlePreloadView: View {
             }
             if model.isReviewingSource {
                 Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }
-            } else if model.canReviewSource {
-                let title = model.sourceReviewCheckpoint != nil
-                    ? AppText.ui("继续校对", "Continue review", "校正を再開")
-                    : model.sourceReviewMode == .advanced
-                        ? AppText.ui("开始逐句审查", "Review sentence by sentence", "文ごとに確認")
-                        : AppText.ui("校对原文", "Review original", "原文を校正")
-                Button(title, systemImage: "sparkles") { model.reviewSource() }
-                    .accessibilityIdentifier("mediaReviewSource")
+            } else if model.canReviewSource || model.canRerunAdvancedReview {
+                let canRerun = model.canRerunAdvancedReview
+                let title = if canRerun {
+                    AppText.ui("重新逐句审查", "Review Every Sentence Again", "文ごとに再確認")
+                } else if model.sourceReviewCheckpoint != nil {
+                    AppText.ui("继续校对", "Continue review", "校正を再開")
+                } else if model.sourceReviewMode == .advanced {
+                    AppText.ui("开始逐句审查", "Review sentence by sentence", "文ごとに確認")
+                } else {
+                    AppText.ui("校对原文", "Review original", "原文を校正")
+                }
+                Button(title, systemImage: "sparkles") {
+                    if canRerun { model.rerunAdvancedReview() }
+                    else { model.reviewSource() }
+                }
+                .accessibilityIdentifier("mediaReviewSource")
             }
             if let summary = model.sourceReviewSummary { note(summary) }
         }
