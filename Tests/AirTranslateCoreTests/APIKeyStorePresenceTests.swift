@@ -14,6 +14,22 @@ struct APIKeyStorePresenceTests {
     }
 
     @Test
+    func openAIReadAllowsAuthenticationUIOnlyWhenRequested() {
+        let quiet = OpenAIAPIKeyStore.readQuery(allowsInteraction: false)
+        let interactive = OpenAIAPIKeyStore.readQuery(allowsInteraction: true)
+
+        for query in [quiet, interactive] {
+            #expect(query[kSecClass as String] as? String == kSecClassGenericPassword as String)
+            #expect(query[kSecAttrService as String] as? String == "AirTranslate.OpenAI")
+            #expect(query[kSecAttrAccount as String] as? String == "OPENAI_API_KEY")
+            #expect(query[kSecReturnData as String] as? Bool == true)
+            #expect(query[kSecMatchLimit as String] as? String == kSecMatchLimitOne as String)
+        }
+        #expect(quiet[kSecUseAuthenticationUI as String] as? String == kSecUseAuthenticationUIFail as String)
+        #expect(interactive[kSecUseAuthenticationUI as String] == nil)
+    }
+
+    @Test
     func geminiPresenceCheckDoesNotReadSecretDataOrAllowAuthenticationUI() {
         verifyPresenceQuery(
             GeminiAPIKeyStore.presenceQuery(),

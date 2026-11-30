@@ -15,6 +15,7 @@ struct ProviderCredentialRow<Configuration: View>: View {
     var requiresAPIKey = true
     @Binding var isExpanded: Bool
     var readKey: () throws -> String? = { nil }
+    var authorizeKey: (@Sendable () throws -> Bool)? = nil
     let saveKey: (String) throws -> Void
     let removeKey: () throws -> Void
     @ViewBuilder let configuration: Configuration
@@ -25,6 +26,7 @@ struct ProviderCredentialRow<Configuration: View>: View {
     @State private var hasError = false
     @State private var showsRemovalConfirmation = false
     @State private var showsDetails = false
+    @State private var isAuthorizing = false
     @FocusState private var isKeyFocused: Bool
 
     private var status: String {
@@ -115,6 +117,12 @@ struct ProviderCredentialRow<Configuration: View>: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if requiresAPIKey {
                         keyEditor
+                        if hasKey, let authorizeKey {
+                            Button(AppText.ui("授权访问", "Authorize Access", "アクセスを許可")) {
+                                authorizeSavedKey(using: authorizeKey)
+                            }
+                            .disabled(isLocked || isAuthorizing)
+                        }
                         if let revealedKey {
                             Text(revealedKey)
                                 .font(.callout)
@@ -235,7 +243,7 @@ struct ProviderCredentialRow<Configuration: View>: View {
     }
 
     private func toggleSavedKey() {
-        guard !isLocked else { return }
+        guard !isLocked, !isAuthorizing else { return }
         if revealedKey != nil {
             revealedKey = nil
             return
@@ -247,6 +255,23 @@ struct ProviderCredentialRow<Configuration: View>: View {
         } catch {
             hasError = true
             feedback = error.localizedDescription
+        }
+    }
+
+    private func authorizeSavedKey(using authorize: @escaping @Sendable () throws -> Bool) {
+        isAuthorizing = true
+        Task { @MainActor in
+            defer { isAuthorizing = false }
+            do {
+                let authorized = try await Task.detached(priority: .userInitiated, operation: authorize).value
+                hasError = !authorized
+                feedback = authorized
+                    ? AppText.ui("已授权访问 OpenAI 密钥", "OpenAI key access authorized", "OpenAI キーへのアクセスを許可しました")
+                    : CredentialsCopy.keyNeeded
+            } catch {
+                hasError = true
+                feedback = error.localizedDescription
+            }
         }
     }
 

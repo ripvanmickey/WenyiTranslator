@@ -45,6 +45,7 @@ struct APIKeySettingsView: View {
                             set: { expandedProvider = $0 ? provider : nil }
                         ),
                         readKey: { try read(provider) },
+                        authorizeKey: provider == .openAI ? { try OpenAIAPIKeyStore.authorizeAPIKey()?.isEmpty == false } : nil,
                         saveKey: { try save($0, for: provider) },
                         removeKey: { try remove(provider) }
                     ) {
@@ -223,7 +224,7 @@ struct APIKeySettingsView: View {
     private func read(_ provider: CredentialProvider) throws -> String? {
         switch provider {
         case .indexOnline: nil
-        case .openAI: try OpenAIAPIKeyStore.readAPIKey(retryAfterFailure: true)
+        case .openAI: try OpenAIAPIKeyStore.authorizeAPIKey()
         case .gemini: try GeminiAPIKeyStore.readAPIKey()
         case .cloudflare: try CloudflareAPIKeyStore.readAPIKey(retryAfterFailure: true)
         case .meta: try MetaAPIKeyStore.readAPIKey()

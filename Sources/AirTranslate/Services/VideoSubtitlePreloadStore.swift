@@ -158,7 +158,7 @@ final class VideoSubtitlePreloadStore {
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
          browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared,
-         advancedReviewKey: @escaping @Sendable () throws -> String? = { try OpenAIAPIKeyStore.readAPIKey(retryAfterFailure: true) },
+         advancedReviewKey: @escaping @Sendable () throws -> String? = { try OpenAIAPIKeyStore.readAPIKey() },
          reviewAudio: AudioReviewEvidence? = nil) {
         self.connection = connection
         self.cache = cache
@@ -502,7 +502,7 @@ final class VideoSubtitlePreloadStore {
                     guard captionSession?.hasCloudflareAPIKey == true else { throw CloudflareTranslationError.missingKey }
                 }
                 if selectedInput == .openAI || provider == .openAI {
-                    let key = try await Task.detached { try OpenAIAPIKeyStore.readAPIKey(retryAfterFailure: true) }.value
+                    let key = try await Task.detached { try OpenAIAPIKeyStore.readAPIKey() }.value
                     guard key?.isEmpty == false else { throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 OpenAI。", "Configure OpenAI in Settings → API Keys first.", "先に「設定 → API キー」で OpenAI を設定してください。")) }
                 }
                 try Task.checkCancellation()

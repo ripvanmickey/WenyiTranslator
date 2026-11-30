@@ -56,6 +56,7 @@ enum CaptureStartRecoveryAction: Equatable {
             default: return .retry
             }
         }
+        if error is OpenAIAPIKeyStoreError { return .apiKeys }
         if let grokError = error as? GrokTranscriptionError, grokError == .missingKey { return .apiKeys }
         if let nariError = error as? NariTranscriptionError {
             switch nariError {
@@ -1821,10 +1822,9 @@ final class TranslationSessionStore {
                 try validatePipelineStart(generation: generation, configuration: configuration)
                 if configuration.openAITranslationModel.isEnabled || configuration.openAITranscriptionModel.isEnabled {
                     statusMessage = AppText.ui("正在读取 OpenAI 密钥…", "Reading the OpenAI key…", "OpenAI キーを読み取り中…")
-                    // Resolve authorization before starting audio capture. Translation requests
-                    // reuse the in-memory credential instead of prompting for each caption.
+                    // Check access without interrupting capture with a Keychain prompt.
                     try await Task.detached(priority: .userInitiated) {
-                        guard let key = try OpenAIAPIKeyStore.readAPIKey(retryAfterFailure: true), !key.isEmpty else {
+                        guard let key = try OpenAIAPIKeyStore.readAPIKey(), !key.isEmpty else {
                             throw OpenAITranslationError.missingAPIKey
                         }
                     }.value

@@ -12,17 +12,36 @@ enum OpenAIAPIKeyStore {
         return status == errSecSuccess
     }
 
-    static func readAPIKey(retryAfterFailure: Bool = false) throws -> String? {
-        try cache.read(retryAfterFailure: retryAfterFailure, using: readFromKeychain)
+    static func readAPIKey() throws -> String? {
+        try cache.read { try readFromKeychain(allowsInteraction: false) }
     }
 
-    private static func readFromKeychain() throws -> String? {
-        var query = baseQuery()
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
+    /// Called only when the user chooses to authorize or reveal the saved key.
+    static func authorizeAPIKey() throws -> String? {
+        try cache.read(retryAfterFailure: true) { try readFromKeychain(allowsInteraction: true) }
+    }
 
+    private static func readFromKeychain(allowsInteraction: Bool) throws -> String? {
+        let query = readQuery(allowsInteraction: allowsInteraction)
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status: OSStatus
+        if allowsInteraction {
+            status = SecItemCopyMatching(query as CFDictionary, &item)
+        } else {
+            // The legacy file-based Keychain can ignore the per-query UI option.
+            // Scope its process-level switch to this single, serialized read.
+            var previous = DarwinBoolean(false)
+            let currentStatus = SecKeychainGetUserInteractionAllowed(&previous)
+            guard currentStatus == errSecSuccess else {
+                throw OpenAIAPIKeyStoreError.keychainStatus(currentStatus)
+            }
+            let interactionStatus = SecKeychainSetUserInteractionAllowed(false)
+            guard interactionStatus == errSecSuccess else {
+                throw OpenAIAPIKeyStoreError.keychainStatus(interactionStatus)
+            }
+            defer { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+            status = SecItemCopyMatching(query as CFDictionary, &item)
+        }
         if status == errSecItemNotFound {
             return nil
         }
@@ -85,6 +104,16 @@ enum OpenAIAPIKeyStore {
         query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
         return query
     }
+
+    static func readQuery(allowsInteraction: Bool) -> [String: Any] {
+        var query = baseQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        if !allowsInteraction {
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        }
+        return query
+    }
 }
 
 enum OpenAIAPIKeyStoreError: LocalizedError {
@@ -101,9 +130,9 @@ enum OpenAIAPIKeyStoreError: LocalizedError {
         case let .keychainStatus(status):
             if status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed {
                 AppText.ui(
-                    "未能取得 OpenAI 密钥的钥匙串授权。请在设置 → API 密钥 → OpenAI 中查看或重新保存密钥，再开始聆听。",
-                    "OpenAI Keychain access was not granted. Show or save the key in Settings → API Keys → OpenAI, then start listening again.",
-                    "OpenAI キーのキーチェーン認証を取得できませんでした。「設定 → API キー → OpenAI」でキーを表示または保存してから、聞き取りを再開してください。"
+                    "请在「设置 → API 密钥 → OpenAI」点击「授权访问」。如果钥匙串提示，选择「始终允许」可为当前版本保留授权。",
+                    "Choose Authorize Access under Settings → API Keys → OpenAI. If Keychain asks, choose Always Allow to remember this version.",
+                    "「設定 → API キー → OpenAI」で「アクセスを許可」を選択してください。キーチェーンの確認で「常に許可」を選ぶと、このバージョンへの許可が保存されます。"
                 )
             } else {
                 AppText.openAIAPIKeychainFailed(status)
