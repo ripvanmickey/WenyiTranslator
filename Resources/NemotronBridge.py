@@ -11,7 +11,7 @@ def emit(value):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--runtime',required=True)
     parser.add_argument('--language', required=True)
-    parser.add_argument('--qwen-model', default='')
+    parser.add_argument('--qwen-model', default='', choices=('', 'Qwen/Qwen3-ASR-0.6B'))
     parser.add_argument('--vad-threshold', type=float)
     parser.add_argument('--vad-pause-ms', type=int)
     args = parser.parse_args()
@@ -30,7 +30,7 @@ def main():
     sys.path.insert(0,str(project))
     if managed:
         from ASRModels import state
-        key='qwen17' if '1.7B' in args.qwen_model else 'qwen06' if args.qwen_model else 'nemotron'
+        key='qwen06' if args.qwen_model else 'nemotron'
         if not state(root,key) or not state(root,'vad'):raise RuntimeError('模型文件不完整，请在设置中检查与补齐。')
     # Never let upstream progress messages corrupt the JSON stdout protocol.
     with contextlib.redirect_stdout(sys.stderr):
@@ -44,15 +44,13 @@ def main():
         if managed:
             config.VAD_MODEL=str(root/'models/vad/files')
         if args.qwen_model:
-            if args.qwen_model not in ('Qwen/Qwen3-ASR-1.7B','Qwen/Qwen3-ASR-0.6B'):
-                raise RuntimeError('不支持的 Qwen ASR 模型')
             config.QWEN_CHUNK_SIZE_SEC=1.0
             config.QWEN_MAX_CONTEXT_SEC=12.0
             config.QWEN_FINALIZATION_MODE='latency'
             config.QWEN_TWO_PASS=False
             config.RULE3_MIN_UTTERANCE_LENGTH=12.0
             from livecaption.asr_qwen import QwenRecognizer
-            rec=QwenRecognizer(str(root/('models/qwen17/files' if '1.7B' in args.qwen_model else 'models/qwen06/files')) if managed else args.qwen_model,args.language,diarize=False,word_diarize=False,log=lambda _:None)
+            rec=QwenRecognizer(str(root/'models/qwen06/files') if managed else args.qwen_model,args.language,diarize=False,word_diarize=False,log=lambda _:None)
         else:
             from livecaption.asr import Recognizer
             rec=Recognizer(str(root/'models/nemotron/files') if managed else 'mlx-community/nemotron-3.5-asr-streaming-0.6b',args.language,diarize=False,log=lambda _:None)

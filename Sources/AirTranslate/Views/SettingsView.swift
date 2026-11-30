@@ -91,7 +91,7 @@ struct SettingsView: View {
         // Present model management from the stable settings root, outside the
         // nested translation configuration/diagnostic sheet presenters.
         .sheet(isPresented: $showsSpeechModelManagement) {
-            WhisperRecognitionSettingsView(session: session, isOnlineIndex: false,
+            LocalRecognitionSettingsView(session: session, isOnlineIndex: false,
                 managementOnly: true, onManageModel: {})
         }
         .navigationSplitViewStyle(.balanced)
@@ -258,7 +258,7 @@ struct SettingsView: View {
                 }
                 if session.openAITranslationModel.usesTextTranslation {
                     if !session.isUsingGPTTranscriptionMode {
-                        WhisperRecognitionSettingsView(session: session, isOnlineIndex: false, onManageModel: { showsSpeechModelManagement = true })
+                        LocalRecognitionSettingsView(session: session, isOnlineIndex: false, onManageModel: { showsSpeechModelManagement = true })
                     }
                     SettingsValueRow(
                         title: AppText.ui("翻译模型", "Translation Model", "翻訳モデル"),
@@ -271,7 +271,7 @@ struct SettingsView: View {
             }
 
             if mode == .cloudflare {
-                WhisperRecognitionSettingsView(session: session, isOnlineIndex: false, onManageModel: { showsSpeechModelManagement = true })
+                LocalRecognitionSettingsView(session: session, isOnlineIndex: false, onManageModel: { showsSpeechModelManagement = true })
                 SettingsNoticeActionRow(text: CloudflareCopy.detail, systemImage: "cloud", actionTitle: CloudflareCopy.configure) {
                     session.requestAPIKeySettings(provider: .cloudflare)
                     selectedCategory.wrappedValue = .apiKeys

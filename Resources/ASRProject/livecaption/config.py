@@ -15,8 +15,6 @@ from __future__ import annotations
 ASR_MODELS: dict[str, tuple[str, str]] = {
     "nemotron-0.6b":      ("nemotron", "mlx-community/nemotron-3.5-asr-streaming-0.6b"),
     "nemotron-0.6b-8bit": ("nemotron", "mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit"),
-    "qwen3-1.7b":         ("qwen3", "Qwen/Qwen3-ASR-1.7B"),
-    "qwen3-1.7b-8bit":    ("qwen3", "Six666/mlx-qwen3-asr-1.7b-8bit"),
     "qwen3-0.6b":         ("qwen3", "Qwen/Qwen3-ASR-0.6B"),
     "qwen3-0.6b-8bit":    ("qwen3", "Six666/mlx-qwen3-asr-0.6b-8bit"),
 }
@@ -73,8 +71,7 @@ ASR_FINAL_ATT_CONTEXT = [56, 13]
 # The qwen3 engine's streaming path emits no token timestamps, so partials refresh per chunk
 # (~QWEN_CHUNK_SIZE_SEC) rather than per word and carry no live speaker label; diarization is
 # utterance-level by default (one speaker per sentence), upgraded to nemotron-style
-# mid-sentence split only when QWEN_WORD_DIARIZE is on (see below). fp16 1.7B ~4.7GB; the
-# qwen3-*-8bit aliases ~2.4GB / ~1.0GB.
+# mid-sentence split only when QWEN_WORD_DIARIZE is on (see below).
 QWEN_CHUNK_SIZE_SEC = 2.0  # rolling-decode chunk size ~= partial refresh granularity
 QWEN_MAX_CONTEXT_SEC = 30.0  # rolling context window (trimmed beyond this; linear cost)
 QWEN_FINALIZATION_MODE = "accuracy"  # "accuracy" (tail refine) | "latency"
@@ -82,7 +79,7 @@ QWEN_FINALIZATION_MODE = "accuracy"  # "accuracy" (tail refine) | "latency"
 # boundaries) and use that as the final + translation input -- fixes the spurious sentence
 # breaks the 2s-chunked rolling decode can insert mid-utterance. Partials still show the
 # streaming result; the inline diff highlights what the re-decode changed. Costs one full
-# re-decode per sentence (~0.5s at 0.6B, ~1.5s at 1.7B). Set False to skip.
+# re-decode per sentence. Set False to skip.
 QWEN_TWO_PASS = True
 # Word-level diarization for the qwen3 backend (parity with nemotron's mid-sentence speaker
 # split). The Qwen3-ASR decoder emits no token timestamps, so we get them from the separate

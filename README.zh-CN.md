@@ -54,7 +54,7 @@
 
 ### 本地识别与断句
 
-在「**设置 → 通用**」切到「**本体模型**」，可选 Nemotron 0.6B、Qwen3-ASR 或实验性的多人识别。点击识别引擎旁的齿轮进入模型管理，可下载、校验、导入或删除模型。Nemotron 和 Qwen3-ASR 使用语音活动检测（VAD）。Apple Speech 和 Apple 系统翻译需要 macOS 26 或以上。
+在「**设置 → 通用**」切到「**本体模型**」，可选 Nemotron 0.6B、供英语试用的 Qwen3-ASR 0.6B，以及实验性的多人识别。点击识别引擎旁的齿轮进入模型管理，可下载、校验、导入或删除模型。Nemotron 和 Qwen3-ASR 使用语音活动检测（VAD）。Apple Speech 和 Apple 系统翻译需要 macOS 26 或以上。
 
 ### LM Studio 本地翻译
 

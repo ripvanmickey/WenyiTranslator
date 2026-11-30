@@ -3,10 +3,6 @@
     "repo": "mlx-community/nemotron-3.5-asr-streaming-0.6b",
     "revision": "e550040c0478027ed679b2b6b0d055502c103663"
   },
-  "qwen17": {
-    "repo": "Qwen/Qwen3-ASR-1.7B",
-    "revision": "7278e1e70fe206f11671096ffdd38061171dd6e5"
-  },
   "qwen06": {
     "repo": "Qwen/Qwen3-ASR-0.6B",
     "revision": "5eb144179a02acc5e5ba31e748d22b0cf3e303b0"

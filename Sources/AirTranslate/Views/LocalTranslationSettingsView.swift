@@ -16,7 +16,7 @@ struct LocalTranslationSettingsView: View {
     private var locked: Bool { session.isRunning || session.isStarting || isWorking }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            WhisperRecognitionSettingsView(session: session, isOnlineIndex: isOnlineIndex, onManageModel: onManageSpeechModel)
+            LocalRecognitionSettingsView(session: session, isOnlineIndex: isOnlineIndex, onManageModel: onManageSpeechModel)
             if !isOnlineIndex {
                 SettingsControlRow(title: AppText.ui("本体模型 · 翻译引擎", "Local Mode · Translation Engine", "ローカルモード・翻訳エンジン"), detail: AppText.ui("先由选定的本地引擎识别语音，再选择译文的处理方式。", "The selected local engine recognizes speech. Choose how to translate it.", "選択したローカルエンジンで音声を認識します。翻訳方法を選んでください。"), systemImage: "character.bubble", controlBelowLabel: true) {
                     Picker(AppText.ui("翻译引擎", "Translation Engine", "翻訳エンジン"), selection: Binding(
@@ -73,12 +73,6 @@ struct LocalTranslationSettingsView: View {
                             if isOnlineIndex {
                                 Text(AppText.ui("语音在本机识别，待译字幕文字发送到哔哩哔哩。", "Speech is recognized on this Mac. Caption text is sent to Bilibili for translation.", "音声認識はこの Mac で行い、翻訳対象の字幕テキストは Bilibili に送信します。"))
                                     .font(.caption).foregroundStyle(.secondary)
-                                if session.localRecognitionEngine == "whisper" {
-                                    Text(AppText.ui("WhisperKit 模型在「本体模型」下载和管理。",
-                                        "Manage WhisperKit models in Local Mode.",
-                                        "WhisperKit モデルは「ローカルモード」で管理します。"))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
                             } else {
                                 Text(LocalTranslationAPIKeyStore.hasAPIKey() ? AppText.ui("本地服务密钥：已保存", "Local service key: Saved", "ローカルサービスのキー：保存済み") : AppText.ui("本地服务密钥：未配置（无认证）", "Local service key: None", "ローカルサービスのキー：未設定"))
                                     .font(.caption).foregroundStyle(.secondary)

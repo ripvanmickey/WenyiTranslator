@@ -106,6 +106,53 @@ struct ProcessingModePickerTests {
         }
     }
 
+    @Test func retiredWhisperKitSelectionsRestoreNemotron() throws {
+        for model in ["tiny", "base", "small"] {
+            try withSession(preferences: [
+                "whisperRecognitionEnabled": true,
+                "nemotronRecognitionEnabled": false,
+                "whisperModel": model,
+                "whisperModelFolder": "/old/WhisperKit",
+            ]) { session in
+                #expect(session.localRecognitionEngine == "nemotron")
+                #expect(session.usesManagedSpeechRecognition)
+                session.localRecognitionEngine = "whisper"
+                #expect(session.localRecognitionEngine == "nemotron")
+            }
+        }
+    }
+
+    @Test func restoresOnlySupportedLegacyQwenModel() throws {
+        for (previousModel, expectedEngine) in [
+            ("Qwen/Qwen3-ASR-1.7B", "nemotron"),
+            ("Qwen/Qwen3-ASR-0.6B", "qwen"),
+        ] {
+            try withSession(preferences: [
+                "whisperRecognitionEnabled": true,
+                "nemotronRecognitionEnabled": true,
+                "qwenASRModel": previousModel,
+                "openAITranslationModelID": "gpt-6-luna",
+            ]) { session in
+                #expect(session.localRecognitionEngine == expectedEngine)
+                #expect(session.openAITranslationModel == .gpt6Luna)
+                session.localRecognitionEngine = "qwen"
+                #expect(session.qwenASRModel == ManagedASRRuntime.qwenModelID)
+            }
+        }
+    }
+
+    @Test func savedEngineTakesPrecedenceOverLegacySwitches() throws {
+        try withSession(preferences: [
+            "localRecognitionEngine": "multitalker",
+            "whisperRecognitionEnabled": true,
+            "nemotronRecognitionEnabled": true,
+            "qwenASRModel": "Qwen/Qwen3-ASR-1.7B",
+        ]) { session in
+            #expect(session.localRecognitionEngine == "multitalker")
+            #expect(session.qwenASRModel.isEmpty)
+        }
+    }
+
     @Test func nemotronWithAppleTranslationRequiresTranslationAssetsOnly() throws {
         guard PlatformSupport.supportsAppleSpeech else { return }
         try withSession { session in

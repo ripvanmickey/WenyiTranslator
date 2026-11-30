@@ -141,6 +141,7 @@ private enum SettingsKey {
     static let savedTranscriptContentMode = "savedTranscriptContentMode"
     static let sessionDurationMode = "sessionDurationMode"
     static let audioOnlySystemCapture = "audioOnlySystemCapture"
+    static let localRecognitionEngine = "localRecognitionEngine"
     static let audioInputSource = "audioInputSource"
     static let selectedMicrophoneInputDeviceID = "selectedMicrophoneInputDeviceID"
     static let isAppleSourceAutoDetectionEnabled = "isAppleSourceAutoDetectionEnabled"
@@ -195,13 +196,20 @@ private struct PendingRecognizedCaption {
     let metadata: AppleSpeechRecognitionMetadata?
 }
 
+enum LocalRecognitionEngine: String {
+    case apple
+    case nemotron
+    case qwen
+    case multitalker
+
+    var qwenModelID: String {
+        self == .qwen ? ManagedASRRuntime.qwenModelID : ""
+    }
+}
+
 struct StartConfiguration: Equatable {
-    let whisperRecognitionEnabled: Bool
-    let whisperModelFolder: String
-    let nemotronRecognitionEnabled: Bool
-    let multitalkerRecognitionEnabled: Bool
+    let recognitionEngine: LocalRecognitionEngine
     let speechActivity: SpeechActivitySettings
-    let qwenASRModel: String
     let nemotronRuntimeFolder: String
     let audioOnlySystemCapture: Bool
     let audioInputSource: AudioInputSource
@@ -233,12 +241,8 @@ struct StartConfiguration: Equatable {
 
     init(
         audioInputSource: AudioInputSource,
-        whisperRecognitionEnabled: Bool = false,
-        whisperModelFolder: String = "",
-        nemotronRecognitionEnabled: Bool = false,
-        multitalkerRecognitionEnabled: Bool = false,
+        recognitionEngine: LocalRecognitionEngine = .apple,
         speechActivity: SpeechActivitySettings = .balanced,
-        qwenASRModel: String = "",
         nemotronRuntimeFolder: String = "",
         audioOnlySystemCapture: Bool = false,
         microphoneDeviceUniqueID: String?,
@@ -267,12 +271,8 @@ struct StartConfiguration: Equatable {
         appleTranslationOptions: AppleTranslationOptions = .init(),
         localTranslation: LocalTranslationConfiguration = .init()
     ) {
-        self.whisperRecognitionEnabled = whisperRecognitionEnabled
-        self.whisperModelFolder = whisperModelFolder
-        self.nemotronRecognitionEnabled = nemotronRecognitionEnabled
-        self.multitalkerRecognitionEnabled = multitalkerRecognitionEnabled
+        self.recognitionEngine = recognitionEngine
         self.speechActivity = speechActivity
-        self.qwenASRModel = qwenASRModel
         self.nemotronRuntimeFolder = nemotronRuntimeFolder
         self.audioOnlySystemCapture = audioOnlySystemCapture
         self.audioInputSource = audioInputSource
@@ -438,7 +438,7 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
     private struct Pipeline {
         let generation: UInt64
         let transcriber: LiveSpeechTranscriber
-        let whisperTranscriber: (any LocalSpeechTranscriber)?
+        let managedSpeechTranscriber: (any LocalSpeechTranscriber)?
         let openAITranscriber: OpenAIRealtimeTranscriber
         let geminiLiveTranslator: GeminiLiveTranslationService
         let azureMAITranscriber: AzureMAITranscriber
@@ -454,7 +454,7 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
     func publish(
         generation: UInt64,
         transcriber: LiveSpeechTranscriber,
-        whisperTranscriber: (any LocalSpeechTranscriber)? = nil,
+        managedSpeechTranscriber: (any LocalSpeechTranscriber)? = nil,
         openAITranscriber: OpenAIRealtimeTranscriber,
         geminiLiveTranslator: GeminiLiveTranslationService,
         metaVoiceTranscriber: MetaVoiceTranscribeService,
@@ -467,7 +467,7 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
         pipeline = Pipeline(
             generation: generation,
             transcriber: transcriber,
-            whisperTranscriber: whisperTranscriber,
+            managedSpeechTranscriber: managedSpeechTranscriber,
             openAITranscriber: openAITranscriber,
             geminiLiveTranslator: geminiLiveTranslator,
             azureMAITranscriber: azureMAITranscriber,
@@ -492,7 +492,7 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
 
         // clear() waits for any in-flight append to finish before the MainActor
         // stops or replaces these backends.
-        pipeline.whisperTranscriber?.append(sampleBuffer)
+        pipeline.managedSpeechTranscriber?.append(sampleBuffer)
         pipeline.transcriber.append(sampleBuffer)
         pipeline.openAITranscriber.append(sampleBuffer)
         pipeline.geminiLiveTranslator.append(sampleBuffer)
@@ -963,8 +963,8 @@ final class TranslationSessionStore {
             let p95 = sorted[min(sorted.count - 1, Int(ceil(Double(sorted.count) * 0.95)) - 1)]
             return String(format: "P50 %.0f ms · P95 %.0f ms · %d 个样本", median, p95, sorted.count)
         }
-        let whisperReport = whisperRecognitionEnabled ? "\n\n" + whisperTranscriber.diagnosticsSummary() : ""
-        return "识别引擎：\(recognitionEngineTitle)\n采集：\(audioOnlySystemCapture ? "纯音频 Tap" : "兼容方式")\n模型：\(localTranslation.activeModelID)\n语言：\(languageSummary)\n识别（音频帧末端→文字）：\(summary(readings.compactMap(\.recognitionMS)))\n排队：\(summary(readings.compactMap(\.queueMS)))\n翻译请求→首段译文：\(summary(readings.compactMap(\.translationFirstMS)))\n音频帧末端→首段译文：\(summary(readings.compactMap(\.frameToTranslationMS)))\n\n这是识别音频范围末端的时序估算，不是人工标注的句尾延迟。暂停、重启或切换模型后应清空再测。只保留最近 1000 条数字样本，不含音频、原文、译文或密钥。" + whisperReport
+        let recognitionReport = usesManagedSpeechRecognition ? "\n\n" + managedSpeechTranscriber.diagnosticsSummary() : ""
+        return "识别引擎：\(recognitionEngineTitle)\n采集：\(audioOnlySystemCapture ? "纯音频 Tap" : "兼容方式")\n模型：\(localTranslation.activeModelID)\n语言：\(languageSummary)\n识别（音频帧末端→文字）：\(summary(readings.compactMap(\.recognitionMS)))\n排队：\(summary(readings.compactMap(\.queueMS)))\n翻译请求→首段译文：\(summary(readings.compactMap(\.translationFirstMS)))\n音频帧末端→首段译文：\(summary(readings.compactMap(\.frameToTranslationMS)))\n\n这是识别音频范围末端的时序估算，不是人工标注的句尾延迟。暂停、重启或切换模型后应清空再测。只保留最近 1000 条数字样本，不含音频、原文、译文或密钥。" + recognitionReport
     }
 
     private var storedLocalTranslation = LocalTranslationConfiguration()
@@ -1113,7 +1113,7 @@ final class TranslationSessionStore {
         let engine = ProcessingEngine.current(for: self)
         if engine == .apple || engine == .indexOnline {
             if isTranscribeOnlyMode { return recognitionEngineTitle }
-            if whisperRecognitionEnabled && isUsingAppleTextTranslation {
+            if usesManagedSpeechRecognition && isUsingAppleTextTranslation {
                 let apple = AppText.ui("Apple 翻译", "Apple Translation", "Apple 翻訳")
                 return "\(recognitionEngineTitle) + \(apple)" + quality
             }
@@ -1231,44 +1231,35 @@ final class TranslationSessionStore {
             refreshModelAvailability()
         }
     }
-    var isPreparingWhisperModel = false
-    var whisperRecognitionEnabled = false { didSet { persistSelectedSettings(); captionLatencyReadings.removeAll() } }
-    var nemotronRecognitionEnabled = false { didSet { persistSelectedSettings(); captionLatencyReadings.removeAll() } }
-    var nemotronRuntimeFolder = NemotronSpeechTranscriber.defaultRuntimeFolder { didSet { persistSelectedSettings() } }
-    var multitalkerRecognitionEnabled = false { didSet { persistSelectedSettings(); captionLatencyReadings.removeAll() } }
-    var speechActivity = SpeechActivitySettings.balanced { didSet { persistSelectedSettings() } }
-    var qwenASRModel = "" { didSet { persistSelectedSettings(); captionLatencyReadings.removeAll() } }
-    var localRecognitionEngine: String {
-        get { multitalkerRecognitionEnabled && whisperRecognitionEnabled ? "multitalker" : !whisperRecognitionEnabled ? "apple" : (nemotronRecognitionEnabled ? (qwenASRModel.isEmpty ? "nemotron" : "qwen") : "whisper") }
-        set {
-            guard newValue != "apple" || PlatformSupport.supportsAppleSpeech else { return }
-            multitalkerRecognitionEnabled = newValue == "multitalker"
-            if newValue == "qwen" { if qwenASRModel.isEmpty { qwenASRModel = "Qwen/Qwen3-ASR-1.7B" } } else { qwenASRModel = "" }
-            nemotronRecognitionEnabled = newValue == "nemotron" || newValue == "qwen" || newValue == "multitalker"
-            whisperRecognitionEnabled = newValue != "apple"
-        }
-    }
-    private var whisperModelFolders: [String: String] = [:]
-    var whisperModel = "base" { didSet { persistSelectedSettings() } }
-    var whisperModelFolder: String {
-        get {
-            if let path = whisperModelFolders[whisperModel],
-               WhisperModelFiles.isUsable(folder: URL(fileURLWithPath: path), model: whisperModel) { return path }
-            let cached = WhisperModelFiles.defaultFolder(base: whisperModelsDirectory, model: whisperModel)
-            return WhisperModelFiles.isUsable(folder: cached, model: whisperModel) ? cached.path : ""
-        }
-        set {
-            if newValue.isEmpty { whisperModelFolders[whisperModel] = nil }
-            else if WhisperModelFiles.isUsable(folder: URL(fileURLWithPath: newValue), model: whisperModel) {
-                whisperModelFolders[whisperModel] = newValue
-            }
+    private var recognitionEngine: LocalRecognitionEngine = .nemotron {
+        didSet {
             persistSelectedSettings()
+            captionLatencyReadings.removeAll()
         }
     }
-    var recognitionEngineTitle: String { multitalkerRecognitionEnabled && whisperRecognitionEnabled ? AppText.ui("Multitalker Parakeet · 0.6B（段尾校正）", "Multitalker Parakeet · 0.6B (Segment-End Correction)", "Multitalker Parakeet · 0.6B（区間確定時に補正）") : !whisperRecognitionEnabled ? "Apple Speech" : (nemotronRecognitionEnabled ? (qwenASRModel.isEmpty ? "Nemotron 3.5 · 0.6B" : "Qwen3-ASR · " + (qwenASRModel.contains("1.7B") ? "1.7B" : "0.6B")) : "WhisperKit · \(whisperModel)") }
-    var whisperModelsDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AirTranslate/WhisperKit", isDirectory: true)
+    var nemotronRuntimeFolder = NemotronSpeechTranscriber.defaultRuntimeFolder { didSet { persistSelectedSettings() } }
+    var speechActivity = SpeechActivitySettings.balanced { didSet { persistSelectedSettings() } }
+    var qwenASRModel: String { recognitionEngine.qwenModelID }
+    var usesManagedSpeechRecognition: Bool { recognitionEngine != .apple }
+    var localRecognitionEngine: String {
+        get { recognitionEngine.rawValue }
+        set {
+            guard let engine = LocalRecognitionEngine(rawValue: newValue),
+                  engine != recognitionEngine,
+                  engine != .apple || PlatformSupport.supportsAppleSpeech else { return }
+            recognitionEngine = engine
+        }
+    }
+    var recognitionEngineTitle: String {
+        switch recognitionEngine {
+        case .apple: "Apple Speech"
+        case .nemotron: "Nemotron 3.5 · 0.6B"
+        case .qwen: "Qwen3-ASR · 0.6B"
+        case .multitalker:
+            AppText.ui("Multitalker Parakeet · 0.6B（段尾校正）",
+                       "Multitalker Parakeet · 0.6B (Segment-End Correction)",
+                       "Multitalker Parakeet · 0.6B（区間確定時に補正）")
+        }
     }
     var audioOnlySystemCapture = false {
         didSet { persistSelectedSettings() }
@@ -1337,7 +1328,7 @@ final class TranslationSessionStore {
     private let systemAudioCapture = SystemAudioCapture()
     private let microphoneAudioCapture = MicrophoneAudioCapture()
     @ObservationIgnored private var transcriber = LiveSpeechTranscriber()
-    @ObservationIgnored private var whisperTranscriber: any LocalSpeechTranscriber = WhisperKitSpeechTranscriber()
+    @ObservationIgnored private var managedSpeechTranscriber = NemotronSpeechTranscriber()
     @ObservationIgnored private let floatingCaptionLayoutCache = FloatingCaptionLayoutCache()
     @ObservationIgnored private var openAITranscriber = OpenAIRealtimeTranscriber()
     @ObservationIgnored var videoTranscriptionContext: (@MainActor () async -> VideoTranscriptionContext?)?
@@ -1662,12 +1653,12 @@ final class TranslationSessionStore {
             useGPTLiveTranslationMode()
         }
         if settingsDefaults.bool(forKey: "graniteRecognitionEnabled") {
-            if whisperRecognitionEnabled { localRecognitionEngine = "nemotron" }
+            if usesManagedSpeechRecognition { localRecognitionEngine = "nemotron" }
             settingsDefaults.removeObject(forKey: "graniteRecognitionEnabled")
         }
         if !PlatformSupport.supportsAudioTap { audioOnlySystemCapture = false }
         if !PlatformSupport.supportsAppleSpeech {
-            if !whisperRecognitionEnabled { localRecognitionEngine = "nemotron" }
+            if !usesManagedSpeechRecognition { localRecognitionEngine = "nemotron" }
             storedLocalTranslation.enabled = true
         }
         geminiSpeechOutput.onFailure = { [weak self] in
@@ -1733,8 +1724,8 @@ final class TranslationSessionStore {
         cancelSavedTitleGeneration()
         cancelTranscriptCleanup()
 
-        if whisperRecognitionEnabled && usesAppleSpeechTranscriber(for: currentStartConfiguration()) {
-            if multitalkerRecognitionEnabled && !sourceLanguage.id.lowercased().hasPrefix("en") {
+        if usesManagedSpeechRecognition && usesOnDeviceSpeechTranscriber(for: currentStartConfiguration()) {
+            if recognitionEngine == .multitalker && !sourceLanguage.id.lowercased().hasPrefix("en") {
                 presentCaptureStartFailure(
                     AppText.ui("Multitalker Parakeet 仅支持英语，请切换源语言或识别引擎。", "Multitalker Parakeet supports English only. Change the source language or engine.", "Multitalker Parakeet は英語のみ対応しています。原文の言語またはエンジンを変更してください。"),
                     recoveryAction: .generalSettings
@@ -1748,26 +1739,21 @@ final class TranslationSessionStore {
                 )
                 return
             }
-            guard !isPreparingWhisperModel, !ASRModelManager.shared.isBusy else {
+            guard !ASRModelManager.shared.isBusy else {
                 presentCaptureStartFailure(
                     AppText.ui("请等待模型操作完成，或先取消下载。", "Wait for the model operation to finish or cancel the download.", "モデルの処理が終わるまで待つか、ダウンロードをキャンセルしてください。"),
                     recoveryAction: .generalSettings
                 )
                 return
             }
-            if nemotronRecognitionEnabled {
-                do {
-                    if multitalkerRecognitionEnabled { try NemotronSpeechTranscriber.validateMultitalker(folder: nemotronRuntimeFolder) }
-                    else { try ManagedASRRuntime.validate(ManagedASRRuntime.modelID(qwen: qwenASRModel)) }
-                } catch {
-                    presentCaptureStartFailure(error.localizedDescription, recoveryAction: .generalSettings)
-                    return
+            do {
+                if recognitionEngine == .multitalker {
+                    try NemotronSpeechTranscriber.validateMultitalker(folder: nemotronRuntimeFolder)
+                } else {
+                    try ManagedASRRuntime.validate(ManagedASRRuntime.modelID(qwen: qwenASRModel))
                 }
-            } else if whisperModelFolder.isEmpty {
-                presentCaptureStartFailure(
-                    AppText.ui("请先在 General 的识别引擎设置中下载或选择 WhisperKit 模型。", "Download or choose a WhisperKit model in Settings → General.", "「設定 → 一般」で WhisperKit モデルをダウンロードするか選択してください。"),
-                    recoveryAction: .generalSettings
-                )
+            } catch {
+                presentCaptureStartFailure(error.localizedDescription, recoveryAction: .generalSettings)
                 return
             }
         }
@@ -1857,7 +1843,7 @@ final class TranslationSessionStore {
                 audioSamplePipelineRegistry.publish(
                     generation: generation,
                     transcriber: transcriber,
-                    whisperTranscriber: whisperTranscriber,
+                    managedSpeechTranscriber: managedSpeechTranscriber,
                     openAITranscriber: openAITranscriber,
                     geminiLiveTranslator: geminiLiveTranslator,
                     metaVoiceTranscriber: metaVoiceTranscriber,
@@ -2205,12 +2191,8 @@ final class TranslationSessionStore {
     private func currentStartConfiguration() -> StartConfiguration {
         StartConfiguration(
             audioInputSource: audioInputSource,
-            whisperRecognitionEnabled: whisperRecognitionEnabled,
-            whisperModelFolder: whisperModelFolder,
-            nemotronRecognitionEnabled: nemotronRecognitionEnabled,
-            multitalkerRecognitionEnabled: multitalkerRecognitionEnabled,
+            recognitionEngine: recognitionEngine,
             speechActivity: speechActivity,
-            qwenASRModel: qwenASRModel,
             nemotronRuntimeFolder: nemotronRuntimeFolder,
             audioOnlySystemCapture: audioOnlySystemCapture,
             microphoneDeviceUniqueID: selectedMicrophoneDevice.uniqueID,
@@ -2363,7 +2345,7 @@ final class TranslationSessionStore {
     }
 
     private var requiredLocalModelForStart: IntelligenceModel? {
-        if whisperRecognitionEnabled && usesAppleSpeechTranscriber(for: currentStartConfiguration()) {
+        if usesManagedSpeechRecognition && usesOnDeviceSpeechTranscriber(for: currentStartConfiguration()) {
             // This recognition engine needs no Apple speech assets. Apple text translation
             // still needs the language pack for the selected pair.
             return isUsingLocalTranslation || isTranscribeOnlyMode || openAITranslationModel.usesTextTranslation ? nil : .appleOnDevice
@@ -2653,7 +2635,7 @@ final class TranslationSessionStore {
     }
 
     var isUsingAppleSourceAutoDetection: Bool {
-        !whisperRecognitionEnabled && isAppleSourceAutoDetectionAvailable
+        !usesManagedSpeechRecognition && isAppleSourceAutoDetectionAvailable
             && isAppleSourceAutoDetectionEnabled
             && !openAITranscriptionModel.isEnabled
             && !openAITranslationModel.isEnabled
@@ -2773,7 +2755,7 @@ final class TranslationSessionStore {
         preferredOpenAIOutputMode = .translation
         openAITranscriptionModel = .off
         openAITranslationModel = .gpt6Luna
-        if !PlatformSupport.supportsAppleSpeech && !whisperRecognitionEnabled {
+        if !PlatformSupport.supportsAppleSpeech && !usesManagedSpeechRecognition {
             localRecognitionEngine = "nemotron"
         }
         restoreFloatingCaptionDisplayModeAfterTranscribeOnly()
@@ -3725,13 +3707,9 @@ final class TranslationSessionStore {
         configuration: StartConfiguration,
         generation: UInt64
     ) async throws {
-        if usesAppleSpeechTranscriber(for: configuration) {
-            if configuration.whisperRecognitionEnabled {
-                if configuration.nemotronRecognitionEnabled {
-                    try await startNemotronSpeechTranscriber(configuration: configuration, generation: generation)
-                } else {
-                    try await startWhisperSpeechTranscriber(configuration: configuration, generation: generation)
-                }
+        if usesOnDeviceSpeechTranscriber(for: configuration) {
+            if configuration.recognitionEngine != .apple {
+                try await startManagedSpeechTranscriber(configuration: configuration, generation: generation)
                 return
             }
             try await startAppleSpeechTranscriber(
@@ -3928,7 +3906,7 @@ final class TranslationSessionStore {
         }
     }
 
-    private func usesAppleSpeechTranscriber(for configuration: StartConfiguration) -> Bool {
+    private func usesOnDeviceSpeechTranscriber(for configuration: StartConfiguration) -> Bool {
         !configuration.openAITranscriptionModel.isEnabled
             && !configuration.geminiTranslationModel.isEnabled
             && !configuration.metaTranscriptionModel.isEnabled
@@ -3939,61 +3917,34 @@ final class TranslationSessionStore {
             && !configuration.openAITranslationModel.usesRealtimeAudioTranslation
     }
 
-    private func startNemotronSpeechTranscriber(configuration: StartConfiguration, generation: UInt64) async throws {
+    private func startManagedSpeechTranscriber(configuration: StartConfiguration, generation: UInt64) async throws {
         stopCaptioners()
-        let candidate = NemotronSpeechTranscriber(qwenModel: configuration.qwenASRModel, multitalker: configuration.multitalkerRecognitionEnabled, speechActivity: configuration.speechActivity)
+        let engine = configuration.recognitionEngine
+        let candidate = NemotronSpeechTranscriber(qwenModel: engine.qwenModelID,
+            multitalker: engine == .multitalker, speechActivity: configuration.speechActivity)
         let language = configuration.sourceLanguage
         do {
-            statusMessage = configuration.multitalkerRecognitionEnabled ? AppText.ui("正在加载 Multitalker Parakeet…", "Loading Multitalker Parakeet…", "Multitalker Parakeet を読み込み中…") : configuration.qwenASRModel.isEmpty ? AppText.ui("正在加载 Nemotron 本地识别模型…", "Loading the local Nemotron model…", "ローカルの Nemotron モデルを読み込み中…") : AppText.ui("正在加载 Qwen3-ASR 本地识别模型…", "Loading the local Qwen3-ASR model…", "ローカルの Qwen3-ASR モデルを読み込み中…")
+            statusMessage = AppText.ui("正在加载本地识别模型…", "Loading the local speech recognition model…",
+                                       "ローカルの音声認識モデルを読み込み中…")
             try await candidate.start(folder: configuration.nemotronRuntimeFolder, language: language,
                 update: { [weak self, weak candidate] text, metadata in
-                    guard let self, let candidate, candidate === self.whisperTranscriber,
+                    guard let self, let candidate, candidate === self.managedSpeechTranscriber,
                           self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning, !self.isPaused else { return }
                     self.enqueueRecognizedCaption(sourceText: text, recognizedLanguage: language, confidence: 0.8, metadata: metadata)
                 }, recovery: { [weak self, weak candidate] in
                     Task { @MainActor in
-                        guard let self, let candidate, candidate === self.whisperTranscriber,
+                        guard let self, let candidate, candidate === self.managedSpeechTranscriber,
                               self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning else { return }
                         self.showToast(AppText.ui("本地识别音频队列已恢复，较早的部分音频可能遗漏。", "The recognition queue recovered. Some earlier audio may have been missed.", "認識キューが復旧しました。以前の音声の一部が欠落している可能性があります。"))
                     }
                 }, failure: { [weak self, weak candidate] error in
                     Task { @MainActor in
-                        guard let self, let candidate, candidate === self.whisperTranscriber else { return }
+                        guard let self, let candidate, candidate === self.managedSpeechTranscriber else { return }
                         self.handleFatalPipelineError(error, generation: generation)
                     }
                 })
             try validatePipelineStart(generation: generation, configuration: configuration)
-            whisperTranscriber = candidate
-            activeCaptionerGeneration = generation
-        } catch { candidate.stop(); throw error }
-    }
-
-    private func startWhisperSpeechTranscriber(configuration: StartConfiguration, generation: UInt64) async throws {
-        stopCaptioners()
-        let candidate = WhisperKitSpeechTranscriber()
-        let language = configuration.sourceLanguage
-        do {
-            statusMessage = AppText.ui("正在加载 WhisperKit 模型（首次可能需要较长时间）…", "Loading WhisperKit. The first load may take a while…", "WhisperKit を読み込み中です。初回は時間がかかる場合があります…")
-            try await candidate.start(folder: configuration.whisperModelFolder, base: whisperModelsDirectory,
-                model: whisperModel, language: language, update: { [weak self, weak candidate] text, metadata in
-                        guard let self, let candidate, candidate === self.whisperTranscriber,
-                              self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning, !self.isPaused else { return }
-                        self.enqueueRecognizedCaption(sourceText: text, recognizedLanguage: language,
-                            confidence: 0.8, metadata: metadata)
-                }, recovery: { [weak self, weak candidate] in
-                    Task { @MainActor in
-                        guard let self, let candidate, candidate === self.whisperTranscriber,
-                              self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning, !self.isPaused else { return }
-                        self.showToast(AppText.ui("已跳过较早的待确认音频，继续实时识别；部分内容可能遗漏。", "Skipped older pending audio to resume live recognition. Some content may be missing.", "以前の未確定音声をスキップしてリアルタイム認識を再開しました。一部の内容が欠落している可能性があります。"))
-                    }
-                }, failure: { [weak self, weak candidate] error in
-                    Task { @MainActor in
-                        guard let self, let candidate, candidate === self.whisperTranscriber else { return }
-                        self.handleFatalPipelineError(error, generation: generation)
-                    }
-                })
-            try validatePipelineStart(generation: generation, configuration: configuration)
-            whisperTranscriber = candidate
+            managedSpeechTranscriber = candidate
             activeCaptionerGeneration = generation
         } catch { candidate.stop(); throw error }
     }
@@ -4072,7 +4023,7 @@ final class TranslationSessionStore {
         metaSessionRefreshTask?.cancel()
         metaSessionRefreshTask = nil
         audioSamplePipelineRegistry.clear()
-        whisperTranscriber.stop()
+        managedSpeechTranscriber.stop()
         activeCaptionerGeneration = nil
         openAITranscriber.onAudioTransportDegraded = nil
         geminiLiveTranslator.onAudioTransportDegraded = nil
@@ -4413,7 +4364,7 @@ final class TranslationSessionStore {
     }
 
     private func setCaptionersPaused(_ isPaused: Bool) {
-        whisperTranscriber.setPaused(isPaused)
+        managedSpeechTranscriber.setPaused(isPaused)
         transcriber.setPaused(isPaused)
         openAITranscriber.setPaused(isPaused)
         geminiLiveTranslator.setPaused(isPaused)
@@ -5234,23 +5185,14 @@ final class TranslationSessionStore {
            let durationMode = SessionDurationMode(rawValue: durationModeID) {
             sessionDurationMode = durationMode
         }
-        let hasSavedRecognitionEngine = defaults.object(forKey: "whisperRecognitionEnabled") != nil
-        whisperRecognitionEnabled = !hasSavedRecognitionEngine || defaults.bool(forKey: "whisperRecognitionEnabled")
-        multitalkerRecognitionEnabled = defaults.bool(forKey: "multitalkerRecognitionEnabled")
+        recognitionEngine = restoredRecognitionEngine(from: defaults)
         if let data = defaults.data(forKey: "speechActivity"),
            let settings = try? JSONDecoder().decode(SpeechActivitySettings.self, from: data) {
             speechActivity = settings.validated
         }
         contextualCaptionCorrectionEnabled = defaults.object(forKey: "contextualCaptionCorrectionEnabled") as? Bool ?? true
-        qwenASRModel = defaults.string(forKey: "qwenASRModel") ?? ""
-        nemotronRecognitionEnabled = !hasSavedRecognitionEngine || defaults.bool(forKey: "nemotronRecognitionEnabled")
-        if let folder = defaults.string(forKey: "nemotronRuntimeFolder"), !folder.isEmpty { nemotronRuntimeFolder = folder }
-        if let model = defaults.string(forKey: "whisperModel"), ["tiny", "base", "small"].contains(model) { whisperModel = model }
-        whisperModelFolders = defaults.dictionary(forKey: "whisperModelFolders") as? [String: String] ?? [:]
-        if let old = defaults.string(forKey: "whisperModelFolder"), !old.isEmpty,
-           let actual = WhisperModelFiles.identity(folder: URL(fileURLWithPath: old)),
-           whisperModelFolders[actual] == nil {
-            whisperModelFolders[actual] = old
+        if let folder = defaults.string(forKey: "nemotronRuntimeFolder"), !folder.isEmpty {
+            nemotronRuntimeFolder = folder
         }
         audioOnlySystemCapture = defaults.bool(forKey: SettingsKey.audioOnlySystemCapture)
         if let audioInputSourceID = defaults.string(forKey: SettingsKey.audioInputSource),
@@ -5356,6 +5298,24 @@ final class TranslationSessionStore {
         }
     }
 
+    private func restoredRecognitionEngine(from defaults: UserDefaults) -> LocalRecognitionEngine {
+        if let saved = defaults.string(forKey: SettingsKey.localRecognitionEngine) {
+            return LocalRecognitionEngine(rawValue: saved) ?? .nemotron
+        }
+
+        // Older builds stored independent switches for the selected local recognizer.
+        guard let usedExternalRecognizer = defaults.object(forKey: "whisperRecognitionEnabled") as? Bool else {
+            return .nemotron
+        }
+        if !usedExternalRecognizer { return .apple }
+        if defaults.bool(forKey: "multitalkerRecognitionEnabled") { return .multitalker }
+        if defaults.bool(forKey: "nemotronRecognitionEnabled"),
+           defaults.string(forKey: "qwenASRModel") == ManagedASRRuntime.qwenModelID {
+            return .qwen
+        }
+        return .nemotron
+    }
+
     private func persistSelectedSettings() {
         guard !isRestoringSelectedSettings else { return }
 
@@ -5425,16 +5385,10 @@ final class TranslationSessionStore {
         defaults.set(paragraphBreakSilenceInterval, forKey: SettingsKey.paragraphBreakSilenceInterval)
         defaults.set(savedTranscriptContentMode.id, forKey: SettingsKey.savedTranscriptContentMode)
         defaults.set(sessionDurationMode.id, forKey: SettingsKey.sessionDurationMode)
-        defaults.set(whisperRecognitionEnabled, forKey: "whisperRecognitionEnabled")
-        defaults.set(multitalkerRecognitionEnabled, forKey: "multitalkerRecognitionEnabled")
+        defaults.set(recognitionEngine.rawValue, forKey: SettingsKey.localRecognitionEngine)
         defaults.set(try? JSONEncoder().encode(speechActivity.validated), forKey: "speechActivity")
         defaults.set(contextualCaptionCorrectionEnabled, forKey: "contextualCaptionCorrectionEnabled")
-        defaults.set(qwenASRModel, forKey: "qwenASRModel")
-        defaults.set(nemotronRecognitionEnabled, forKey: "nemotronRecognitionEnabled")
         defaults.set(nemotronRuntimeFolder, forKey: "nemotronRuntimeFolder")
-        defaults.set(whisperModel, forKey: "whisperModel")
-        defaults.set(whisperModelFolder, forKey: "whisperModelFolder")
-        defaults.set(whisperModelFolders, forKey: "whisperModelFolders")
         defaults.set(audioOnlySystemCapture, forKey: SettingsKey.audioOnlySystemCapture)
         defaults.set(audioInputSource.id, forKey: SettingsKey.audioInputSource)
         defaults.set(selectedMicrophoneInputDeviceID, forKey: SettingsKey.selectedMicrophoneInputDeviceID)

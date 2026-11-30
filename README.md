@@ -54,7 +54,7 @@ New installations default to GPT-Live-Transcribe for live transcription. In **Or
 
 ### Local speech recognition and segmentation
 
-In **Settings → General → Local Mode**, choose Nemotron 0.6B, Qwen3-ASR, or experimental multi-speaker recognition. Use the gear next to the recognition engine to open model management for downloads, file verification, importing, and deletion. Nemotron and Qwen3-ASR use voice activity detection (VAD). Apple Speech and Apple system translation require macOS 26 or later.
+In **Settings → General → Local Mode**, choose Nemotron 0.6B, Qwen3-ASR 0.6B for English trials, or experimental multi-speaker recognition. Use the gear next to the recognition engine to open model management for downloads, file verification, importing, and deletion. Nemotron and Qwen3-ASR use voice activity detection (VAD). Apple Speech and Apple system translation require macOS 26 or later.
 
 ### Local translation with LM Studio
 

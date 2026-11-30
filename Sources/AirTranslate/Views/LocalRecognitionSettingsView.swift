@@ -1,7 +1,6 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-struct WhisperRecognitionSettingsView: View {
+struct LocalRecognitionSettingsView: View {
     @Bindable var session: TranslationSessionStore
     let isOnlineIndex: Bool
     var managementOnly = false
@@ -11,14 +10,10 @@ struct WhisperRecognitionSettingsView: View {
     @State private var confirmsDeletion = false
     private var managedID: String { session.localRecognitionEngine == "multitalker" ? "multitalker" : ManagedASRRuntime.modelID(qwen: session.qwenASRModel) }
     private var selectedManagedModel: ASRManagedModel { ASRManagedModel.all.first { $0.id == managedID } ?? ASRManagedModel.all[0] }
-    @State private var preparing = false
-    @State private var progress: Double = 0
-    @State private var message = ""
-    @State private var operation: Task<Void, Never>?
-    private var locked: Bool { session.isRunning || session.isStarting || preparing || manager.isBusy }
+    private var locked: Bool { session.isRunning || session.isStarting || manager.isBusy }
 
     private var usesManagedModel: Bool {
-        session.whisperRecognitionEnabled && session.nemotronRecognitionEnabled
+        session.usesManagedSpeechRecognition
     }
 
     private var modelManagementTitle: String {
@@ -31,8 +26,6 @@ struct WhisperRecognitionSettingsView: View {
             else { settingsContent }
         }
         .task { manager.refresh() }
-        .onChange(of: session.whisperModel) { _, _ in message = "" }
-        .onDisappear { operation?.cancel() }
     }
 
     @ViewBuilder
@@ -58,7 +51,6 @@ struct WhisperRecognitionSettingsView: View {
                         }
                     }
                     if usesManagedModel && !isOnlineIndex {
-                        qwenModelPicker
                         Text(selectedManagedModel.detail)
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -73,34 +65,7 @@ struct WhisperRecognitionSettingsView: View {
                     }
                 }
             }
-            if !isOnlineIndex && session.localRecognitionEngine == "whisper" {
-                VStack(alignment: .leading, spacing: 8) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack { whisperKitModelControls }
-                        VStack(alignment: .leading, spacing: 8) { whisperKitModelControls }
-                    }
-                    Text(session.whisperModelFolder.isEmpty ? AppText.ui("尚未准备模型。首次下载从 Hugging Face 获取模型和分词器，需要联网及磁盘空间；不会上传音频。", "The model is not ready. The first download retrieves the model and tokenizer from Hugging Face and requires internet access and disk space.", "モデルの準備ができていません。初回は Hugging Face からモデルとトークナイザーを取得するため、ネット接続と空き容量が必要です。") : AppText.ui("已配置：", "Configured: ", "設定済み：") + session.whisperModelFolder)
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    if preparing {
-                        ProgressView(value: progress)
-                        Button(AppText.ui("取消准备", "Cancel Preparation", "準備をキャンセル")) { operation?.cancel() }
-                    }
-                    if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled) }
-                }
-                .padding(.leading, settingsLabelIndent)
-            }
         }
-    }
-
-    @ViewBuilder
-    private var whisperKitModelControls: some View {
-        Picker(AppText.ui("识别模型", "Recognition Model", "認識モデル"), selection: $session.whisperModel) {
-            Text(AppText.ui("Tiny · 更轻量", "Tiny · Lightweight", "Tiny · 軽量")).tag("tiny")
-            Text(AppText.ui("Base · 均衡试用", "Base · Balanced Trial", "Base · バランス型")).tag("base")
-            Text(AppText.ui("Small · 更大模型", "Small · Larger Model", "Small · 大きめのモデル")).tag("small")
-        }.frame(width: 250).disabled(locked)
-        Button(session.whisperModelFolder.isEmpty ? AppText.ui("下载并准备模型", "Download and Prepare Model", "モデルをダウンロードして準備") : AppText.ui("验证并加载已有模型", "Verify and Load Existing Model", "既存モデルを確認して読み込む"), action: prepare).disabled(locked)
-        Button(AppText.ui("选择模型文件夹…", "Choose Model Folder…", "モデルフォルダを選択…"), action: chooseFolder).disabled(locked)
     }
 
     private var managedModelStatus: some View {
@@ -118,26 +83,13 @@ struct WhisperRecognitionSettingsView: View {
     private var recognitionEnginePicker: some View {
         Picker(AppText.ui("语音识别引擎", "Speech Recognition Engine", "音声認識エンジン"), selection: $session.localRecognitionEngine) {
             Label { Text(AppText.ui("Nemotron 3.5 · 0.6B（推荐）", "Nemotron 3.5 · 0.6B (Recommended)", "Nemotron 3.5 · 0.6B（推奨）")) } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia") }.tag("nemotron")
-            Label { Text(AppText.ui("Qwen3-ASR（英语试用）", "Qwen3-ASR (English Trial)", "Qwen3-ASR（英語の試用）")) } icon: { ProviderBrandIcon(provider: .qwen, size: 16, assetName: "qwen") }.tag("qwen")
+            Label { Text(AppText.ui("Qwen3-ASR · 0.6B（英语试用）", "Qwen3-ASR · 0.6B (English Trial)", "Qwen3-ASR · 0.6B（英語の試用）")) } icon: { ProviderBrandIcon(provider: .qwen, size: 16, assetName: "qwen") }.tag("qwen")
             if PlatformSupport.supportsAppleSpeech { Label { Text("Apple Speech") } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "apple") }.tag("apple") }
-            if session.localRecognitionEngine == "whisper" { Label { Text("WhisperKit") } icon: { ProviderBrandIcon(provider: .openAI, size: 16, assetName: "openai") }.tag("whisper") }
             Label { Text(AppText.ui("Multitalker Parakeet（实验）", "Multitalker Parakeet (Experimental)", "Multitalker Parakeet（実験的）")) } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia") }.tag("multitalker")
         }
         .pickerStyle(.menu)
         .labelsHidden()
         .disabled(locked)
-    }
-
-    @ViewBuilder
-    private var qwenModelPicker: some View {
-        if session.localRecognitionEngine == "qwen" {
-            Picker(AppText.ui("Qwen ASR 模型", "Qwen ASR Model", "Qwen ASR モデル"), selection: $session.qwenASRModel) {
-                Text(AppText.ui("1.7B · 英语试用", "1.7B · English Trial", "1.7B · 英語の試用")).tag("Qwen/Qwen3-ASR-1.7B")
-                Text(AppText.ui("0.6B · 轻量试用", "0.6B · Lightweight Trial", "0.6B · 軽量版の試用")).tag("Qwen/Qwen3-ASR-0.6B")
-            }
-            .pickerStyle(.menu)
-            .disabled(locked)
-        }
     }
 
     private var modelManagementSheet: some View {
@@ -169,7 +121,6 @@ struct WhisperRecognitionSettingsView: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                qwenModelPicker
             }
 
             if usesManagedModel {
@@ -259,35 +210,4 @@ struct WhisperRecognitionSettingsView: View {
         Task { await manager.importOld(id, folder: folder.path) }
     }
 
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = AppText.ui("请选择包含 AudioEncoder、TextDecoder 和 MelSpectrogram 的 WhisperKit Core ML 模型文件夹。LM Studio 的 MLX 模型不能用于此处。", "Choose a WhisperKit Core ML folder containing AudioEncoder, TextDecoder, and MelSpectrogram.", "AudioEncoder、TextDecoder、MelSpectrogram を含む WhisperKit Core ML モデルのフォルダを選択してください。")
-        if panel.runModal() == .OK, let folder = panel.url {
-            guard WhisperModelFiles.isUsable(folder: folder, model: session.whisperModel) else {
-                message = AppText.ui("该文件夹与当前模型不一致，或模型文件不完整。请选择对应模型文件夹，或下载并准备。", "This folder does not match the selected model or is missing files. Choose the correct folder or download the model.", "フォルダが選択したモデルに対応していないか、必要なファイルがありません。正しいフォルダを選ぶか、モデルをダウンロードしてください。"); return
-            }
-            session.whisperModelFolder = folder.path
-            message = AppText.ui("已选择文件夹；开始识别时会验证并加载，分词器首次准备仍可能需要联网。", "The folder is selected. The model will be verified and loaded when recognition starts. Initial tokenizer setup may need internet access.", "フォルダを選択しました。認識開始時にモデルを検証して読み込みます。初回のトークナイザー準備にはネット接続が必要な場合があります。")
-        }
-    }
-    private func prepare() {
-        let model = session.whisperModel
-        let base = session.whisperModelsDirectory
-        preparing = true; session.isPreparingWhisperModel = true; progress = 0; message = AppText.ui("正在下载并准备模型。首次 Core ML 加载可能较慢…", "Downloading and preparing the model. The first Core ML load may take a while…", "モデルをダウンロードして準備中です。Core ML の初回読み込みには時間がかかる場合があります…")
-        operation = Task { @MainActor in
-            defer { preparing = false; session.isPreparingWhisperModel = false }
-            do {
-                let folder = try await WhisperKitSpeechTranscriber.prepare(model: model, base: base) { value in
-                    Task { @MainActor in progress = value }
-                }
-                try Task.checkCancellation()
-                guard session.whisperModel == model else { return }
-                session.whisperModelFolder = folder
-                message = AppText.ui("模型及分词器准备完成，可以开始识别。", "The model and tokenizer are ready.", "モデルとトークナイザーの準備ができました。")
-            } catch is CancellationError { message = AppText.ui("已取消准备。", "Preparation cancelled.", "準備をキャンセルしました。") }
-            catch { message = AppText.ui("模型准备失败：", "Model preparation failed: ", "モデルの準備に失敗しました：") + error.localizedDescription }
-        }
-    }
 }

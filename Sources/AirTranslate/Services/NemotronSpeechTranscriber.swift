@@ -54,8 +54,8 @@ struct SpeechActivitySettings: Codable, Equatable, Sendable {
 }
 
 final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendable {
-    typealias Update = WhisperKitSpeechTranscriber.Update
-    typealias Failure = WhisperKitSpeechTranscriber.Failure
+    typealias Update = @MainActor @Sendable (String, AppleSpeechRecognitionMetadata) -> Void
+    typealias Failure = @Sendable (Error) -> Void
     private let lock = NSLock()
     private let writer = DispatchQueue(label: "Wenyi.Nemotron.input")
     private var process: Process?
@@ -105,10 +105,13 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
     func start(folder: String, language: LanguageOption, update: @escaping Update,
                recovery: (@Sendable () -> Void)?, failure: @escaping Failure) async throws {
         stop()
+        guard qwenModel.isEmpty || qwenModel == ManagedASRRuntime.qwenModelID else {
+            throw LocalSpeechRecognitionError(message: "不支持的 Qwen 识别模型。")
+        }
         try ManagedASRRuntime.validate(multitalker ? "multitalker" : ManagedASRRuntime.modelID(qwen: qwenModel), resourceRoot: resources, modelData: modelData)
         let script = resources.appendingPathComponent(multitalker ? "MultitalkerBridge.py" : "NemotronBridge.py")
         guard FileManager.default.fileExists(atPath: script.path) else {
-            throw WhisperKitSpeechTranscriber.Problem(message: "应用缺少 Nemotron 桥接组件，请重新解压安装。")
+            throw LocalSpeechRecognitionError(message: "应用缺少 Nemotron 桥接组件，请重新解压安装。")
         }
         let root = modelData
         let child = Process(); let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
@@ -184,7 +187,7 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         }
         guard state.0 != nil || state.1 != nil else { return }
         stop()
-        let error = WhisperKitSpeechTranscriber.Problem(message: message)
+        let error = LocalSpeechRecognitionError(message: message)
         state.0?.resume(throwing: error); state.1?(error)
     }
     private func receive(_ data: Data, token: UUID) {
@@ -240,7 +243,7 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         }
     }
     func append(_ sample: CMSampleBuffer) {
-        guard let values = WhisperKitSpeechTranscriber.floats(sample), !values.isEmpty else { return }
+        guard let values = LocalSpeechAudio.floatSamples(sample), !values.isEmpty else { return }
         let pcm = values.map { Int16(max(-32767, min(32767, ($0.isFinite ? $0 : 0) * 32767))) }
         let raw = pcm.withUnsafeBytes { Data($0) }
         var notice: (@Sendable () -> Void)?

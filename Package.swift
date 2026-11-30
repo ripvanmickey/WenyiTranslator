@@ -10,12 +10,12 @@ let package = Package(
     products: [
         .executable(name: "AirTranslate", targets: ["AirTranslate"])
     ],
-    dependencies: [.package(path: "Vendor/argmax-oss-swift-main"), .package(path: "Vendor/silero-vad-swift-main")],
+    dependencies: [.package(path: "Vendor/silero-vad-swift-main")],
     targets: [
         .target(name: "AirTranslateCore"),
         .executableTarget(
             name: "AirTranslate",
-            dependencies: ["AirTranslateCore", .product(name: "WhisperKit", package: "argmax-oss-swift-main"), .product(name: "SileroVAD", package: "silero-vad-swift-main")],
+            dependencies: ["AirTranslateCore", .product(name: "SileroVAD", package: "silero-vad-swift-main")],
             linkerSettings: [
                 .linkedFramework("AVFAudio"),
                 .linkedFramework("AudioToolbox"),

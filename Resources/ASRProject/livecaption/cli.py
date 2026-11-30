@@ -46,8 +46,6 @@ class ColorTheme(StrEnum):
 class AsrModel(StrEnum):
     nemotron_0_6b = "nemotron-0.6b"
     nemotron_0_6b_8bit = "nemotron-0.6b-8bit"
-    qwen3_1_7b = "qwen3-1.7b"
-    qwen3_1_7b_8bit = "qwen3-1.7b-8bit"
     qwen3_0_6b = "qwen3-0.6b"
     qwen3_0_6b_8bit = "qwen3-0.6b-8bit"
 
@@ -101,7 +99,7 @@ def main(
         _DEFAULT_ASR_MODEL, "--asr-model", metavar="MODEL", show_choices=False,
         rich_help_panel="ASR",
         help="Engine auto-derived from the choice. English: nemotron-0.6b, nemotron-0.6b-8bit. "
-        "Chinese (needs the \\[qwen] extra): qwen3-1.7b, qwen3-1.7b-8bit, qwen3-0.6b, "
+        "Chinese (needs the \\[qwen] extra): qwen3-0.6b, "
         "qwen3-0.6b-8bit",
     ),
     asr_lang: str = typer.Option(

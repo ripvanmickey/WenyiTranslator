@@ -2,6 +2,8 @@ import Foundation
 
 /// App-owned interpreter + per-user model data. No build-machine runtime or trial folder is needed.
 enum ManagedASRRuntime {
+    static let qwenModelID = "Qwen/Qwen3-ASR-0.6B"
+
     static var resources: URL { Bundle.main.resourceURL! }
     static var runtime: URL { resources.appendingPathComponent("ASRRuntime") }
     static var data: URL {
@@ -26,18 +28,23 @@ enum ManagedASRRuntime {
                 "SSL_CERT_FILE": runtime.appendingPathComponent("cacert.pem").path]
     }
     static func modelID(qwen: String) -> String {
-        qwen.isEmpty ? "nemotron" : qwen.contains("1.7B") ? "qwen17" : "qwen06"
+        qwen == qwenModelID ? "qwen06" : "nemotron"
     }
     static func validate(_ id: String, resourceRoot: URL? = nil, modelData: URL? = nil) throws {
+        guard ["nemotron", "qwen06", "multitalker"].contains(id) else {
+            throw LocalSpeechRecognitionError(message: "不支持的本地识别模型。")
+        }
         let runtime = (resourceRoot ?? resources).appendingPathComponent("ASRRuntime")
         let data = modelData ?? Self.data
-        guard FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.12").path) else { throw WhisperKitSpeechTranscriber.Problem(message: "应用缺少内置识别组件，请重新安装完整版本。") }
+        guard FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.12").path) else {
+            throw LocalSpeechRecognitionError(message: "应用缺少内置识别组件，请重新安装完整版本。")
+        }
         let ids = id == "multitalker" ? [id] : [id, "vad"]
         for key in ids {
             let base = data.appendingPathComponent("models/" + key)
             guard FileManager.default.fileExists(atPath: base.appendingPathComponent("ready.json").path),
                   FileManager.default.fileExists(atPath: base.appendingPathComponent(key == "multitalker" ? "files/multitalker-parakeet-streaming-0.6b-v1-Q8_0.gguf" : "files/config.json").path) else {
-                throw WhisperKitSpeechTranscriber.Problem(message: "请先在语音识别设置的模型管理中下载或导入所选模型。")
+                throw LocalSpeechRecognitionError(message: "请先在语音识别设置的模型管理中下载或导入所选模型。")
             }
         }
     }

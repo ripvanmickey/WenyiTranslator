@@ -2,7 +2,7 @@
 import argparse,hashlib,json,os,shutil,sys,time,ctypes,threading
 from pathlib import Path
 CATALOG=json.loads(Path(__file__).with_name('ASRModelCatalog.json').read_text())
-PUBLIC=('nemotron','qwen17','qwen06','multitalker')
+PUBLIC=('nemotron','qwen06','multitalker')
 OUTPUT_LOCK=threading.Lock()
 def emit(**x):
  with OUTPUT_LOCK:print(json.dumps(x,ensure_ascii=False),flush=True)

@@ -5,3 +5,4 @@ Only the Python source needed by the previously integrated ASR bridge is bundled
 The inspected upstream archive has no standalone LICENSE file. Do not label it MIT by assumption.
 Public redistribution rights must be confirmed before public release.
 Wenyi build 1210 adapts livecaption/asr.py for Japanese sentence boundaries.
+Wenyi removes the Qwen3-ASR 1.7B and 1.7B 8-bit aliases from the bundled model registry and CLI.

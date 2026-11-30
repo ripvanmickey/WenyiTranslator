@@ -3,7 +3,8 @@
 User-provided official GitHub source archives. Original licenses and notices retained.
 Only Argmax Package.swift and Package@swift-6.2.swift dependency entries were changed from
 remote swift-argument-parser URLs to the adjacent local package. No SDK inference sources
-were changed. App links WhisperKit and ArgmaxCore; CLI / TTS / speaker modules are not linked.
+were changed. The application now links SileroVAD. The archived Argmax and argument
+parser sources are outside the application's build dependency graph.
 
 argmax-oss-swift-main.zip
 Git archive comment: 9f99b5cb6a907730543823ad271b82532782a899

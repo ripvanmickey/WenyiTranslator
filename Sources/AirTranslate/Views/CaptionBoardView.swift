@@ -93,7 +93,7 @@ private struct ModernCaptionTranscriptFeed: View {
                             CaptionLineView(
                                 line: line,
                                 showsTranslationPane: session.shouldShowTranslationPane,
-                                showsRecognitionState: session.whisperRecognitionEnabled && (session.isUsingLocalTranslation || session.isTranscribeOnlyMode),
+                                showsRecognitionState: session.usesManagedSpeechRecognition && (session.isUsingLocalTranslation || session.isTranscribeOnlyMode),
                                 usesLocalPreview: session.isRunning && session.isUsingLocalTranslation,
                                 showsTranslationStatus: session.isUsingLocalTranslation,
                                 isLive: session.isRunning
@@ -1262,7 +1262,7 @@ private struct LegacyCaptionTranscriptFeed: View {
                             }
                             ForEach(session.lines[firstVisibleIndex...]) { line in
                                 CaptionLineView(line: line, showsTranslationPane: session.shouldShowTranslationPane,
-                                    showsRecognitionState: session.whisperRecognitionEnabled && (session.isUsingLocalTranslation || session.isTranscribeOnlyMode),
+                                    showsRecognitionState: session.usesManagedSpeechRecognition && (session.isUsingLocalTranslation || session.isTranscribeOnlyMode),
                                     usesLocalPreview: session.isRunning && session.isUsingLocalTranslation,
                                     showsTranslationStatus: session.isUsingLocalTranslation,
                                     isLive: session.isRunning && line.id == session.lines.last?.id && !line.isFinal)
