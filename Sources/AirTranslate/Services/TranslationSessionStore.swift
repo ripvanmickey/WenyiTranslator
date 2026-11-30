@@ -503,24 +503,25 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
     }
 }
 
-private struct OpenAITerminalTranscript: Sendable {
+private struct OpenAITranscriptUpdate: Sendable {
     let text: String
     let language: LanguageOption
     let confidence: Double
+    let isFinal: Bool
     let transcriber: OpenAIRealtimeTranscriber
 }
 
-private final class OpenAITerminalTranscriptMailbox: @unchecked Sendable {
+private final class OpenAITranscriptMailbox: @unchecked Sendable {
     private let lock = NSLock()
-    private var transcripts: [OpenAITerminalTranscript] = []
+    private var transcripts: [OpenAITranscriptUpdate] = []
 
-    func append(_ transcript: OpenAITerminalTranscript) {
+    func append(_ transcript: OpenAITranscriptUpdate) {
         lock.lock()
         transcripts.append(transcript)
         lock.unlock()
     }
 
-    func drain() -> [OpenAITerminalTranscript] {
+    func drain() -> [OpenAITranscriptUpdate] {
         lock.lock()
         let drained = transcripts
         transcripts.removeAll()
@@ -1344,8 +1345,7 @@ final class TranslationSessionStore {
     @ObservationIgnored private var metaVoiceTranscriber = MetaVoiceTranscribeService()
     @ObservationIgnored private var metaSessionRefreshTask: Task<Void, Never>?
     @ObservationIgnored nonisolated private let audioSamplePipelineRegistry = AudioSamplePipelineRegistry()
-    @ObservationIgnored nonisolated private let openAITerminalTranscriptMailbox =
-        OpenAITerminalTranscriptMailbox()
+    @ObservationIgnored nonisolated private let openAITranscriptMailbox = OpenAITranscriptMailbox()
     private let translator: AppleTranslationService
     private let openAITranslator = OpenAITranslationService()
     private let speechOutput = TranslatedSpeechOutput()
@@ -1679,7 +1679,7 @@ final class TranslationSessionStore {
         microphoneAudioCapture.delegate = self
         transcriber.delegate = self
         openAITranscriber.delegate = self
-        configureOpenAITerminalTranscriptDelivery(for: openAITranscriber)
+        configureOpenAITranscriptDelivery(for: openAITranscriber)
         geminiLiveTranslator.delegate = self
         metaVoiceTranscriber.delegate = self
         loadSavedTranscripts()
@@ -1931,19 +1931,20 @@ final class TranslationSessionStore {
                 await stopCapture()
                 await service.finishLiveTranscription()
                 guard !Task.isCancelled, service === openAITranscriber, isRunning else { return }
-                flushOpenAITerminalTranscriptMailbox()
+                service.stop()
+                flushOpenAITranscriptMailbox()
                 flushPendingRecognizedCaption()
                 flushPendingCaptionPresentation()
                 if !isTranscribeOnlyMode {
-                    // Allow the final turn to reach the translation and TXT save paths.
-                    let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+                    // Give completed turns time to finish translating before saving the TXT files.
+                    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
                     while translationTask != nil, ContinuousClock.now < deadline {
                         do { try await Task.sleep(for: .milliseconds(20)) }
                         catch { return }
                     }
                 }
                 pipelineLifecycle.stop()
-                finishPipeline(statusOverride: nil)
+                finishPipeline(statusOverride: nil, openAITranscriberAlreadyStopped: true)
             }
             return
         }
@@ -2073,7 +2074,7 @@ final class TranslationSessionStore {
         return translationTask == nil
     }
 
-    private func finishPipeline(statusOverride: String?) {
+    private func finishPipeline(statusOverride: String?, openAITranscriberAlreadyStopped: Bool = false) {
         openAITranscriptionFinishTask?.cancel()
         openAITranscriptionFinishTask = nil
         localTranslationFinishTask?.cancel()
@@ -2092,8 +2093,10 @@ final class TranslationSessionStore {
         }
         transcriptCheckpointTask?.cancel()
         transcriptCheckpointTask = nil
-        openAITranscriber.stop()
-        flushOpenAITerminalTranscriptMailbox()
+        if !openAITranscriberAlreadyStopped {
+            openAITranscriber.stop()
+        }
+        flushOpenAITranscriptMailbox()
         flushPendingRecognizedCaption()
         flushPendingCaptionPresentation()
         if isUsingLocalTranslation {
@@ -3739,7 +3742,7 @@ final class TranslationSessionStore {
         transcriber.delegate = self
         openAITranscriber = OpenAIRealtimeTranscriber()
         openAITranscriber.delegate = self
-        configureOpenAITerminalTranscriptDelivery(for: openAITranscriber)
+        configureOpenAITranscriptDelivery(for: openAITranscriber)
         openAITranscriber.onAudioTransportDegraded = { [weak self, weak openAITranscriber] degradation in
             Task { @MainActor in
                 guard let self,
@@ -4250,23 +4253,15 @@ final class TranslationSessionStore {
         )
     }
 
-    private func flushOpenAITerminalTranscriptMailbox() {
-        openAITerminalTranscriptMailbox.drain().forEach { transcript in
+    private func flushOpenAITranscriptMailbox() {
+        openAITranscriptMailbox.drain().forEach { transcript in
             guard transcript.transcriber === openAITranscriber,
                   isRunning || isStarting
             else {
                 return
             }
             if isUsingGPTTranscriptionMode {
-                flushPendingRecognizedCaption()
-                appendCaption(
-                    sourceText: transcript.text,
-                    recognizedLanguage: transcript.language,
-                    confidence: transcript.confidence,
-                    isFinal: true,
-                    acceptsWhilePaused: true
-                )
-                commitCurrentPartial()
+                receiveGPTLiveTranscript(transcript)
             } else {
                 enqueueRecognizedCaption(
                     sourceText: transcript.text,
@@ -4277,24 +4272,89 @@ final class TranslationSessionStore {
         }
     }
 
-    private func configureOpenAITerminalTranscriptDelivery(
+    private func configureOpenAITranscriptDelivery(
         for transcriber: OpenAIRealtimeTranscriber
     ) {
-        let terminalTranscriptMailbox = openAITerminalTranscriptMailbox
-        transcriber.onTerminalTranscriptReady = { [weak self, weak transcriber] text, language, confidence in
+        let mailbox = openAITranscriptMailbox
+        let enqueue: @Sendable (String, LanguageOption, Double, Bool) -> Void = {
+            [weak self, weak transcriber] text, language, confidence, isFinal in
             guard let transcriber else { return }
-            terminalTranscriptMailbox.append(
-                OpenAITerminalTranscript(
+            mailbox.append(
+                OpenAITranscriptUpdate(
                     text: text,
                     language: language,
                     confidence: confidence,
+                    isFinal: isFinal,
                     transcriber: transcriber
                 )
             )
             Task { @MainActor [weak self] in
-                self?.flushOpenAITerminalTranscriptMailbox()
+                self?.flushOpenAITranscriptMailbox()
             }
         }
+        if isUsingGPTTranscriptionMode {
+            transcriber.onPartialTranscriptReady = { enqueue($0, $1, 0.5, false) }
+        }
+        transcriber.onTerminalTranscriptReady = { enqueue($0, $1, $2, true) }
+    }
+
+    private func receiveGPTLiveTranscript(_ update: OpenAITranscriptUpdate) {
+        guard isRunning, update.isFinal || !isPaused else { return }
+        let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+
+        let index = currentLineID.flatMap { id in lines.lastIndex { $0.id == id } }
+        let previous = index.map { lines[$0] }
+        guard update.isFinal || previous?.sourceText != text else { return }
+        let previousTranslation = previous.flatMap {
+            Self.isCompatibleLiveSource(current: text, requested: $0.translatedSourceText)
+                ? $0 : nil
+        }
+        let line = CaptionLine(
+            id: previous?.id ?? UUID(),
+            sourceText: text,
+            translatedText: previousTranslation?.translatedText ?? (isTranscribeOnlyMode ? "" : AppText.translating),
+            translatedSourceText: previousTranslation?.translatedSourceText ?? "",
+            createdAt: previous?.createdAt ?? Date(),
+            isFinal: update.isFinal,
+            isTranslationComplete: previous?.isTranslationComplete == true && previous?.translatedSourceText == text,
+            revision: (previous?.revision ?? 0) + 1,
+            usesLongSessionDisplay: usesLongSessionMode
+        )
+        if let index { lines[index] = line } else { lines.append(line) }
+        let direction = translationDirection(recognizedLanguage: update.language)
+        sourceLanguageByLineID[line.id] = direction.source
+        currentLineID = update.isFinal ? nil : line.id
+        lastRecognitionAt = Date()
+        presentFloatingSourceText(text, identity: floatingIdentity(for: line.id))
+        stageTranscriptForSave(text)
+        guard !isTranscribeOnlyMode else { return }
+
+        if update.isFinal {
+            // The final for this turn belongs in the ordered queue. Retire any previews
+            // for the same row so they cannot run after it and overwrite its translation.
+            if let preview = latestTranslationRequest, preview.line.id == line.id {
+                recordTranslationEvent("translation.superseded", request: preview)
+                latestTranslationRequest = nil
+                pendingTranslationSourceText = ""
+            }
+            if let preview = activeTranslationRequest?.request,
+               preview.line.id == line.id, !preview.preservesOrdering, preview.sourceText != text {
+                finishActiveTranslationRequest("translation.superseded", request: preview)
+                translationOperationTask?.cancel()
+            }
+            guard !line.hasConfirmedTranslation else { return }
+            if activeTranslationRequest?.request.line.id == line.id,
+               activeTranslationRequest?.request.sourceText == text,
+               activeTranslationRequest?.terminalStage == nil {
+                activeTranslationRequest?.hasCoalescedFinal = true
+                return
+            }
+        }
+        requestTranslation(
+            for: line, source: direction.source, target: direction.target,
+            preservesOrdering: update.isFinal, bypassesDebounce: update.isFinal
+        )
     }
 
     private func setCaptionersPaused(_ isPaused: Bool) {
@@ -5533,6 +5593,12 @@ final class TranslationSessionStore {
                 .map(\.sourceText).joined(separator: "\n\n")
             activeAutosaveTranslatedText = lines.lazy.filter(\.hasUsableTranslation)
                 .map(\.translatedText).joined(separator: "\n\n")
+        } else if isUsingGPTTranscriptionMode {
+            activeAutosaveSourceText = lines.lazy.filter { !$0.isSourcePlaceholder }
+                .map(\.sourceText).joined(separator: "\n")
+            activeAutosaveTranslatedText = lines.lazy.filter {
+                $0.hasUsableTranslation && $0.isTranslationComplete && $0.translatedSourceText == $0.sourceText
+            }.map(\.translatedText).joined(separator: "\n")
         } else if isUsingGrokSTT || isUsingNariSTT {
             activeAutosaveSourceText = isUsingGrokSTT ? grokSavedTranscriptText : nariSavedTranscriptText
             activeAutosaveTranslatedText = lines.filter {
@@ -5768,10 +5834,9 @@ final class TranslationSessionStore {
         recognizedLanguage: LanguageOption,
         confidence: Double,
         isFinal: Bool,
-        metadata: AppleSpeechRecognitionMetadata? = nil,
-        acceptsWhilePaused: Bool = false
+        metadata: AppleSpeechRecognitionMetadata? = nil
     ) {
-        guard isRunning, !isPaused || acceptsWhilePaused else { return }
+        guard isRunning, !isPaused else { return }
         guard sourceText != lastRecognizedText || isFinal != lastRecognizedWasFinal || metadata != nil else { return }
         guard appleRecognitionTranslationPolicy.acceptsRecognition(
             metadata,
@@ -9219,7 +9284,7 @@ final class TranslationSessionStore {
         transcriber.delegate = self
         openAITranscriber = OpenAIRealtimeTranscriber()
         openAITranscriber.delegate = self
-        configureOpenAITerminalTranscriptDelivery(for: openAITranscriber)
+        configureOpenAITranscriptDelivery(for: openAITranscriber)
         activeCaptionerGeneration = generation
         _ = pipelineLifecycle.markRunning(
             generation: generation,

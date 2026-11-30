@@ -91,6 +91,7 @@ final class OpenAIRealtimeTranscriber: @unchecked Sendable {
     private var droppedAudioByteCount = 0
     private var audioTransportDegradationHandler:
         (@Sendable (RealtimeAudioTransportDegradation) -> Void)?
+    private var partialTranscriptHandler: ((String, LanguageOption) -> Void)?
     private var terminalTranscriptHandler: ((
         _ text: String,
         _ language: LanguageOption,
@@ -161,6 +162,12 @@ final class OpenAIRealtimeTranscriber: @unchecked Sendable {
         }
     }
     #endif
+
+    /// Queues a preview for the store. The handler must not call back into the transcriber.
+    var onPartialTranscriptReady: ((String, LanguageOption) -> Void)? {
+        get { stateLock.withLock { partialTranscriptHandler } }
+        set { stateLock.withLock { partialTranscriptHandler = newValue } }
+    }
 
     var onTerminalTranscriptReady: ((
         _ text: String,
@@ -814,10 +821,12 @@ final class OpenAIRealtimeTranscriber: @unchecked Sendable {
         realtimeTranscriptBufferLock.unlock()
         stateLock.unlock()
 
-        throttle.append(delta) { [weak self] text in
-            guard shouldPublish else { return }
+        throttle.append(delta) { [weak self, weak throttle] text in
+            guard shouldPublish, let throttle else { return }
             self?.publishRecognizedTranscript(
                 text,
+                throttleID: throttleID,
+                throttle: throttle,
                 generation: generation
             )
         }
@@ -1327,8 +1336,27 @@ final class OpenAIRealtimeTranscriber: @unchecked Sendable {
 
     private func publishRecognizedTranscript(
         _ text: String,
+        throttleID: String,
+        throttle: RealtimeTranscriptPublishThrottle,
         generation: UInt64
     ) {
+        let deliveredThroughHandler = stateLock.withLock {
+            guard connectionGeneration == generation else { return true }
+            guard let partialTranscriptHandler else { return false }
+            // A delayed preview must not reopen a row after the final has been queued.
+            let canPublish = realtimeTranscriptBufferLock.withLock {
+                realtimeTranscriptionPublishThrottles[throttleID] === throttle
+                    && realtimeTranscriptsPendingDelivery.isEmpty
+            }
+            let deliveringFinal = realtimeTranscriptDeliveryCondition.withLock {
+                (realtimeTranscriptDeliveryCounts[generation] ?? 0) > 0
+            }
+            if canPublish, !deliveringFinal {
+                partialTranscriptHandler(text, language)
+            }
+            return true
+        }
+        guard !deliveredThroughHandler else { return }
         guard let callback = delegateSnapshotIfCurrent(generation: generation) else { return }
         callback.delegate.liveSpeechTranscriber(
             callback.proxyTranscriber,

@@ -769,6 +769,75 @@ struct GPTLiveTranscriptionModeTests {
 
     @Test
     @MainActor
+    func macAudioLiveTurnsKeepOrderedBilingualRowsAndSaveRepeats() async throws {
+        let fixture = try makeTranscriptionSession()
+        defer { cleanup(fixture) }
+        let session = fixture.session
+        session.useOpenAIMode(.translation)
+        session.audioInputSource = .systemAudio
+        session.sourceLanguage = try #require(LanguageOption.supported.first { $0.id == "ja-JP" })
+        session.targetLanguage = try #require(LanguageOption.supported.first { $0.id == "zh-CN" })
+        session.isTranscriptPersistenceEnabled = true
+        session.savesTranscriptTimestamps = false
+        session.savedTranscriptContentMode = .originalAndTranslation
+        let originals = ["スライドの準備をします。", "ありがとうございます。", "ありがとうございます。"]
+        let translations = ["我会准备幻灯片。", "谢谢。", "谢谢。"]
+        session.translationForTesting = { invocation in
+            invocation.text == originals[0] ? translations[0] : translations[1]
+        }
+        let transcriber = session.activateLiveCallbackPipelineForTesting().openAITranscriber
+
+        transcriber.handleEventText(#"{"type":"input_audio_buffer.committed","item_id":"first","previous_item_id":null}"#)
+        transcriber.handleEventText(#"{"type":"input_audio_buffer.committed","item_id":"second","previous_item_id":"first"}"#)
+        transcriber.handleEventText(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"second","transcript":"\#(originals[1])"}"#)
+        transcriber.handleEventText(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"first","transcript":"\#(originals[0])"}"#)
+        transcriber.handleEventText(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"third","transcript":"\#(originals[2])"}"#)
+
+        session.stop()
+        try #require(await waitForStore { !session.isRunning })
+        #expect(session.lines.map(\.sourceText) == originals)
+        #expect(session.lines.map(\.translatedText) == translations)
+        #expect(session.lines.map(\.translatedSourceText) == originals)
+        #expect(session.lines.allSatisfy { $0.isFinal && $0.isTranslationComplete })
+
+        let files = try FileManager.default.contentsOfDirectory(at: fixture.transcriptsDirectoryURL, includingPropertiesForKeys: nil)
+        let original = try #require(files.first { $0.lastPathComponent.hasSuffix("_original.txt") })
+        let translation = try #require(files.first { $0.lastPathComponent.hasSuffix("_translation.txt") })
+        let savedOriginal = try String(contentsOf: original, encoding: .utf8)
+        let savedTranslation = try String(contentsOf: translation, encoding: .utf8)
+        #expect(savedOriginal.split(whereSeparator: \.isNewline).map(String.init) == originals)
+        #expect(savedTranslation.split(whereSeparator: \.isNewline).map(String.init) == translations)
+    }
+
+    @Test
+    @MainActor
+    func liveTurnFinalReplacesItsPartialWithoutRewritingEarlierRows() async throws {
+        let fixture = try makeTranscriptionSession()
+        defer { cleanup(fixture) }
+        let session = fixture.session
+        session.useGPTTranscriptionMode()
+        let transcriber = session.activateLiveCallbackPipelineForTesting().openAITranscriber
+
+        transcriber.handleEventText(#"{"type":"input_audio_buffer.committed","item_id":"first","previous_item_id":null}"#)
+        transcriber.handleEventText(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"first","transcript":"First complete sentence."}"#)
+        try #require(await waitForStore { session.lines.last?.isFinal == true })
+        let first = try #require(session.lines.first)
+
+        transcriber.handleEventText(#"{"type":"input_audio_buffer.committed","item_id":"second","previous_item_id":"first"}"#)
+        transcriber.handleEventText(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"second","delta":"Misheard first draft"}"#)
+        try #require(await waitForStore { session.lines.last?.sourceText == "Misheard first draft" })
+        let draft = try #require(session.lines.last)
+        #expect(!draft.isFinal)
+        #expect(draft.id != first.id)
+
+        transcriber.handleEventText(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"second","transcript":"Corrected second sentence."}"#)
+        try #require(await waitForStore { session.lines.last?.isFinal == true })
+        #expect(session.lines.map(\.id) == [first.id, draft.id])
+        #expect(session.lines.map(\.sourceText) == ["First complete sentence.", "Corrected second sentence."])
+    }
+
+    @Test
+    @MainActor
     func staleProxyRecognitionCannotPolluteRestartedStoreGeneration() async throws {
         let fixture = try makeTranscriptionSession()
         defer { cleanup(fixture) }
@@ -855,6 +924,15 @@ struct GPTLiveTranscriptionModeTests {
         let defaults: UserDefaults
         let defaultsSuiteName: String
         let transcriptsDirectoryURL: URL
+    }
+
+    @MainActor
+    private func waitForStore(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
     }
 
     @MainActor
