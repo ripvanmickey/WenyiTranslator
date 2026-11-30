@@ -736,8 +736,8 @@ final class TranslationSessionStore {
     }
     @ObservationIgnored private var qwenTranslator = QwenRealtimeTranslationService()
     @ObservationIgnored private var qwenTransitionTask: Task<Void, Never>?
-    private var qwenSourceTranscript = QwenCaptionTranscript()
-    private var qwenTranslationTranscript = QwenCaptionTranscript()
+    @ObservationIgnored private var qwenCaptionTurns = QwenCaptionTurns()
+    @ObservationIgnored private var qwenCaptionOrder: [UUID: Int] = [:]
 
     var isUsingQwenTranslation: Bool { qwenTranslationModel.isEnabled }
     var hasQwenConfiguration: Bool {
@@ -4055,8 +4055,7 @@ final class TranslationSessionStore {
     private func stopCaptioners(openAITranscriberAlreadyStopped: Bool = false) {
         qwenTransitionTask?.cancel()
         qwenTransitionTask = nil
-        qwenTranslator.onSourceTranscript = nil
-        qwenTranslator.onTranslation = nil
+        qwenTranslator.onCaptionEvent = nil
         qwenTranslator.onAudio = nil
         qwenTranslator.onError = nil
         qwenTranslator.stop()
@@ -4501,11 +4500,8 @@ final class TranslationSessionStore {
     }
 
     private func configureQwenCallbacks(service: QwenRealtimeTranslationService, generation: UInt64) {
-        service.onSourceTranscript = { [weak self, weak service] text, isFinal in
-            await self?.receiveQwenText(text, isFinal: isFinal, isTranslation: false, service: service, generation: generation)
-        }
-        service.onTranslation = { [weak self, weak service] text, isFinal in
-            await self?.receiveQwenText(text, isFinal: isFinal, isTranslation: true, service: service, generation: generation)
+        service.onCaptionEvent = { [weak self, weak service] event in
+            await self?.receiveQwenCaptionEvent(event, service: service, generation: generation)
         }
         service.onAudio = { [weak self, weak service] audio in
             await self?.receiveQwenAudio(audio, service: service, generation: generation)
@@ -4515,14 +4511,12 @@ final class TranslationSessionStore {
         }
     }
 
-    private func receiveQwenText(_ text: String, isFinal: Bool, isTranslation: Bool,
-                                 service: QwenRealtimeTranslationService?, generation: UInt64) {
+    private func receiveQwenCaptionEvent(_ event: QwenCaptionEvent, service: QwenRealtimeTranslationService?, generation: UInt64) {
         guard let service, service === qwenTranslator, isUsingQwenTranslation, isRunning,
-              pipelineLifecycle.acceptsSample(generation: generation) else { return }
-        // pause/stop 직전에 보낸 오디오의 마지막 응답도 보존한다.
-        if isTranslation { qwenTranslationTranscript.receive(text, isFinal: isFinal) }
-        else { qwenSourceTranscript.receive(text, isFinal: isFinal) }
-        refreshQwenCaptionLine()
+              pipelineLifecycle.acceptsSample(generation: generation),
+              let turn = qwenCaptionTurns.receive(event) else { return }
+        // Final events can still arrive while the session drains on pause or stop.
+        updateQwenCaptionLine(turn)
     }
 
     private func receiveQwenAudio(_ audio: Data, service: QwenRealtimeTranslationService?, generation: UInt64) {
@@ -4531,48 +4525,56 @@ final class TranslationSessionStore {
         openAIRealtimeAudioOutput.playPCM16Base64(audio.base64EncodedString(), sampleRate: 24_000)
     }
 
-    private func refreshQwenCaptionLine() {
-        let source = qwenSourceTranscript.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let translated = qwenTranslationTranscript.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 빈 final이 이전 부분 결과를 철회하면 화면과 저장 대기도 갱신한다.
-        if isFloatingCaptionPresentationActive {
-            if source.isEmpty {
-                floatingPresentedSourceText = ""
-                floatingQueuedSourceText = ""
-                floatingPresentedSourceIdentity = nil
-                floatingQueuedSourceIdentity = nil
-                recordFloatingSourceHistory()
-            } else { presentFloatingSourceText(source, identity: floatingIdentity(for: currentLineID)) }
-            if translated.isEmpty || source.isEmpty {
-                setFloatingDisplayTranslation("", sourceText: "", resetsDwell: true)
-            } else { updateFloatingTranslationPresentation(translated, sourceText: source, identity: floatingIdentity(for: currentLineID)) }
-        }
-        // 임시 인식은 철회될 수 있으므로 기록 파일에는 확정 결과만 반영한다.
-        if isTranscriptPersistenceEnabled {
-            activeAutosaveSourceText = qwenSourceTranscript.completed
-            activeAutosaveTranslatedText = qwenTranslationTranscript.completed
-            scheduleTranscriptCheckpointIfNeeded()
-        }
+    private func updateQwenCaptionLine(_ turn: QwenCaptionTurn) {
+        let source = turn.source.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let translated = turn.translation.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let index = qwenCaptionOrder[turn.id].flatMap { _ in lines.lastIndex { $0.id == turn.id } }
         if source.isEmpty && translated.isEmpty {
-            if let currentLineID { lines.removeAll { $0.id == currentLineID } }
-            currentLineID = nil
+            guard let index else { return }
+            let wasLatest = index == lines.count - 1
+            lines.remove(at: index)
+            qwenCaptionOrder.removeValue(forKey: turn.id)
+            sourceLanguageByLineID.removeValue(forKey: turn.id)
+            if wasLatest { rehydrateFloatingCaptionDisplayFromCurrentLine() }
             return
         }
+
+        let line = CaptionLine(
+            id: turn.id, sourceText: source, isSourcePlaceholder: source.isEmpty,
+            translatedText: translated, translatedSourceText: source, createdAt: turn.createdAt,
+            isFinal: turn.source.isFinal,
+            isTranslationComplete: turn.translation.isFinal && !translated.isEmpty,
+            revision: (index.map { lines[$0].revision } ?? 0) + 1,
+            usesLongSessionDisplay: usesLongSessionMode
+        )
+        if let index {
+            lines[index] = line
+        } else if let latest = lines.last, (qwenCaptionOrder[latest.id] ?? -1) > turn.order {
+            // Source lifecycle order stays fixed when a previous translation arrives late.
+            let insertionIndex = lines.firstIndex { (qwenCaptionOrder[$0.id] ?? -1) > turn.order } ?? lines.endIndex
+            lines.insert(line, at: insertionIndex)
+        } else {
+            lines.append(line)
+        }
+        qwenCaptionOrder[turn.id] = turn.order
+        sourceLanguageByLineID[line.id] = sourceLanguage
         lastRecognizedText = source.isEmpty ? translated : source
         lastRecognitionAt = Date()
         transcriptCleanupTask?.cancel()
-        let final = qwenSourceTranscript.isFinal && qwenTranslationTranscript.isFinal
-        if let currentLineID, let index = lines.firstIndex(where: { $0.id == currentLineID }) {
-            let line = lines[index]
-            lines[index] = CaptionLine(id: line.id, sourceText: source, translatedText: translated,
-                translatedSourceText: source, createdAt: line.createdAt, isFinal: final,
-                revision: line.revision + 1, usesLongSessionDisplay: usesLongSessionMode)
+        if turn.source.isFinal { scheduleTranscriptCheckpointIfNeeded() }
+        guard lines.last?.id == line.id, isFloatingCaptionPresentationActive else { return }
+        if source.isEmpty {
+            rehydrateFloatingCaptionDisplayFromCurrentLine()
+            return
+        }
+        let identity = floatingIdentity(for: line.id)
+        if floatingPresentedSourceIdentity != identity || floatingPresentedSourceText != source {
+            presentFloatingSourceText(source, identity: identity)
+        }
+        if translated.isEmpty {
+            setFloatingDisplayTranslation("", sourceText: "", resetsDwell: true)
         } else {
-            let line = CaptionLine(sourceText: source, translatedText: translated,
-                translatedSourceText: source, createdAt: Date(), isFinal: final, revision: 1,
-                usesLongSessionDisplay: usesLongSessionMode)
-            currentLineID = line.id
-            lines.append(line)
+            updateFloatingTranslationPresentation(translated, sourceText: source, identity: identity)
         }
     }
 
@@ -4619,6 +4621,7 @@ final class TranslationSessionStore {
                   pipelineLifecycle.acceptsSample(generation: generation),
                   configuration == currentStartConfiguration() else { return }
             do {
+                qwenCaptionTurns.beginConnection()
                 try await service.start(
                     workspaceID: configuration.qwenWorkspaceID,
                     targetLanguage: configuration.targetLanguage,
@@ -4870,8 +4873,8 @@ final class TranslationSessionStore {
             clearPendingTranslationPlaceholders(message: AppText.translationCancelled)
         }
         resetTranslationCache()
-        qwenSourceTranscript = QwenCaptionTranscript()
-        qwenTranslationTranscript = QwenCaptionTranscript()
+        qwenCaptionTurns = QwenCaptionTurns()
+        qwenCaptionOrder.removeAll()
         realtimeTranslationSourceText = ""
         realtimeTranslationOnlyText = ""
         realtimeTranslationParagraphs = RealtimeTranslationParagraphs()
@@ -5586,8 +5589,10 @@ final class TranslationSessionStore {
 
         if isUsingQwenTranslation {
             // Save only text confirmed by the provider, including periodic checkpoints.
-            activeAutosaveSourceText = qwenSourceTranscript.completed
-            activeAutosaveTranslatedText = qwenTranslationTranscript.completed
+            let confirmed = lines.lazy.filter { $0.isFinal && !$0.isSourcePlaceholder }
+            activeAutosaveSourceText = confirmed.map(\.sourceText).joined(separator: "\n")
+            activeAutosaveTranslatedText = confirmed.filter { $0.isTranslationComplete && $0.hasUsableTranslation }
+                .map(\.translatedText).joined(separator: "\n")
         } else if isUsingOpenAIRealtimeTranslation || isUsingGeminiTranslation {
             activeAutosaveSourceText = lines.lazy.filter { !$0.isSourcePlaceholder }
                 .map(\.sourceText).joined(separator: "\n\n")
@@ -5676,12 +5681,13 @@ final class TranslationSessionStore {
         var sourceText = sourceText
         var translatedText = translatedText
         if savesTranscriptTimestamps, let transcriptStartedAt {
-            sourceText = SavedTranscriptTimestamp.annotate(sourceText, segments: lines.map { line in
+            let recordedLines = isUsingQwenTranslation ? lines.filter { $0.isFinal && !$0.isSourcePlaceholder } : lines
+            sourceText = SavedTranscriptTimestamp.annotate(sourceText, segments: recordedLines.map { line in
                 let text = isUsingMetaScribe ? metaSavedSourceText(for: line) : line.sourceText
                 return .init(text: text, shownAt: line.createdAt)
             }, startedAt: transcriptStartedAt)
-            translatedText = SavedTranscriptTimestamp.annotate(translatedText, segments: lines.compactMap {
-                guard $0.hasUsableTranslation else { return nil }
+            translatedText = SavedTranscriptTimestamp.annotate(translatedText, segments: recordedLines.compactMap {
+                guard $0.hasUsableTranslation, !isUsingQwenTranslation || $0.isTranslationComplete else { return nil }
                 return .init(text: $0.translatedText, shownAt: $0.createdAt)
             }, startedAt: transcriptStartedAt)
         }
@@ -9323,8 +9329,8 @@ final class TranslationSessionStore {
         return generation
     }
 
-    func deliverQwenTextForTesting(_ text: String, isFinal: Bool, isTranslation: Bool, generation: UInt64) {
-        receiveQwenText(text, isFinal: isFinal, isTranslation: isTranslation, service: qwenTranslator, generation: generation)
+    func deliverQwenCaptionForTesting(_ event: QwenCaptionEvent, generation: UInt64) {
+        receiveQwenCaptionEvent(event, service: qwenTranslator, generation: generation)
     }
 
     @discardableResult

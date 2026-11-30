@@ -26,16 +26,15 @@ struct QwenSessionTests {
             #expect(!session.isUsingQwenTranslation)
             #expect(ProcessingEngine.current(for: session) == .apple)
             session.hasQwenAPIKey = true
-            for engine in ProcessingEngine.allCases where engine != .qwen {
+            for engine in ProcessingEngine.selectableCases where engine != .qwen {
                 session.useQwenTranslationMode()
                 #expect(session.isUsingProviderRealtimeTranslation && !session.isTranscribeOnlyMode)
                 #expect(session.qwenTranslationModel.rawValue == "qwen3.8-livetranslate-flash-realtime")
                 #expect(!session.isDubbingEnabled)
+                session.hasCloudflareAPIKey = true
                 session.hasOpenAIAPIKey = true
                 session.hasGeminiAPIKey = true
                 session.hasMetaAPIKey = true
-                session.hasAzureSpeechAPIKey = true
-                session.hasNariAPIKey = true
                 session.hasGrokAPIKey = true
                 #expect(engine.select(in: session))
                 #expect(!session.isUsingQwenTranslation)
@@ -76,7 +75,7 @@ struct QwenSessionTests {
         }
     }
 
-    @Test func settingsAndIndependentVoicePreferenceRestore() throws {
+    @Test func settingsRestoreAndRealtimeVoiceStaysOff() throws {
         try withSession { session, defaults, directory in
             session.useQwenTranslationMode()
             session.qwenWorkspaceID = "workspace-example"
@@ -85,13 +84,13 @@ struct QwenSessionTests {
             session.isDubbingEnabled = true
             session.useAppleDefaultMode()
             session.useQwenTranslationMode()
-            #expect(session.isDubbingEnabled)
+            #expect(!session.isDubbingEnabled)
             let restored = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] },
                 settingsDefaults: defaults, transcriptsDirectoryURL: directory)
             #expect(restored.isUsingQwenTranslation)
             #expect(!restored.isUsingGemini && !restored.isUsingOpenAIRealtime && !restored.isUsingGrokSTT)
             #expect(restored.qwenWorkspaceID == "workspace-example")
-            #expect(restored.isDubbingEnabled)
+            #expect(!restored.isDubbingEnabled)
             #expect(restored.targetLanguage == .korean)
             #expect(restored.audioInputSource == .microphone)
         }
@@ -117,32 +116,86 @@ struct QwenSessionTests {
         }
     }
 
-    @Test func finalCorrectionRepeatsAndPausedDrainReachCaptions() throws {
-        try withSession { session, _, _ in
+    @Test(arguments: QwenTranslationModel.selectableCases)
+    func macAudioKeepsLinkedTurnsInSourceOrderAndSavesBothTracks(_ model: QwenTranslationModel) throws {
+        try withSession { session, _, directory in
             session.useQwenTranslationMode()
+            session.qwenTranslationModel = model
+            session.audioInputSource = .systemAudio
+            session.isTranscriptPersistenceEnabled = true
+            session.savedTranscriptContentMode = .originalAndTranslation
+            session.savesTranscriptTimestamps = true
             let active = session.activateLiveCallbackPipelineForTesting()
-            session.deliverQwenTextForTesting("go ", isFinal: false, isTranslation: false, generation: active.generation)
-            session.deliverQwenTextForTesting("go", isFinal: false, isTranslation: false, generation: active.generation)
-            session.deliverQwenTextForTesting("go go!", isFinal: true, isTranslation: false, generation: active.generation)
-            session.deliverQwenTextForTesting("가", isFinal: false, isTranslation: true, generation: active.generation)
+            @MainActor func deliver(_ event: QwenCaptionEvent) {
+                session.deliverQwenCaptionForTesting(event, generation: active.generation)
+            }
+
+            deliver(.sourceStarted("first"))
+            deliver(.sourceStarted("second"))
+            deliver(.source(id: "second", text: "質問があります。", update: .final))
+            deliver(.link(inputID: "second", outputID: "answer-b"))
+            deliver(.translation(id: "answer-b", text: "我有个问题。", update: .final))
+            deliver(.translation(id: "answer-a", text: "谢", update: .delta))
+            #expect(session.lines.map(\.translatedText) == ["我有个问题。"])
+            deliver(.link(inputID: "first", outputID: "answer-a"))
+            deliver(.source(id: "first", text: "ありが", update: .snapshot))
+            deliver(.source(id: "first", text: "ありがとうございます", update: .snapshot))
+            #expect(session.lines.first?.sourceText == "ありがとうございます")
+            #expect(session.lines.first?.translatedText == "谢")
+            deliver(.source(id: "first", text: "ありがとうございます。", update: .final))
             session.isPaused = true
-            session.deliverQwenTextForTesting("가세요!", isFinal: true, isTranslation: true, generation: active.generation)
-            #expect(session.lines.last?.sourceText == "go go!")
-            #expect(session.lines.last?.translatedText == "가세요!")
-            #expect(session.lines.last?.isFinal == true)
-            session.deliverQwenTextForTesting("다음", isFinal: true, isTranslation: true, generation: active.generation)
-            #expect(session.lines.last?.translatedText == "가세요!\n다음")
+            deliver(.translation(id: "answer-a", text: "谢谢。", update: .final))
+            deliver(.source(id: "third", text: "ありがとうございます。", update: .final))
+            deliver(.link(inputID: "third", outputID: "answer-c"))
+            deliver(.translation(id: "answer-c", text: "谢谢。", update: .final))
+            deliver(.translation(id: "unlinked", text: "不得并入其他发言。", update: .final))
+
+            let originals = ["ありがとうございます。", "質問があります。", "ありがとうございます。"]
+            let translations = ["谢谢。", "我有个问题。", "谢谢。"]
+            #expect(session.lines.map(\.sourceText) == originals)
+            #expect(session.lines.map(\.translatedText) == translations)
+            #expect(session.lines.map(\.translatedSourceText) == originals)
+            #expect(Set(session.lines.map(\.id)).count == 3)
+            #expect(session.lines.allSatisfy { $0.isFinal && $0.hasConfirmedTranslation })
+
             session.finishQwenPipelineForTesting()
-            session.deliverQwenTextForTesting("stale", isFinal: true, isTranslation: true, generation: active.generation)
-            #expect(session.lines.last?.translatedText == "가세요!\n다음")
+            deliver(.source(id: "stale", text: "stale", update: .final))
+            #expect(session.lines.map(\.translatedText) == translations)
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            let sourceFile = try #require(files.first { $0.lastPathComponent.hasSuffix("_original.txt") })
+            let translationFile = try #require(files.first { $0.lastPathComponent.hasSuffix("_translation.txt") })
+            let sourceLines = try String(contentsOf: sourceFile, encoding: .utf8).split(whereSeparator: \.isNewline)
+            let translationLines = try String(contentsOf: translationFile, encoding: .utf8).split(whereSeparator: \.isNewline)
+            #expect(sourceLines.map { SavedTranscriptTimestamp.removingPrefix(from: String($0)) } == originals)
+            #expect(translationLines.map { SavedTranscriptTimestamp.removingPrefix(from: String($0)) } == translations)
+            #expect(sourceLines.map { $0.prefix(15) } == translationLines.map { $0.prefix(15) })
         }
+    }
+
+    @Test func reconnectCanReuseProviderIDsAndCancelledOutputStaysWithItsSource() throws {
+        var turns = QwenCaptionTurns()
+        let firstUpdate = turns.receive(.source(id: "same", text: "第一段", update: .final))
+        let first = try #require(firstUpdate)
+        #expect(turns.receive(.link(inputID: "same", outputID: "output")) == nil)
+        _ = turns.receive(.translation(id: "output", text: "Interrupted", update: .delta))
+        let cancelledUpdate = turns.receive(.cancelTranslation("output"))
+        let cancelled = try #require(cancelledUpdate)
+        #expect(cancelled.id == first.id)
+        #expect(cancelled.translation.isFinal && cancelled.translation.text.isEmpty)
+        #expect(cancelled.source.text == "第一段")
+        turns.beginConnection()
+        let nextUpdate = turns.receive(.source(id: "same", text: "第二段", update: .final))
+        let next = try #require(nextUpdate)
+        #expect(next.id != first.id)
+        #expect(next.order > first.order)
+        #expect(next.translation.text.isEmpty)
     }
 
     @Test func missingCredentialsDoNotEraseCaptionsAndSwitchClearsOwnFailure() throws {
         try withSession { session, _, _ in
             session.useQwenTranslationMode()
             let active = session.activateLiveCallbackPipelineForTesting()
-            session.deliverQwenTextForTesting("keep", isFinal: true, isTranslation: false, generation: active.generation)
+            session.deliverQwenCaptionForTesting(.source(id: "turn", text: "keep", update: .final), generation: active.generation)
             session.finishQwenPipelineForTesting()
             session.start()
             #expect(!session.isStarting && !session.isRunning)
@@ -159,8 +212,9 @@ struct QwenSessionTests {
             let active = session.activateLiveCallbackPipelineForTesting()
             session.stopQwenFromSystemMenuForTesting(generation: active.generation)
             #expect(session.isFinishingQwenTranslation && session.isRunning)
-            session.deliverQwenTextForTesting("last", isFinal: true, isTranslation: false, generation: active.generation)
-            session.deliverQwenTextForTesting("마지막", isFinal: true, isTranslation: true, generation: active.generation)
+            session.deliverQwenCaptionForTesting(.source(id: "turn", text: "last", update: .final), generation: active.generation)
+            session.deliverQwenCaptionForTesting(.link(inputID: "turn", outputID: "answer"), generation: active.generation)
+            session.deliverQwenCaptionForTesting(.translation(id: "answer", text: "마지막", update: .final), generation: active.generation)
             #expect(session.lines.last?.translatedText == "마지막")
         }
     }
@@ -171,21 +225,16 @@ struct QwenSessionTests {
             session.useQwenTranslationMode()
             session.isTranscriptPersistenceEnabled = true
             let active = session.activateLiveCallbackPipelineForTesting()
-            session.deliverQwenTextForTesting("wrong", isFinal: false, isTranslation: false, generation: active.generation)
+            session.deliverQwenCaptionForTesting(.source(id: "turn", text: "wrong", update: .delta), generation: active.generation)
             #expect(!session.floatingSourceText.isEmpty)
             #expect(!session.checkpointQwenTranscriptForTesting())
-            session.deliverQwenTextForTesting("", isFinal: true, isTranslation: false, generation: active.generation)
+            session.deliverQwenCaptionForTesting(.source(id: "turn", text: "", update: .final), generation: active.generation)
             #expect(session.lines.isEmpty)
             #expect(session.floatingSourceText.isEmpty && session.floatingTranslationText.isEmpty)
             session.finishQwenPipelineForTesting()
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             #expect(files.filter { $0.pathExtension == "txt" }.isEmpty)
         }
-        var transcript = QwenCaptionTranscript()
-        transcript.receive("kept", isFinal: true)
-        transcript.receive("discard", isFinal: false)
-        transcript.receive("", isFinal: true)
-        #expect(transcript.text == "kept\n")
     }
 
     @Test func keyPresenceNeverReadsSecretAndValidationRejectsHeaderInjection() throws {

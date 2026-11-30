@@ -2,6 +2,12 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.23 - 2026-11-30
+
+- Build 1294 groups Qwen3.8 LiveTranslate and Qwen Audio 3.1 Realtime Plus captions by utterance. Each translation stays paired with its source even when responses arrive out of order.
+- GPT-Live-Transcribe now displays each utterance separately and keeps GPT-6 Luna translations and saved transcripts in the same order.
+- Advanced media review can retry audio verification for a term supported by nearby captions, using a short clip that stays within the gaps before and after the target cue.
+
 ## 1.16.20 - 2026-11-30
 
 - Build 1291 saves per-caption advanced review outcomes in the local cache, including whether a correction was proposed, verified against audio, retranslated, and saved.

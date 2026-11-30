@@ -54,8 +54,7 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
     static let maximumMessageBytes = 1_024 * 1_024
     static let maximumPendingAudioChunks = 48
 
-    // partial은 새 delta만, final은 해당 발화 전체 문자열이다.
-    typealias TextHandler = @Sendable (String, Bool) async -> Void
+    typealias CaptionHandler = @Sendable (QwenCaptionEvent) async -> Void
     typealias AudioHandler = @Sendable (Data) async -> Void
     typealias ErrorHandler = @Sendable (Error) async -> Void
     typealias ConnectionFactory = @Sendable (URLRequest) -> any QwenWebSocketConnection
@@ -83,23 +82,19 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
     private var finishAudioSent = false
     private var finishAudioSentAt: ContinuousClock.Instant?
     private var responseStartedDuringDrain = false
-    private var responseInProgress = false
+    private var activeResponseIDs: Set<String> = []
+    private var outputIDsByResponse: [String: Set<String>] = [:]
     private var deliveriesInFlight = 0
     private var terminalError: QwenTranslationError?
     private var sourceLedger = QwenTextLedger()
     private var translationLedger = QwenTextLedger()
-    private var sourceHandler: TextHandler?
-    private var translationHandler: TextHandler?
+    private var captionHandler: CaptionHandler?
     private var audioHandler: AudioHandler?
     private var errorHandler: ErrorHandler?
 
-    var onSourceTranscript: TextHandler? {
-        get { lock.withLock { sourceHandler } }
-        set { lock.withLock { sourceHandler = newValue } }
-    }
-    var onTranslation: TextHandler? {
-        get { lock.withLock { translationHandler } }
-        set { lock.withLock { translationHandler = newValue } }
+    var onCaptionEvent: CaptionHandler? {
+        get { lock.withLock { captionHandler } }
+        set { lock.withLock { captionHandler = newValue } }
     }
     var onAudio: AudioHandler? {
         get { lock.withLock { audioHandler } }
@@ -193,8 +188,7 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
                     }
                     finishAudioSent = false
                     finishAudioSentAt = nil
-                    responseStartedDuringDrain = responseInProgress
-                    finishAcknowledged = false
+                    responseStartedDuringDrain = !activeResponseIDs.isEmpty
                 } else {
                     enqueueLocked(.finish, generation: generation)
                 }
@@ -217,8 +211,9 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
                         if !finishing { return phase == .streaming }
                         guard deliveriesInFlight == 0 else { return false }
                         guard activeModel == .audio31RealtimePlus else { return finishAcknowledged }
-                        guard finishAudioSent, let finishAudioSentAt else { return false }
-                        if responseStartedDuringDrain { return finishAcknowledged }
+                        guard finishAudioSent, let finishAudioSentAt,
+                              sourceLedger.isDrained, translationLedger.isDrained else { return false }
+                        if responseStartedDuringDrain { return activeResponseIDs.isEmpty }
                         return ContinuousClock.now >= finishAudioSentAt.advanced(by: idleDrainGrace)
                     }
                     if ready {
@@ -259,7 +254,8 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
             finishAudioSent = false
             finishAudioSentAt = nil
             responseStartedDuringDrain = false
-            responseInProgress = false
+            activeResponseIDs.removeAll()
+            outputIDsByResponse.removeAll()
             deliveriesInFlight = 0
             terminalError = nil
             let socket = connection
@@ -303,7 +299,7 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
     }
 
     private enum Delivery {
-        case text(TextHandler?, String, Bool)
+        case captions(CaptionHandler?, [QwenCaptionEvent])
         case audio(AudioHandler?, Data)
     }
 
@@ -337,10 +333,8 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
                     guard phase == .streaming || phase == .draining else { throw QwenTranslationError.invalidResponse }
                     let result: Delivery?
                     switch event {
-                    case let .source(id, text, final):
-                        result = try sourceLedger.apply(id: id, text: text, final: final).map { .text(sourceHandler, $0, final) }
-                    case let .translation(id, text, final):
-                        result = try translationLedger.apply(id: id, text: text, final: final).map { .text(translationHandler, $0, final) }
+                    case let .caption(caption, responseID):
+                        result = try receiveCaptionLocked(caption, responseID: responseID)
                     case .audio(let data):
                         guard audioOutputEnabled else { throw QwenTranslationError.invalidResponse }
                         result = .audio(audioHandler, data)
@@ -350,17 +344,25 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
                         }
                         finishAcknowledged = true
                         result = nil
-                    case .responseStarted:
-                        responseInProgress = true
+                    case .responseStarted(let id):
+                        guard activeResponseIDs.count < QwenTextLedger.maximumPendingItems else {
+                            throw QwenTranslationError.backlog
+                        }
+                        activeResponseIDs.insert(id)
                         if phase == .draining {
                             responseStartedDuringDrain = true
-                            finishAcknowledged = false
                         }
                         result = nil
-                    case .responseFinished:
-                        responseInProgress = false
-                        if phase == .draining { finishAcknowledged = true }
+                    case let .responseOutput(responseID, outputID):
+                        try trackOutputLocked(outputID, responseID: responseID)
                         result = nil
+                    case let .responseFinished(id, cancelled):
+                        activeResponseIDs.remove(id)
+                        let outputIDs = outputIDsByResponse.removeValue(forKey: id) ?? []
+                        let cancelledOutputs = cancelled
+                            ? outputIDs.sorted().filter { translationLedger.cancel($0) } : []
+                        result = cancelledOutputs.isEmpty ? nil
+                            : .captions(captionHandler, cancelledOutputs.map(QwenCaptionEvent.cancelTranslation))
                     default: result = nil
                     }
                     if result != nil { deliveriesInFlight += 1 }
@@ -369,7 +371,11 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
                 if let delivery {
                     guard lock.withLock({ generation == token && phase != .stopped && phase != .failed }) else { return }
                     switch delivery {
-                    case let .text(handler, text, final): await handler?(text, final)
+                    case let .captions(handler, events):
+                        for event in events {
+                            guard lock.withLock({ generation == token && phase != .stopped && phase != .failed }) else { return }
+                            await handler?(event)
+                        }
                     case let .audio(handler, data): await handler?(data)
                     }
                     lock.withLock { if generation == token { deliveriesInFlight -= 1 } }
@@ -377,6 +383,36 @@ final class QwenRealtimeTranslationService: @unchecked Sendable {
                 if case .finished = event { return }
             }
         } catch { fail(error as? QwenTranslationError ?? .connection, generation: token) }
+    }
+
+    private func receiveCaptionLocked(_ event: QwenCaptionEvent, responseID: String?) throws -> Delivery? {
+        switch event {
+        case .sourceStarted(let id):
+            guard try sourceLedger.begin(id) else { return nil }
+        case let .source(id, text, update):
+            guard try sourceLedger.apply(id: id, text: text, update: update) else { return nil }
+        case let .translation(id, text, update):
+            guard try translationLedger.apply(id: id, text: text, update: update) else { return nil }
+            if activeModel == .audio31RealtimePlus, let responseID {
+                try trackOutputLocked(id, responseID: responseID)
+            }
+        case .link, .cancelTranslation:
+            break
+        }
+        return .captions(captionHandler, [event])
+    }
+
+    private func trackOutputLocked(_ outputID: String, responseID: String) throws {
+        guard outputIDsByResponse[responseID] != nil
+                || outputIDsByResponse.count < QwenTextLedger.maximumPendingItems else {
+            throw QwenTranslationError.backlog
+        }
+        var outputIDs = outputIDsByResponse[responseID] ?? []
+        guard outputIDs.contains(outputID) || outputIDs.count < QwenTextLedger.maximumPendingItems else {
+            throw QwenTranslationError.backlog
+        }
+        outputIDs.insert(outputID)
+        outputIDsByResponse[responseID] = outputIDs
     }
 
     private func fail(_ error: QwenTranslationError, generation token: UUID) {
@@ -492,33 +528,57 @@ enum QwenClientMessage: Sendable {
 }
 
 struct QwenTextLedger {
-    private var activeID: String?
-    private var partialBytes = 0
-    private var finalizedIDs: [String] = []
-    var isDrained: Bool { activeID == nil }
+    static let maximumPendingItems = 128
+    private static let maximumTextBytes = 256 * 1_024
 
-    mutating func apply(id: String, text: String, final: Bool) throws -> String? {
-        if finalizedIDs.contains(id) { return nil }
-        guard activeID == nil || activeID == id else { throw QwenTranslationError.invalidResponse }
-        guard text.utf8.count <= 256 * 1_024 else { throw QwenTranslationError.backlog }
-        if final {
-            activeID = nil
-            partialBytes = 0
-            finalizedIDs.append(id)
-            if finalizedIDs.count > 128 { finalizedIDs.removeFirst() }
-        } else {
-            guard partialBytes + text.utf8.count <= 256 * 1_024 else { throw QwenTranslationError.backlog }
-            activeID = id
-            partialBytes += text.utf8.count
+    private var partialBytesByID: [String: Int] = [:]
+    private var totalPartialBytes = 0
+    private var finalizedIDs: [String] = []
+    var isDrained: Bool { partialBytesByID.isEmpty }
+
+    mutating func begin(_ id: String) throws -> Bool {
+        guard !finalizedIDs.contains(id), partialBytesByID[id] == nil else { return false }
+        guard partialBytesByID.count < Self.maximumPendingItems else {
+            throw QwenTranslationError.backlog
         }
-        return text
+        partialBytesByID[id] = 0
+        return true
+    }
+
+    mutating func apply(id: String, text: String, update: QwenCaptionTextUpdate) throws -> Bool {
+        guard !finalizedIDs.contains(id) else { return false }
+        let bytes = text.utf8.count
+        guard bytes <= Self.maximumTextBytes else { throw QwenTranslationError.backlog }
+        switch update {
+        case .final:
+            _ = cancel(id)
+        case .delta, .snapshot:
+            _ = try begin(id)
+            let previous = partialBytesByID[id] ?? 0
+            let next = update == .delta ? previous + bytes : bytes
+            guard totalPartialBytes - previous + next <= Self.maximumTextBytes else {
+                throw QwenTranslationError.backlog
+            }
+            totalPartialBytes += next - previous
+            partialBytesByID[id] = next
+        }
+        return true
+    }
+
+    mutating func cancel(_ id: String) -> Bool {
+        guard !finalizedIDs.contains(id) else { return false }
+        totalPartialBytes -= partialBytesByID.removeValue(forKey: id) ?? 0
+        finalizedIDs.append(id)
+        if finalizedIDs.count > 128 { finalizedIDs.removeFirst() }
+        return true
     }
 }
 
 enum QwenServerEvent: Sendable {
     case created, updated(String?, [String]), finished
-    case source(String, String, Bool), translation(String, String, Bool), audio(Data)
-    case responseStarted, responseFinished
+    case caption(QwenCaptionEvent, responseID: String?), audio(Data)
+    case responseStarted(String), responseOutput(responseID: String, outputID: String)
+    case responseFinished(String, cancelled: Bool)
     case failure, ignored
 
     static func parse(_ data: Data, model: QwenTranslationModel = .liveTranslateFlashRealtime) throws -> Self {
@@ -529,10 +589,15 @@ enum QwenServerEvent: Sendable {
             guard let value = json[key] as? String else { throw QwenTranslationError.invalidResponse }
             return value
         }
-        func itemID() throws -> String {
-            let id = try string("item_id")
-            guard !id.isEmpty, id.utf8.count <= 512 else { throw QwenTranslationError.invalidResponse }
+        func identifier(_ value: Any?) throws -> String {
+            guard let id = value as? String, !id.isEmpty, id.utf8.count <= 512 else {
+                throw QwenTranslationError.invalidResponse
+            }
             return id
+        }
+        func caption(_ event: QwenCaptionEvent) throws -> Self {
+            let responseID = try json["response_id"].map(identifier)
+            return .caption(event, responseID: responseID)
         }
         switch type {
         case "session.created", "session.updated":
@@ -561,37 +626,75 @@ enum QwenServerEvent: Sendable {
                 throw QwenTranslationError.invalidResponse
             }
             return .updated(language, modalities)
+        case "input_audio_buffer.committed":
+            return try caption(.sourceStarted(identifier(json["item_id"])))
+        case "conversation.item.created":
+            guard let item = json["item"] as? [String: Any],
+                  item["type"] as? String == "message" else { return .ignored }
+            switch item["role"] as? String {
+            case "user":
+                return try caption(.sourceStarted(identifier(item["id"])))
+            case "assistant":
+                guard let previousID = json["previous_item_id"] as? String, !previousID.isEmpty else {
+                    return .ignored
+                }
+                return try caption(.link(
+                    inputID: identifier(previousID), outputID: identifier(item["id"])
+                ))
+            default:
+                return .ignored
+            }
         case "conversation.item.input_audio_transcription.delta":
+            let id = try identifier(json["item_id"])
             if model == .audio31RealtimePlus {
                 let stableText = json["text"] as? String ?? ""
                 let provisionalText = json["stash"] as? String ?? ""
-                return try .source(itemID(), stableText + provisionalText, false)
+                return try caption(.source(id: id, text: stableText + provisionalText, update: .snapshot))
             }
-            return try .source(itemID(), string("delta"), false)
-        case "conversation.item.input_audio_transcription.completed": return try .source(itemID(), string("transcript"), true)
-        case "response.text.delta", "response.audio_transcript.delta": return try .translation(itemID(), string("delta"), false)
-        case "response.text.done": return try .translation(itemID(), string("text"), true)
-        case "response.audio_transcript.done": return try .translation(itemID(), string("transcript"), true)
+            return try caption(.source(id: id, text: string("delta"), update: .delta))
+        case "conversation.item.input_audio_transcription.completed":
+            return try caption(.source(id: identifier(json["item_id"]), text: string("transcript"), update: .final))
+        case "conversation.item.input_audio_transcription.failed":
+            return try caption(.source(id: identifier(json["item_id"]), text: "", update: .final))
+        case "response.text.delta", "response.audio_transcript.delta":
+            return try caption(.translation(id: identifier(json["item_id"]), text: string("delta"), update: .delta))
+        case "response.text.done":
+            return try caption(.translation(id: identifier(json["item_id"]), text: string("text"), update: .final))
+        case "response.audio_transcript.done":
+            return try caption(.translation(id: identifier(json["item_id"]), text: string("transcript"), update: .final))
         case "response.audio.delta":
             guard let audio = Data(base64Encoded: try string("delta")), !audio.isEmpty, audio.count.isMultiple(of: 2) else {
                 throw QwenTranslationError.invalidResponse
             }
             return .audio(audio)
         case "session.finished": return .finished
-        case "response.created": return model == .audio31RealtimePlus ? .responseStarted : .ignored
+        case "response.created":
+            guard model == .audio31RealtimePlus else { return .ignored }
+            guard let response = json["response"] as? [String: Any] else { throw QwenTranslationError.invalidResponse }
+            return try .responseStarted(identifier(response["id"]))
+        case "response.output_item.added":
+            guard model == .audio31RealtimePlus,
+                  let item = json["item"] as? [String: Any],
+                  item["type"] as? String == "message", item["role"] as? String == "assistant" else {
+                return .ignored
+            }
+            return try .responseOutput(
+                responseID: identifier(json["response_id"]), outputID: identifier(item["id"])
+            )
         case "response.done":
             guard let response = json["response"] as? [String: Any], let status = response["status"] as? String else {
                 throw QwenTranslationError.invalidResponse
             }
             if model == .audio31RealtimePlus {
                 switch status {
-                case "completed", "cancelled": return .responseFinished
+                case "completed", "cancelled":
+                    return try .responseFinished(identifier(response["id"]), cancelled: status == "cancelled")
                 case "failed": return .failure
                 default: return .ignored
                 }
             }
             return status == "completed" ? .ignored : .failure
-        case "error", "conversation.item.input_audio_transcription.failed":
+        case "error":
             // 서버의 message에는 토큰·사용자 원문이 포함될 수 있으므로 전달하지 않는다.
             return .failure
         default: return .ignored

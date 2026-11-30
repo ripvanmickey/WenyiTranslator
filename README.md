@@ -1,4 +1,4 @@
-**1.16.20 (build 1291)** saves advanced review outcomes for individual captions. You can run advanced review again on cached media captions. [Release notes](docs/releases/1.16.20.md)
+**1.16.23 (build 1294)** gives each utterance its own live caption card in Qwen3.8 LiveTranslate, Qwen Audio 3.1 Realtime Plus, and GPT-Live-Transcribe. Each translation stays with its source. [Release notes](docs/releases/1.16.23.md)
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.20 (build 1291)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.23 (build 1294)
 </p>
 
 <p align="center">

@@ -1,4 +1,4 @@
-**1.16.20（构建 1291）** 会在本机保存每条字幕的高级审查结果。已缓存的媒体字幕可手动「重新逐句审查」。[发布说明](docs/releases/1.16.20.md)
+**1.16.23（构建 1294）** 为 Qwen3.8 LiveTranslate、Qwen Audio 3.1 Realtime Plus 和 GPT-Live-Transcribe 的每段发言分别显示字幕卡片。译文显示在对应的原文下方。[发布说明](docs/releases/1.16.23.md)
 
 **1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.20（构建 1291）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.23（构建 1294）
 </p>
 
 <p align="center">

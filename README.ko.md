@@ -1,3 +1,5 @@
+**1.16.23 (빌드 1294)**에서는 Qwen3.8 LiveTranslate, Qwen Audio 3.1 Realtime Plus, GPT-Live-Transcribe의 실시간 자막을 발화별 카드로 나눕니다. 번역은 해당 원문과 함께 표시됩니다. [릴리스 노트](docs/releases/1.16.23.md)
+
 **1.16.6 / build 1268:** 로컬 음성 인식 및 미디어 자막의 텍스트 번역에 Cloudflare Workers AI를 추가했습니다. Account ID, Token, 모델을 별도로 설정하고 제공자 로고를 앱에 포함합니다. [설정 및 검증 범위](docs/cloudflare-workers-ai.md).
 
 **Build 1267:** Azure/MAI, Nari 및 Jev 연동을 일시 중단하고 설정 항목을 제거했습니다. 이전 버전의 관련 설정 안내는 현재 빌드에 적용되지 않습니다. [자세히](docs/paused-integrations.md).
@@ -11,8 +13,8 @@
 회의, 영상, 강의, 인터뷰, 스트림을 위한 Mac 오디오 실시간 자막 및 번역 앱.
 
 <p align="center">
-  <a href="https://github.com/himomohi/AirTranslate/releases/latest/download/AirTranslate.dmg"><img alt="Download AirTranslate.dmg" src="https://img.shields.io/badge/Download-AirTranslate.dmg-2EA44F?style=for-the-badge&logo=apple&logoColor=white"></a>
-  <a href="https://github.com/himomohi/AirTranslate/releases/latest"><img alt="Latest public release" src="https://img.shields.io/github/v/release/himomohi/AirTranslate?style=for-the-badge&label=Latest"></a>
+  <a href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest"><img alt="Download Wenyi DMG" src="https://img.shields.io/badge/Download-Wenyi.dmg-2EA44F?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest"><img alt="Latest public release" src="https://img.shields.io/github/v/release/ripvanmickey/WenyiTranslator?style=for-the-badge&label=Latest"></a>
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue?style=for-the-badge"></a>
 </p>
 

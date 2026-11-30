@@ -186,8 +186,9 @@ struct FloatingCaptionActivityTests {
         session.useQwenTranslationMode()
         let pipeline = session.activateLiveCallbackPipelineForTesting()
         let workWhenClosed = session.floatingPresentationWorkCountForTesting
-        session.deliverQwenTextForTesting("Provider source.", isFinal: true, isTranslation: false, generation: pipeline.generation)
-        session.deliverQwenTextForTesting("제공자 번역.", isFinal: true, isTranslation: true, generation: pipeline.generation)
+        session.deliverQwenCaptionForTesting(.source(id: "source", text: "Provider source.", update: .final), generation: pipeline.generation)
+        session.deliverQwenCaptionForTesting(.link(inputID: "source", outputID: "output"), generation: pipeline.generation)
+        session.deliverQwenCaptionForTesting(.translation(id: "output", text: "제공자 번역.", update: .final), generation: pipeline.generation)
         #expect(session.lines.last?.sourceText == "Provider source.")
         #expect(session.lines.last?.translatedText == "제공자 번역.")
         #expect(session.floatingPresentationWorkCountForTesting == workWhenClosed)

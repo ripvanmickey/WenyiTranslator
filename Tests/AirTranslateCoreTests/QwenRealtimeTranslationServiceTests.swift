@@ -133,13 +133,10 @@ private final class QwenSocketStub: QwenWebSocketConnection, @unchecked Sendable
 }
 
 private actor QwenTestResults {
-    struct Text: Equatable { let value: String; let final: Bool }
-    var source: [Text] = []
-    var translation: [Text] = []
+    var captions: [QwenCaptionEvent] = []
     var audio: [Data] = []
     var failures: [QwenTranslationError] = []
-    func addSource(_ text: String, _ final: Bool) { source.append(.init(value: text, final: final)) }
-    func addTranslation(_ text: String, _ final: Bool) { translation.append(.init(value: text, final: final)) }
+    func addCaption(_ event: QwenCaptionEvent) { captions.append(event) }
     func addAudio(_ data: Data) { audio.append(data) }
     func fail(_ error: Error) { if let error = error as? QwenTranslationError { failures.append(error) } }
 }
@@ -227,10 +224,11 @@ struct QwenRealtimeTranslationServiceTests {
         guard case .updated(nil, ["text", "audio"]) = updated else { Issue.record("Qwen Audio session.updated required"); return }
 
         let source = try QwenServerEvent.parse(Data(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"source","text":"Hello ","stash":"world"}"#.utf8), model: .audio31RealtimePlus)
-        guard case .source("source", "Hello world", false) = source else { Issue.record("stable and provisional source text required"); return }
+        guard case .caption(.source(id: "source", text: "Hello world", update: .snapshot), responseID: nil) = source
+        else { Issue.record("stable and provisional source text required"); return }
 
-        let response = try QwenServerEvent.parse(Data(#"{"type":"response.done","response":{"status":"completed"}}"#.utf8), model: .audio31RealtimePlus)
-        guard case .responseFinished = response else { Issue.record("response.done required"); return }
+        let response = try QwenServerEvent.parse(Data(#"{"type":"response.done","response":{"id":"r","status":"completed"}}"#.utf8), model: .audio31RealtimePlus)
+        guard case .responseFinished("r", cancelled: false) = response else { Issue.record("response.done required"); return }
     }
 
     @Test func audio31FinishDrainsVADAndWaitsForResponseDone() async throws {
@@ -251,10 +249,10 @@ struct QwenRealtimeTranslationServiceTests {
         for audio in socket.messages.dropFirst().compactMap({ $0["audio"] as? String }).suffix(10) {
             #expect(Data(base64Encoded: audio) == Data(repeating: 0, count: 3_200))
         }
-        socket.emit(["type": "response.created", "response": ["status": "in_progress"]])
+        socket.emit(["type": "response.created", "response": ["id": "r", "status": "in_progress"]])
         socket.emit(["type": "conversation.item.input_audio_transcription.completed", "item_id": "source", "transcript": "Hello."])
         socket.emit(["type": "response.text.done", "item_id": "translated", "text": "안녕하세요."])
-        socket.emit(["type": "response.done", "response": ["status": "completed"]])
+        socket.emit(["type": "response.done", "response": ["id": "r", "status": "completed"]])
         try await finishing.value
         #expect(socket.isClosed)
     }
@@ -277,7 +275,7 @@ struct QwenRealtimeTranslationServiceTests {
         #expect(socket.isClosed)
     }
 
-    @Test func audio31FinishWaitsForResponseThatStartedBeforeDraining() async throws {
+    @Test func audio31FinishWaitsForResponseAndLateSourceFinal() async throws {
         let socket = QwenSocketStub(model: .audio31RealtimePlus)
         let service = QwenRealtimeTranslationService(
             keyProvider: { "test-only" }, connectionFactory: { _ in socket },
@@ -285,38 +283,138 @@ struct QwenRealtimeTranslationServiceTests {
         )
         defer { service.stop() }
         let results = QwenTestResults()
-        service.onSourceTranscript = { await results.addSource($0, $1) }
+        service.onCaptionEvent = { await results.addCaption($0) }
         try await service.start(
             workspaceID: "ws-test", targetLanguage: .korean, audioOutputEnabled: false,
             model: .audio31RealtimePlus
         )
         service.append(try makeSample(frames: 1_600))
-        socket.emit(["type": "response.created", "response": ["status": "in_progress"]])
-        socket.emit(["type": "conversation.item.input_audio_transcription.completed", "item_id": "source", "transcript": "Hello."])
-        try await waitUntil { await results.source.count == 1 }
+        socket.emit(["type": "input_audio_buffer.committed", "item_id": "source"])
+        socket.emit(["type": "response.created", "response": ["id": "r", "status": "in_progress"]])
+        try await waitUntil { await results.captions == [.sourceStarted("source")] }
 
         let finishing = Task { try await service.finish() }
         try await waitUntil { socket.messageTypes.filter { $0 == "input_audio_buffer.append" }.count == 11 }
         try await Task.sleep(for: .milliseconds(60))
         #expect(!socket.isClosed)
 
-        socket.emit(["type": "response.done", "response": ["status": "completed"]])
+        socket.emit(["type": "response.done", "response": ["id": "r", "status": "completed"]])
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(!socket.isClosed)
+        socket.emit(["type": "conversation.item.input_audio_transcription.completed", "item_id": "source", "transcript": "Hello."])
         try await finishing.value
+        #expect(await results.captions.last == .source(id: "source", text: "Hello.", update: .final))
         #expect(socket.isClosed)
     }
 
     @Test func ledgerDeliversDeltasAndAuthoritativeFinalOnceWithoutMixingItems() throws {
         var ledger = QwenTextLedger()
-        #expect(try ledger.apply(id: "one", text: "안녕", final: false) == "안녕")
-        #expect(try ledger.apply(id: "one", text: "하세요", final: false) == "하세요")
+        #expect(try ledger.apply(id: "one", text: "안녕", update: .delta))
+        #expect(try ledger.apply(id: "one", text: "하세요", update: .delta))
         #expect(!ledger.isDrained)
-        #expect(throws: QwenTranslationError.invalidResponse) { try ledger.apply(id: "two", text: "later", final: false) }
-        #expect(try ledger.apply(id: "one", text: "안녕하세요.", final: true) == "안녕하세요.")
+        #expect(try ledger.apply(id: "two", text: "later", update: .delta))
+        #expect(try ledger.apply(id: "one", text: "안녕하세요.", update: .final))
+        #expect(!ledger.isDrained)
+        #expect(try ledger.apply(id: "two", text: "", update: .final))
         #expect(ledger.isDrained)
-        #expect(try ledger.apply(id: "one", text: "안녕하세요.", final: true) == nil)
-        #expect(try ledger.apply(id: "one", text: "stale", final: false) == nil)
-        #expect(try ledger.apply(id: "two", text: "", final: true) == "")
-        #expect(throws: QwenTranslationError.backlog) { try ledger.apply(id: "three", text: String(repeating: "a", count: 256 * 1_024 + 1), final: false) }
+        #expect(try !ledger.apply(id: "one", text: "안녕하세요.", update: .final))
+        #expect(try !ledger.apply(id: "one", text: "stale", update: .delta))
+        let snapshot = String(repeating: "a", count: 256 * 1_024)
+        #expect(try ledger.apply(id: "three", text: snapshot, update: .snapshot))
+        #expect(try ledger.apply(id: "three", text: snapshot, update: .snapshot))
+        #expect(throws: QwenTranslationError.backlog) {
+            try ledger.apply(id: "three", text: "a", update: .delta)
+        }
+    }
+
+    @Test(arguments: QwenTranslationModel.selectableCases)
+    func transportsTurnLinksAndOutOfOrderFinals(_ model: QwenTranslationModel) async throws {
+        let socket = QwenSocketStub(model: model)
+        let service = makeService(socket)
+        defer { service.stop() }
+        let results = QwenTestResults()
+        service.onCaptionEvent = { await results.addCaption($0) }
+        service.onError = { await results.fail($0) }
+        try await service.start(
+            workspaceID: "ws-test", targetLanguage: .korean, audioOutputEnabled: false, model: model
+        )
+
+        socket.emit(["type": "input_audio_buffer.committed", "item_id": "first"])
+        socket.emit(["type": "conversation.item.created", "item": [
+            "type": "message", "id": "first", "role": "user",
+        ]])
+        socket.emit(["type": "conversation.item.created", "item": [
+            "type": "message", "id": "second", "role": "user",
+        ]])
+        var preview: [String: Any] = [
+            "type": "conversation.item.input_audio_transcription.delta", "item_id": "first",
+        ]
+        if model == .audio31RealtimePlus {
+            preview["text"] = "He"
+            preview["stash"] = "llo"
+        } else {
+            preview["delta"] = "Hello"
+        }
+        socket.emit(preview)
+        socket.emit(["type": "conversation.item.created", "previous_item_id": "first", "item": [
+            "type": "message", "id": "first-output", "role": "assistant",
+        ]])
+        socket.emit(["type": "response.text.delta", "item_id": "first-output", "delta": "안녕"])
+        socket.emit(["type": "response.text.done", "item_id": "second-output", "text": "감사합니다."])
+        socket.emit(["type": "conversation.item.created", "previous_item_id": "second", "item": [
+            "type": "message", "id": "second-output", "role": "assistant",
+        ]])
+        socket.emit(["type": "response.text.done", "item_id": "first-output", "text": "안녕하세요."])
+        socket.emit(["type": "conversation.item.input_audio_transcription.completed", "item_id": "second", "transcript": "Thanks."])
+        socket.emit(["type": "conversation.item.input_audio_transcription.completed", "item_id": "first", "transcript": "Hello."])
+
+        try await waitUntil { await results.captions.count == 10 }
+        #expect(await results.failures.isEmpty)
+        #expect(await results.captions == [
+            .sourceStarted("first"),
+            .sourceStarted("second"),
+            .source(id: "first", text: "Hello", update: model == .audio31RealtimePlus ? .snapshot : .delta),
+            .link(inputID: "first", outputID: "first-output"),
+            .translation(id: "first-output", text: "안녕", update: .delta),
+            .translation(id: "second-output", text: "감사합니다.", update: .final),
+            .link(inputID: "second", outputID: "second-output"),
+            .translation(id: "first-output", text: "안녕하세요.", update: .final),
+            .source(id: "second", text: "Thanks.", update: .final),
+            .source(id: "first", text: "Hello.", update: .final),
+        ])
+    }
+
+    @Test func audio31CancellationClosesOnlyItsOwnOutput() async throws {
+        let socket = QwenSocketStub(model: .audio31RealtimePlus)
+        let service = makeService(socket)
+        defer { service.stop() }
+        let results = QwenTestResults()
+        service.onCaptionEvent = { await results.addCaption($0) }
+        service.onError = { await results.fail($0) }
+        try await service.start(
+            workspaceID: "ws-test", targetLanguage: .korean, audioOutputEnabled: false, model: .audio31RealtimePlus
+        )
+
+        socket.emit(["type": "response.created", "response": ["id": "r1", "status": "in_progress"]])
+        socket.emit(["type": "response.output_item.added", "response_id": "r1", "item": [
+            "type": "message", "id": "older", "role": "assistant",
+        ]])
+        socket.emit(["type": "response.text.delta", "item_id": "older", "delta": "지"])
+        socket.emit(["type": "response.created", "response": ["id": "r2", "status": "in_progress"]])
+        socket.emit(["type": "response.text.delta", "response_id": "r2", "item_id": "newer", "delta": "새"])
+        socket.emit(["type": "response.done", "response": ["id": "r1", "status": "cancelled"]])
+        socket.emit(["type": "response.text.done", "response_id": "r1", "item_id": "older", "text": "늦은 텍스트"])
+        socket.emit(["type": "response.text.done", "response_id": "r2", "item_id": "newer", "text": "새로운 문장."])
+        socket.emit(["type": "response.done", "response": ["id": "r2", "status": "completed"]])
+
+        try await waitUntil { await results.captions.count == 4 }
+        #expect(await results.failures.isEmpty)
+        #expect(await results.captions == [
+            .translation(id: "older", text: "지", update: .delta),
+            .translation(id: "newer", text: "새", update: .delta),
+            .cancelTranslation("older"),
+            .translation(id: "newer", text: "새로운 문장.", update: .final),
+        ])
     }
 
     @Test func createdThenUpdatedGateAudioAndPauseDropsNewInput() async throws {
@@ -349,10 +447,9 @@ struct QwenRealtimeTranslationServiceTests {
         let service = makeService(socket)
         defer { service.stop() }
         let results = QwenTestResults()
-        service.onSourceTranscript = { await results.addSource($0, $1) }
-        service.onTranslation = { text, final in
-            try? await Task.sleep(for: .milliseconds(20))
-            await results.addTranslation(text, final)
+        service.onCaptionEvent = { event in
+            if case .translation = event { try? await Task.sleep(for: .milliseconds(20)) }
+            await results.addCaption(event)
         }
         service.onAudio = { await results.addAudio($0) }
         service.onError = { await results.fail($0) }
@@ -372,8 +469,13 @@ struct QwenRealtimeTranslationServiceTests {
         socket.emit(["type": "response.done", "response": ["status": "completed"]])
         socket.emit(["type": "session.finished"])
         try await finishing.value
-        #expect(await results.source == [.init(value: "Hello", final: false), .init(value: "Hello.", final: true)])
-        #expect(await results.translation == [.init(value: "안녕", final: false), .init(value: "하세요.", final: false), .init(value: "안녕하세요.", final: true)])
+        #expect(await results.captions == [
+            .source(id: "source", text: "Hello", update: .delta),
+            .source(id: "source", text: "Hello.", update: .final),
+            .translation(id: "translation", text: "안녕", update: .delta),
+            .translation(id: "translation", text: "하세요.", update: .delta),
+            .translation(id: "translation", text: "안녕하세요.", update: .final),
+        ])
         #expect(await results.audio == [pcm])
         #expect(await results.failures.isEmpty)
         #expect(socket.messageTypes == ["session.update", "input_audio_buffer.append", "session.finish"])
@@ -386,16 +488,16 @@ struct QwenRealtimeTranslationServiceTests {
         let service = makeService(socket)
         defer { service.stop() }
         let results = QwenTestResults()
-        service.onTranslation = { await results.addTranslation($0, $1) }
+        service.onCaptionEvent = { await results.addCaption($0) }
         service.onError = { await results.fail($0) }
         try await service.start(workspaceID: "ws-test", targetLanguage: .korean, audioOutputEnabled: false)
         socket.emit(["type": "response.text.delta", "item_id": "one", "delta": "안녕"])
         socket.emit(["type": "response.text.done", "item_id": "one", "text": "안녕하세요."])
-        try await waitUntil { await results.translation.count == 2 }
+        try await waitUntil { await results.captions.count == 2 }
         socket.emit(["type": "response.audio.delta", "delta": "AAA="])
         try await waitUntil { await !results.failures.isEmpty }
         #expect(await results.failures == [.invalidResponse])
-        #expect(await results.translation.last?.value == "안녕하세요.")
+        #expect(await results.captions.last == .translation(id: "one", text: "안녕하세요.", update: .final))
     }
 
     @Test func missingCredentialsTimeoutsAndCancellationCloseConnections() async throws {
@@ -483,16 +585,19 @@ struct QwenRealtimeTranslationServiceTests {
         let service = QwenRealtimeTranslationService(keyProvider: { "test-only" }, connectionFactory: { _ in pool.next() })
         defer { service.stop() }
         let results = QwenTestResults()
-        service.onTranslation = { await results.addTranslation($0, $1) }
+        service.onCaptionEvent = { await results.addCaption($0) }
         try await service.start(workspaceID: "ws-test", targetLanguage: .korean, audioOutputEnabled: false)
         old.emit(["type": "response.text.done", "item_id": "same", "text": "first"])
-        try await waitUntil { await results.translation.count == 1 }
+        try await waitUntil { await results.captions.count == 1 }
         service.stop()
         try await service.start(workspaceID: "ws-test", targetLanguage: .korean, audioOutputEnabled: false)
         old.emit(["type": "response.text.done", "item_id": "late", "text": "stale"])
         fresh.emit(["type": "response.text.done", "item_id": "same", "text": "new"])
-        try await waitUntil { await results.translation.count == 2 }
-        #expect(await results.translation.map(\.value) == ["first", "new"])
+        try await waitUntil { await results.captions.count == 2 }
+        #expect(await results.captions == [
+            .translation(id: "same", text: "first", update: .final),
+            .translation(id: "same", text: "new", update: .final),
+        ])
     }
 
     private func makeService(_ socket: QwenSocketStub, timeout: Duration = .seconds(2)) -> QwenRealtimeTranslationService {
