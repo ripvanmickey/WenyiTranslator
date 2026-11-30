@@ -582,6 +582,87 @@ struct TranscriptAIServiceTests {
         }
     }
 
+    @Test func advancedReviewRetriesAContextSupportedTermWithinNeighboringGaps() async throws {
+        let preceding = VideoSubtitleCue(id: 144, start: 663.808, end: 667.072,
+            source: "BMWの場合は、もう皆さんご存知のようにね。", translation: "至于宝马，相信大家都已经知道了。")
+        let target = VideoSubtitleCue(id: 145, start: 667.552, end: 670.112,
+            source: "ブドウのメインは後ろに持ってきますよ。", translation: "葡萄的主要部分放到后面来。")
+        let following = VideoSubtitleCue(id: 146, start: 671.136, end: 673.568,
+            source: "リアにメイン駆動を持っておいて、", translation: "后部保留主驱动，")
+        let correctedSource = "駆動のメインは後ろに持ってきますよ。"
+        let correctedTranslation = "把主要驱动放在后面。"
+        let cases: [(text: String, tightGaps: Bool, accepted: Bool)] = [
+            (correctedSource, false, true),
+            (target.source, false, false),
+            (correctedSource + "駆動。", false, false),
+            (correctedSource, true, true)
+        ]
+
+        for testCase in cases {
+            var before = preceding
+            var after = following
+            if testCase.tightGaps {
+                before.end = 667.502
+                after.start = 670.162
+            }
+            let exact = VideoAudioRange(start: target.start, end: target.end)
+            let retry = testCase.tightGaps ? VideoAudioRange(start: before.end, end: after.start)
+                : VideoAudioRange(start: 667.302, end: 670.362)
+            let document = VideoSubtitleDocument(videoID: "PiDho-wy0Ls", title: "BMW iX3 試乗レビュー",
+                sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "openAI", input: "openAI-gpt-transcribe",
+                cues: [before, target, after], completed: true)
+            var clips: [VideoAudioRange] = []
+            var retranslations: [String] = []
+            var updated: VideoSubtitleDocument?
+            try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced, recordDiagnostics: true) { _ in
+                """
+                {"corrections":[{"index":1,"original":"ブドウ","replacement":"駆動","scope":"term",
+                  "confidence":"high","evidenceIndex":2,"evidence":"\(after.source)"}]}
+                """
+            } audioEvidence: { range in
+                clips.append(range)
+                #expect(range.start >= before.end)
+                #expect(range.end <= after.start)
+                #expect(range.end - range.start <= 15)
+                return .init(text: range == exact ? target.source : testCase.text, clipRange: range)
+            } translate: { context in
+                retranslations.append(context.source)
+                return correctedTranslation
+            } commit: {
+                updated = $0
+            }
+
+            #expect(clips == [exact, retry])
+            #expect(retranslations == (testCase.accepted ? [correctedSource] : []))
+            let result = try #require(updated)
+            var expected = target
+            if testCase.accepted {
+                expected.source = correctedSource
+                expected.translation = correctedTranslation
+            }
+            #expect(result.cues == [before, expected, after])
+            let progress = try #require(result.reviewProgress)
+            #expect(progress.correctedCues == (testCase.accepted ? 1 : 0))
+            #expect(progress.unconfirmedEdits == (testCase.accepted ? nil : 1))
+            let diagnostics = try #require(progress.diagnostics).filter { $0.cueID == target.id }
+            var outcomes: [VideoSubtitleReviewDiagnostic.Outcome] = [.audioRejected]
+            outcomes += testCase.accepted ? [.audioAccepted, .retranslated] : [.audioRejected]
+            outcomes.append(.committed(sourceChanged: testCase.accepted, translationChanged: testCase.accepted))
+            #expect(diagnostics.map(\.outcome) == outcomes)
+            #expect(diagnostics.compactMap(\.audioRange) == clips)
+
+            let srt = VideoSubtitleTimeline.srt(result.cues)
+            #expect(srt.contains("00:11:07,552 --> "))
+            #expect(srt.contains(" --> 00:11:10,112"))
+            #expect(srt.contains("葡萄") == !testCase.accepted)
+            #expect(srt.contains("把主要驱动") == testCase.accepted)
+            for block in srt.components(separatedBy: "\n\n") {
+                let captions = block.split(whereSeparator: \.isNewline).dropFirst(2)
+                #expect(captions.reduce(0) { $0 + $1.count } <= 26)
+            }
+        }
+    }
+
     @Test func onlyAnAdvancedReviewWithTheCurrentTranslationCanRetranslateWithoutAudio() async throws {
         let cue = VideoSubtitleCue(id: 8, start: 30, end: 32, source: "フェンダーを説明しました。", translation: "介绍了风筝。", speechWords: [
             .init(text: "フェンダー", start: 30, end: 30.7),

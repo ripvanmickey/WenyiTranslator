@@ -206,6 +206,27 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         }
         var accepted: [Patch] = []
         var audioByRange: [VideoAudioRange: VideoSubtitleAudioReviewEvidence] = [:]
+        func confirmAudio(_ candidate: VideoSubtitleAudioReviewCandidate, cueID: Int,
+                          using audioEvidence: (VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence) async throws -> Bool {
+            try Task.checkCancellation()
+            let clip = VideoAudioRange(start: candidate.start, end: candidate.end)
+            let evidence: VideoSubtitleAudioReviewEvidence
+            if let saved = audioByRange[clip] {
+                evidence = saved
+            } else {
+                do {
+                    evidence = try await audioEvidence(clip)
+                } catch {
+                    diagnostic?(.init(cueID: cueID, outcome: .audioRequestFailed, audioRange: clip))
+                    throw error
+                }
+                try Task.checkCancellation()
+                audioByRange[clip] = evidence
+            }
+            let confirmed = VideoSubtitleAudioReview.confirms(candidate, evidence: evidence)
+            diagnostic?(.init(cueID: cueID, outcome: confirmed ? .audioAccepted : .audioRejected, audioRange: clip))
+            return confirmed
+        }
         for patch in proposed {
             if mode == .advanced, patch.edit.scope != .translation {
                 let cue = cues[patch.cueIndex]
@@ -222,27 +243,14 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                     changes.unconfirmedEdits += 1
                     continue
                 }
-                try Task.checkCancellation()
-                let clip = VideoAudioRange(start: candidate.start, end: candidate.end)
-                let evidence: VideoSubtitleAudioReviewEvidence
-                if let saved = audioByRange[clip] {
-                    evidence = saved
-                } else {
-                    do {
-                        evidence = try await audioEvidence(clip)
-                    } catch {
-                        diagnostic?(.init(cueID: cue.id, outcome: .audioRequestFailed, audioRange: clip))
-                        throw error
-                    }
-                    try Task.checkCancellation()
-                    audioByRange[clip] = evidence
+                var confirmed = try await confirmAudio(candidate, cueID: cue.id, using: audioEvidence)
+                if !confirmed, let retry = Self.contextualAudioRetry(for: patch, candidate: candidate, cues: cues) {
+                    confirmed = try await confirmAudio(retry, cueID: cue.id, using: audioEvidence)
                 }
-                guard VideoSubtitleAudioReview.confirms(candidate, evidence: evidence) else {
-                    diagnostic?(.init(cueID: cue.id, outcome: .audioRejected, audioRange: clip))
+                guard confirmed else {
                     changes.unconfirmedEdits += 1
                     continue
                 }
-                diagnostic?(.init(cueID: cue.id, outcome: .audioAccepted, audioRange: clip))
             }
             accepted.append(patch)
         }
@@ -367,6 +375,26 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         return .available(.init(original: meaningOnly ? "" : patch.edit.original,
                                 replacement: meaningOnly ? patch.edit.original : patch.edit.replacement,
                                 start: suspect.start, end: suspect.end))
+    }
+
+    private static func contextualAudioRetry(for patch: Patch, candidate: VideoSubtitleAudioReviewCandidate,
+                                             cues: [VideoSubtitleCue]) -> VideoSubtitleAudioReviewCandidate? {
+        let cue = cues[patch.cueIndex]
+        guard (patch.edit.scope ?? .term) == .term, patch.edit.confidence?.lowercased() == "high",
+              patch.edit.evidence.contains(candidate.replacement),
+              candidate.start == cue.start, candidate.end == cue.end,
+              cue.speechWords?.isEmpty != false else { return nil }
+
+        // Preserve a little of the phrase boundary when media transcodes have different priming or timing.
+        // Keep the extra audio inside the gaps so an occurrence in the adjacent subtitle never confirms this edit.
+        let maximumPadding = 0.25
+        let previousEnd = patch.cueIndex > 0 ? cues[patch.cueIndex - 1].end : 0
+        let nextStart = patch.cueIndex + 1 < cues.count ? cues[patch.cueIndex + 1].start : cue.end + maximumPadding
+        guard previousEnd.isFinite, nextStart.isFinite else { return nil }
+        let start = min(cue.start, max(0, previousEnd, cue.start - maximumPadding))
+        let end = max(cue.end, min(nextStart, cue.end + maximumPadding))
+        guard (start < cue.start || end > cue.end), end - start <= 15 else { return nil }
+        return .init(original: candidate.original, replacement: candidate.replacement, start: start, end: end)
     }
 
     private static func alignedWordPositions(for cue: VideoSubtitleCue) -> [(offsets: Range<Int>, word: VideoSubtitleWord)] {
