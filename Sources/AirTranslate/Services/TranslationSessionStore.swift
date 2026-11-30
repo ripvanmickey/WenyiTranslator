@@ -1479,6 +1479,8 @@ final class TranslationSessionStore {
     private var appleSpeechSegmentIDByLineID: [UUID: String] = [:]
     private var appleSpeechRevisionByLineID: [UUID: Int] = [:]
     private var appleSmallPartialFlushTask: Task<Void, Never>?
+    private var openAISystemAudioDraft: (text: String, language: LanguageOption)?
+    private var openAISystemAudioDraftTask: Task<Void, Never>?
     private var realtimeTranslationSourceText = ""
     private var realtimeTranslationOnlyText = ""
     private var realtimeTranslationParagraphs = RealtimeTranslationParagraphs()
@@ -1933,6 +1935,7 @@ final class TranslationSessionStore {
                 guard !Task.isCancelled, service === openAITranscriber, isRunning else { return }
                 service.stop()
                 flushOpenAITranscriptMailbox()
+                finishOpenAISystemAudioDraft()
                 flushPendingRecognizedCaption()
                 flushPendingCaptionPresentation()
                 if !isTranscribeOnlyMode {
@@ -2097,6 +2100,7 @@ final class TranslationSessionStore {
             openAITranscriber.stop()
         }
         flushOpenAITranscriptMailbox()
+        finishOpenAISystemAudioDraft()
         flushPendingRecognizedCaption()
         flushPendingCaptionPresentation()
         if isUsingLocalTranslation {
@@ -4302,9 +4306,61 @@ final class TranslationSessionStore {
         let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
+        guard audioInputSource == .systemAudio, !isTranscribeOnlyMode else {
+            presentGPTLiveTranscript(text, language: update.language, isFinal: update.isFinal)
+            return
+        }
+
+        let language = translationDirection(recognizedLanguage: update.language).source
+        if let draft = openAISystemAudioDraft, draft.language != language {
+            finishOpenAISystemAudioDraft()
+        }
+        openAISystemAudioDraftTask?.cancel()
+        openAISystemAudioDraftTask = nil
+
+        let source: String
+        if let draft = openAISystemAudioDraft {
+            let bothASCII = draft.text.last?.isASCII == true && text.first?.isASCII == true
+            let usesUnspacedScript = ["ja", "zh", "th"].contains { language.id.hasPrefix($0) }
+            let startsWithPunctuation = text.first.map { ".,!?;:。！？、，；：".contains($0) } == true
+            let joinsWithoutSpace = (usesUnspacedScript && !bothASCII) || startsWithPunctuation
+            source = draft.text + (joinsWithoutSpace ? "" : " ") + text
+        } else {
+            source = text
+        }
+
+        // A completed audio item can still be a fragment of the current sentence.
+        let lastWord = source.trimmingCharacters(in: CharacterSet(charactersIn: "\"'」』）】”’"))
+        let endsSentence = lastWord.last.map { ".!?。！？".contains($0) } == true
+        let completesCaption = update.isFinal && (endsSentence || source.count >= 160 || isPaused)
+        if completesCaption {
+            openAISystemAudioDraft = nil
+        } else if update.isFinal {
+            openAISystemAudioDraft = (source, language)
+            openAISystemAudioDraftTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return }
+                self?.finishOpenAISystemAudioDraft()
+            }
+        }
+        presentGPTLiveTranscript(source, language: language, isFinal: completesCaption, translatesPreview: false)
+    }
+
+    private func finishOpenAISystemAudioDraft() {
+        openAISystemAudioDraftTask?.cancel()
+        openAISystemAudioDraftTask = nil
+        guard let draft = openAISystemAudioDraft else { return }
+        openAISystemAudioDraft = nil
+        presentGPTLiveTranscript(draft.text, language: draft.language, isFinal: true)
+    }
+
+    private func presentGPTLiveTranscript(
+        _ text: String, language: LanguageOption, isFinal: Bool, translatesPreview: Bool = true
+    ) {
         let index = currentLineID.flatMap { id in lines.lastIndex { $0.id == id } }
         let previous = index.map { lines[$0] }
-        guard update.isFinal || previous?.sourceText != text else { return }
+        guard isFinal || previous?.sourceText != text else { return }
+        let shouldTranslate = !isTranscribeOnlyMode && (isFinal || translatesPreview)
         let previousTranslation = previous.flatMap {
             Self.isCompatibleLiveSource(current: text, requested: $0.translatedSourceText)
                 ? $0 : nil
@@ -4312,24 +4368,24 @@ final class TranslationSessionStore {
         let line = CaptionLine(
             id: previous?.id ?? UUID(),
             sourceText: text,
-            translatedText: previousTranslation?.translatedText ?? (isTranscribeOnlyMode ? "" : AppText.translating),
+            translatedText: previousTranslation?.translatedText ?? (shouldTranslate ? AppText.translating : ""),
             translatedSourceText: previousTranslation?.translatedSourceText ?? "",
             createdAt: previous?.createdAt ?? Date(),
-            isFinal: update.isFinal,
+            isFinal: isFinal,
             isTranslationComplete: previous?.isTranslationComplete == true && previous?.translatedSourceText == text,
             revision: (previous?.revision ?? 0) + 1,
             usesLongSessionDisplay: usesLongSessionMode
         )
         if let index { lines[index] = line } else { lines.append(line) }
-        let direction = translationDirection(recognizedLanguage: update.language)
+        let direction = translationDirection(recognizedLanguage: language)
         sourceLanguageByLineID[line.id] = direction.source
-        currentLineID = update.isFinal ? nil : line.id
+        currentLineID = isFinal ? nil : line.id
         lastRecognitionAt = Date()
         presentFloatingSourceText(text, identity: floatingIdentity(for: line.id))
         stageTranscriptForSave(text)
-        guard !isTranscribeOnlyMode else { return }
+        guard shouldTranslate else { return }
 
-        if update.isFinal {
+        if isFinal {
             // The final for this turn belongs in the ordered queue. Retire any previews
             // for the same row so they cannot run after it and overwrite its translation.
             if let preview = latestTranslationRequest, preview.line.id == line.id {
@@ -4352,7 +4408,7 @@ final class TranslationSessionStore {
         }
         requestTranslation(
             for: line, source: direction.source, target: direction.target,
-            preservesOrdering: update.isFinal, bypassesDebounce: update.isFinal
+            preservesOrdering: isFinal, bypassesDebounce: isFinal
         )
     }
 
@@ -4822,6 +4878,9 @@ final class TranslationSessionStore {
         lastRecognizedText = ""
         lastRecognizedWasFinal = false
         currentLineID = nil
+        openAISystemAudioDraft = nil
+        openAISystemAudioDraftTask?.cancel()
+        openAISystemAudioDraftTask = nil
         lastCaptionPresentationUpdateAt = Date.distantPast
         pendingCaptionPresentation = nil
         captionPresentationTask?.cancel()

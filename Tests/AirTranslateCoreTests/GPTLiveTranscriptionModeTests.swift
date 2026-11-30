@@ -811,6 +811,102 @@ struct GPTLiveTranscriptionModeTests {
 
     @Test
     @MainActor
+    func macAudioLiveTranslationJoinsUnfinishedTurnsAndSavesTheTail() async throws {
+        let fixture = try makeTranscriptionSession()
+        defer { cleanup(fixture) }
+        let session = fixture.session
+        session.useOpenAIMode(.translation)
+        session.audioInputSource = .systemAudio
+        session.sourceLanguage = try #require(LanguageOption.supported.first { $0.id == "ja-JP" })
+        session.targetLanguage = try #require(LanguageOption.supported.first { $0.id == "zh-CN" })
+        session.isTranscriptPersistenceEnabled = true
+        session.savesTranscriptTimestamps = false
+        session.savedTranscriptContentMode = .originalAndTranslation
+
+        let first = "窓にすき間があって、"
+        let second = "外の音"
+        let ending = "がそのまま聞こえます。"
+        let sentence = first + second + ending
+        let next = "窓を閉めましょう。"
+        let tail = "部屋を出るときは"
+        let originals = [sentence, next, tail]
+        let translations = ["窗户有条缝，外面的声音直接传进来。", "把窗户关上吧。", "离开房间时"]
+        var translationInputs: [String] = []
+        session.translationForTesting = { invocation in
+            translationInputs.append(invocation.text)
+            return originals.firstIndex(of: invocation.text).map { translations[$0] } ?? "意外的字幕片段"
+        }
+        let transcriber = session.activateLiveCallbackPipelineForTesting().openAITranscriber
+
+        func commit(_ id: String, after predecessor: String? = nil) {
+            let previousID = predecessor.map { "\"\($0)\"" } ?? "null"
+            transcriber.handleEventText(
+                #"{"type":"input_audio_buffer.committed","item_id":"\#(id)","previous_item_id":\#(previousID)}"#
+            )
+        }
+
+        func complete(_ id: String, text: String) {
+            transcriber.handleEventText(
+                #"{"type":"conversation.item.input_audio_transcription.completed","item_id":"\#(id)","transcript":"\#(text)"}"#
+            )
+        }
+
+        commit("first")
+        complete("first", text: first)
+        try #require(await waitForStore { session.lines.last?.sourceText == first })
+        let sentenceID = try #require(session.lines.last?.id)
+        #expect(session.lines.last?.isFinal == false)
+
+        commit("second", after: "first")
+        complete("second", text: second)
+        try #require(await waitForStore { session.lines.last?.sourceText == first + second })
+        #expect(session.lines.map(\.id) == [sentenceID])
+        #expect(translationInputs.isEmpty)
+
+        commit("ending", after: "second")
+        let partial = "がそのまま"
+        transcriber.handleEventText(
+            #"{"type":"conversation.item.input_audio_transcription.delta","item_id":"ending","delta":"\#(partial)"}"#
+        )
+        try #require(await waitForStore { session.lines.last?.sourceText == first + second + partial })
+        #expect(session.lines.map(\.id) == [sentenceID])
+        complete("ending", text: ending)
+        try #require(await waitForStore { session.lines.last?.isTranslationComplete == true })
+        #expect(session.lines.first?.id == sentenceID)
+        #expect(session.lines.map(\.sourceText) == [sentence])
+        #expect(translationInputs == [sentence])
+
+        commit("next", after: "ending")
+        complete("next", text: next)
+        try #require(await waitForStore {
+            session.lines.last?.sourceText == next && session.lines.last?.isTranslationComplete == true
+        })
+
+        commit("tail", after: "next")
+        complete("tail", text: tail)
+        try #require(await waitForStore { session.lines.last?.sourceText == tail })
+        #expect(session.lines.last?.isFinal == false)
+        #expect(translationInputs == [sentence, next])
+
+        session.stop()
+        try #require(await waitForStore { !session.isRunning })
+        #expect(translationInputs == originals)
+        #expect(session.lines.map(\.sourceText) == originals)
+        #expect(session.lines.map(\.translatedText) == translations)
+        #expect(session.lines.map(\.translatedSourceText) == originals)
+        #expect(session.lines.allSatisfy { $0.isFinal && $0.isTranslationComplete })
+
+        let files = try FileManager.default.contentsOfDirectory(at: fixture.transcriptsDirectoryURL, includingPropertiesForKeys: nil)
+        let original = try #require(files.first { $0.lastPathComponent.hasSuffix("_original.txt") })
+        let translation = try #require(files.first { $0.lastPathComponent.hasSuffix("_translation.txt") })
+        let savedOriginal = try String(contentsOf: original, encoding: .utf8)
+        let savedTranslation = try String(contentsOf: translation, encoding: .utf8)
+        #expect(savedOriginal.split(whereSeparator: \.isNewline).map(String.init) == originals)
+        #expect(savedTranslation.split(whereSeparator: \.isNewline).map(String.init) == translations)
+    }
+
+    @Test
+    @MainActor
     func liveTurnFinalReplacesItsPartialWithoutRewritingEarlierRows() async throws {
         let fixture = try makeTranscriptionSession()
         defer { cleanup(fixture) }
