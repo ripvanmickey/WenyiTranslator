@@ -2,6 +2,12 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.24 - 2026-11-30
+
+- Build 1298 retires local WhisperKit Tiny, Base, and Small and Qwen3-ASR 1.7B. Wenyi migrates those selections to Nemotron 3.5 0.6B on upgrade.
+- GPT-Live-Transcribe keeps unfinished Mac audio fragments together when they belong to the same sentence, with translations paired to the source captions.
+- OpenAI Keychain reads are quiet in the background. Use the authorization control in settings to allow access to the stored key.
+
 ## 1.16.23 - 2026-11-30
 
 - Build 1294 groups Qwen3.8 LiveTranslate and Qwen Audio 3.1 Realtime Plus captions by utterance. Each translation stays paired with its source even when responses arrive out of order.

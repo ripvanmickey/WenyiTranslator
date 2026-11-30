@@ -1,4 +1,4 @@
-**1.16.23 (빌드 1294)**에서는 Qwen3.8 LiveTranslate, Qwen Audio 3.1 Realtime Plus, GPT-Live-Transcribe의 실시간 자막을 발화별 카드로 나눕니다. 번역은 해당 원문과 함께 표시됩니다. [릴리스 노트](docs/releases/1.16.23.md)
+**1.16.24 (빌드 1298)**에서는 로컬 WhisperKit과 Qwen3-ASR 1.7B를 제거했습니다. 업데이트 시 해당 설정은 Nemotron 3.5 0.6B로 전환됩니다. [릴리스 노트](docs/releases/1.16.24.md)
 
 **1.16.6 / build 1268:** 로컬 음성 인식 및 미디어 자막의 텍스트 번역에 Cloudflare Workers AI를 추가했습니다. Account ID, Token, 모델을 별도로 설정하고 제공자 로고를 앱에 포함합니다. [설정 및 검증 범위](docs/cloudflare-workers-ai.md).
 

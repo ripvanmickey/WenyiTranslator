@@ -1,4 +1,4 @@
-**1.16.23（ビルド 1294）** では、Qwen3.8 LiveTranslate、Qwen Audio 3.1 Realtime Plus、GPT-Live-Transcribe のリアルタイム字幕を発話ごとのカードに分けます。訳文は対応する原文と一緒に表示されます。[リリースノート](docs/releases/1.16.23.md)
+**1.16.24（ビルド 1298）** でローカルの WhisperKit と Qwen3-ASR 1.7B を終了しました。アップデート時に、これらの設定は Nemotron 3.5 0.6B に切り替わります。[リリースノート](docs/releases/1.16.24.md)
 
 **1.16.6 / build 1268：** 端末内認識・メディア字幕の翻訳に Cloudflare Workers AI を追加しました。Account ID、Token、モデルを個別に設定し、サービスのロゴを同梱します。[設定と検証範囲](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.23（ビルド 1294）
+  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.24（ビルド 1298）
 </p>
 
 <p align="center">
