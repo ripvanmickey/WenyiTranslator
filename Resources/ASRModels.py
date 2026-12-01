@@ -2,7 +2,7 @@
 import argparse,hashlib,json,os,shutil,sys,time,ctypes,threading
 from pathlib import Path
 CATALOG=json.loads(Path(__file__).with_name('ASRModelCatalog.json').read_text())
-PUBLIC=('nemotron','qwen06','multitalker')
+PUBLIC=('nemotron','nemotronTranscribe','qwen06','multitalker')
 OUTPUT_LOCK=threading.Lock()
 def emit(**x):
  with OUTPUT_LOCK:print(json.dumps(x,ensure_ascii=False),flush=True)
@@ -17,6 +17,8 @@ def state(root,key):
  try:
   manifest=json.loads(mark.read_text())
   if manifest['revision']!=CATALOG[key]['revision'] or not manifest['files']:return None
+  expected=CATALOG[key].get('artifacts')
+  if expected and {entry['path']:entry['size'] for entry in manifest['files']}!={path:info['size'] for path,info in expected.items()}:return None
   for entry in manifest['files']:
    file=(dest/'files'/entry['path']).resolve()
    if not file.is_relative_to((dest/'files').resolve()) or not file.is_file() or file.stat().st_size!=entry['size']:return None
@@ -29,15 +31,48 @@ def checksum(file):
   for block in iter(lambda:f.read(4*1024*1024),b''):h.update(block)
  return h.hexdigest()
 
+class ArtifactIntegrityError(ValueError):
+    def __init__(self, name):
+        self.name = name
+        super().__init__('模型文件校验失败：' + name)
+
+def artifact_paths(model_files, artifacts):
+    root = model_files.resolve()
+    paths = {}
+    for name, info in artifacts.items():
+        file = model_files / name
+        if not file.resolve().is_relative_to(root) or not file.is_file() or file.stat().st_size != info['size']:
+            raise ArtifactIntegrityError(name)
+        paths[name] = file
+    return paths
+
+def verify_artifacts(model_files, artifacts):
+    paths = artifact_paths(model_files, artifacts)
+    for name, file in paths.items():
+        emit(type='progress', message='正在校验 ' + name, completed=0, total=0)
+        info = artifacts[name]
+        if 'sha256' in info:
+            digest = checksum(file)
+            expected = info['sha256']
+        else:
+            # Hugging Face publishes Git blob IDs for small files stored directly in Git.
+            content = file.read_bytes()
+            digest = hashlib.sha1(f'blob {len(content)}\0'.encode() + content, usedforsecurity=False).hexdigest()
+            expected = info['gitBlob']
+        if digest != expected:
+            raise ArtifactIntegrityError(name)
+
 def complete(root,key,origin):
  dest=folder(root,key);files=dest/'files';entries=[]
+ artifacts=CATALOG[key].get('artifacts')
  if key=='multitalker':
   weight=files/CATALOG[key]['filename']
   if not weight.is_file() or checksum(weight)!=CATALOG[key]['sha256']:raise ValueError('多人模型校验失败')
  else:
   if not (files/'config.json').is_file():raise ValueError('模型缺少配置文件')
   if not any(files.rglob('*.safetensors')):raise ValueError('模型缺少权重文件')
- for file in sorted(files.rglob('*')):
+ candidates=artifact_paths(files,artifacts).values() if artifacts else sorted(files.rglob('*'))
+ for file in candidates:
   if not file.is_file() or '.cache' in file.relative_to(files).parts:continue
   if not file.resolve().is_relative_to(files.resolve()):raise ValueError('模型包含外部文件链接')
   entries.append({'path':str(file.relative_to(files)),'size':file.stat().st_size})
@@ -55,6 +90,14 @@ def download(root,key):
    return value
  spec=CATALOG[key];dest=folder(root,key);dest.mkdir(parents=True,exist_ok=True)
  emit(type='progress',message='正在连接下载服务',completed=0,total=0)
+ if artifacts:=spec.get('artifacts'):
+  files=Path(snapshot_download(spec['repo'],revision=spec['revision'],local_dir=str(dest/'files'),tqdm_class=Progress,max_workers=3,allow_patterns=list(artifacts)))
+  try:
+   verify_artifacts(files,artifacts)
+  except ArtifactIntegrityError as failure:
+   snapshot_download(spec['repo'],revision=spec['revision'],local_dir=str(files),tqdm_class=Progress,allow_patterns=[failure.name],force_download=True)
+   verify_artifacts(files,artifacts)
+  return complete(root,key,'download')
  metadata=HfApi().model_info(spec['repo'],revision=spec['revision'],files_metadata=True)
  files=Path(snapshot_download(spec['repo'],revision=spec['revision'],local_dir=str(dest/'files'),tqdm_class=Progress,max_workers=3,allow_patterns=[spec['filename'],'README.md','LICENSE*'] if 'filename' in spec else None))
  # Verify large-file checksums against metadata for the pinned revision, not a mutable latest tag.
@@ -83,8 +126,19 @@ def copy_model_file(source,target):
  shutil.copy2(source,target)
 
 def import_old(root,key,old):
- from huggingface_hub import snapshot_download
  spec=CATALOG[key]
+ if artifacts:=spec.get('artifacts'):
+  source=artifact_paths(old,artifacts)
+  dest=folder(root,key)/'files';dest.mkdir(parents=True,exist_ok=True)
+  for name,file in source.items():
+   target=dest/name
+   if file.resolve()==target.resolve():continue
+   target.parent.mkdir(parents=True,exist_ok=True)
+   emit(type='progress',message='正在导入 '+name,completed=0,total=0)
+   copy_model_file(file,target)
+  verify_artifacts(dest,artifacts)
+  return complete(root,key,'import')
+ from huggingface_hub import snapshot_download
  if key=='multitalker':
   source=old.parent/'MultitalkerTrial/.runtime/models'/spec['filename'];dest=folder(root,key)/'files';dest.mkdir(parents=True,exist_ok=True);copy_model_file(source,dest/spec['filename']);return complete(root,key,'import')
  source=Path(snapshot_download(spec['repo'],revision=spec['revision'],cache_dir=str(old/'.runtime/models/hub'),local_files_only=True))
@@ -108,10 +162,19 @@ def main():
   if dest.exists():shutil.rmtree(dest)
  else:
   for key in ([a.model,'vad'] if a.model != 'multitalker' else [a.model]):
-   if state(root,key):continue
+   if state(root,key):
+    if a.action=='download' and (artifacts:=CATALOG[key].get('artifacts')):
+     dest=folder(root,key)
+     try:
+      verify_artifacts(dest/'files',artifacts)
+     except ArtifactIntegrityError:
+      (dest/'ready.json').unlink(missing_ok=True)
+      raise
+    continue
    if a.action=='import':
     if not a.old:raise ValueError('未选择旧版模型目录')
-    import_old(root,key,Path(a.old))
+    if a.model=='nemotronTranscribe' and key=='vad':download(root,key)
+    else:import_old(root,key,Path(a.old))
    else:download(root,key)
  emit(type='done',model=a.model)
 

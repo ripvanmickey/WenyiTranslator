@@ -4,7 +4,7 @@ AirTranslate is a macOS SwiftPM app. Use the repository scripts first so local a
 
 ## Toolchain
 
-Source builds require Xcode 27 with the macOS 27 SDK and Swift 6.4 or later for the speech input converter. The deployment target remains macOS 26, with newer system APIs guarded by runtime availability. Select the intended Xcode installation before running the commands below.
+Source builds require Xcode 27 with the macOS 27 SDK and Swift 6.4 or later for the speech input converter. The app targets macOS 14 on Apple Silicon and checks system availability before using newer APIs. Select the intended Xcode installation before running the commands below.
 
 ## Common Commands
 
@@ -44,6 +44,12 @@ Release build:
 ```bash
 swift build -c release
 ```
+
+### Nemotron media recognition
+
+The media caption source menu offers both Nemotron 3.5 Streaming 0.6B and Nemotron 3.5 Transcribe 30B-A4B NVFP4. Their Model buttons open the same manager, where each model can be downloaded or imported independently. The 30B model uses about 21.6 GB of storage. Selecting it for media also uses it for on-device audio verification during advanced review.
+
+`script/build_local_dmg.sh` prepares the separate Transcribe Python profile after the bundled CPython runtime is in place. Model weights are managed in the user's application support folder and are downloaded on demand.
 
 ## Version Metadata
 

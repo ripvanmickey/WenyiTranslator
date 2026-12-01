@@ -47,7 +47,10 @@ def prune(runtime, *, apply=False):
     manifest = json.loads((runtime / "runtime.json").read_text())
     native_files = set(manifest["native_files"])
     planned = []
-    for profile in ("legacy", "qwen"):
+    profiles = ["legacy", "qwen"]
+    if (runtime / "packages" / "transcribe").exists():
+        profiles.append("transcribe")
+    for profile in profiles:
         root = runtime / "packages" / profile
         if root.is_symlink() or root.parent.is_symlink() or not root.is_dir():
             raise ValueError(f"Invalid runtime profile: {profile}")

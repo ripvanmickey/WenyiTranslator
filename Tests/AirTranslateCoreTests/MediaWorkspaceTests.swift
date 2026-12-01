@@ -724,12 +724,21 @@ struct MediaWorkspaceTests {
         #expect(!model.showsImportAction)
         #expect(model.showsOpenAIConfiguration)
         #expect(VideoSubtitleInput.openAI.rawValue != "openAI")
-        #expect(VideoSubtitleInput.allCases == [.nemotron, .openAI, .gemini, .youtube, .imported])
+        #expect(VideoSubtitleInput.allCases == [.nemotron, .openAI, .nemotronTranscribe, .gemini, .youtube, .imported])
         #expect(VideoSubtitleInput.title(forCachedInput: "openAI") == "OpenAI · Whisper-1")
         let cloudKey = model.cacheSelectionKey
         model.input = .nemotron
         #expect(model.cacheSelectionKey != cloudKey)
         #expect(model.input.audioEngine == .nemotron)
+        #expect(!model.showsOpenAIConfiguration)
+        #expect(model.localReviewModel == .streaming)
+        let streamingKey = model.cacheSelectionKey
+        model.input = .nemotronTranscribe
+        #expect(model.cacheSelectionKey != streamingKey)
+        #expect(model.input.requiresAudioRecognition)
+        #expect(model.input.supportsReview(.advanced))
+        #expect(model.input.audioEngine.managedNemotronModel == .transcribe)
+        #expect(model.localReviewModel == .transcribe)
         #expect(!model.showsOpenAIConfiguration)
         model.translator = .openAI
         #expect(model.showsOpenAIConfiguration)

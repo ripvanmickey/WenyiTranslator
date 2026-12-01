@@ -12,11 +12,13 @@ struct VideoSubtitlePreloadView: View {
 
     private enum ModelConfiguration: Identifiable {
         case local(MediaLocalModelUse), online(CredentialProvider)
+        case speech(ManagedNemotronModel)
 
         var id: String {
             switch self {
             case let .local(use): "local:" + use.rawValue
             case let .online(provider): provider.rawValue
+            case let .speech(model): "speech:" + model.modelID
             }
         }
     }
@@ -111,6 +113,10 @@ struct VideoSubtitlePreloadView: View {
                     ScrollView { APIKeySettingsView(session: session, onlyProvider: provider) }
                         .frame(height: 360)
                 }
+            case let .speech(model):
+                LocalRecognitionSettingsView(session: session, isOnlineIndex: false,
+                                             managementOnly: true, initialManagedModelID: model.modelID,
+                                             onManageModel: {})
             }
         }
         .onChange(of: model.timingOffset) { _, _ in model.refreshCue() }
@@ -162,15 +168,14 @@ struct VideoSubtitlePreloadView: View {
                         openSettings()
                     }.fixedSize().accessibilityIdentifier("mediaConfigureGemini")
                 }
-                if model.input == .nemotron {
+                if let speechModel = model.input.audioEngine.managedNemotronModel {
                     Button(AppText.ui("模型", "Model", "モデル")) {
-                        session.requestGeneralSettings()
-                        openSettings()
+                        modelConfiguration = .speech(speechModel)
                     }.fixedSize().accessibilityIdentifier("mediaNemotronModelSettings")
                 }
             }
         }.disabled(model.isConfigurationLocked)
-        note(model.input == .nemotron
+        note(model.input.audioEngine.managedNemotronModel != nil
             ? AppText.ui("Nemotron 在本机识别音轨，需先下载模型。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。", "Nemotron recognizes audio on this Mac after its model is downloaded. Caption text and available video title, description, and keywords go to your translation service.", "モデルをダウンロードすると、Nemotron がこの Mac で音声を認識します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。")
             : model.input == .gemini
             ? AppText.ui("语音片段发送给 Gemini 3.5 Transcribe 识别。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。会产生相应 API 用量。", "Speech segments go to Gemini 3.5 Transcribe. Caption text and available video title, description, and keywords go to your translation service. API usage applies.", "発話ごとの音声を Gemini 3.5 Transcribe に送信します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。API 利用量が発生します。")
@@ -330,11 +335,14 @@ struct VideoSubtitlePreloadView: View {
                     "The selected review service receives captions, their translations, the video title, and surrounding captions.",
                     "選択した確認サービスに原文、訳文、動画タイトル、前後の字幕を送信します。"))
             }
+            let speechModel = model.localReviewModel == .transcribe ? "Nemotron 30B" : "Nemotron 0.6B"
             note(model.localReviewAudioAvailable
-                 ? AppText.ui("需要复听时，Nemotron 在本机识别短音频。", "Nemotron verifies short audio excerpts on this Mac when needed.", "必要に応じて、Nemotron がこの Mac で短い音声を再認識します。")
-                 : AppText.ui("下载 Nemotron 可在本机复听日语和英语。无法复听时会保留原文。",
-                    "Download Nemotron to verify Japanese and English audio on this Mac. The original text is kept when audio verification is unavailable.",
-                    "Nemotron をダウンロードすると、この Mac で日本語と英語の音声を確認できます。音声を確認できない場合は原文を保持します。"))
+                 ? AppText.ui("需要复听时，\(speechModel) 在本机识别短音频。",
+                    "\(speechModel) verifies short audio excerpts on this Mac when needed.",
+                    "必要に応じて、\(speechModel) がこの Mac で短い音声を再認識します。")
+                 : AppText.ui("本机复听需要可用的 \(speechModel) 模型。无法复听时会保留原文。",
+                    "On-device audio verification requires an available \(speechModel) model. The original text is kept when verification is unavailable.",
+                    "ローカル音声確認には利用可能な \(speechModel) モデルが必要です。確認できない場合は原文を保持します。"))
         }
         note(AppText.ui("需要修改的段落用所选翻译模型重译。", "The selected translation model retranslates affected captions.", "修正箇所は選択した翻訳モデルで再翻訳します。"))
     }

@@ -1,5 +1,12 @@
 import Foundation
 
+enum ManagedNemotronModel: Sendable {
+    case streaming
+    case transcribe
+
+    var modelID: String { self == .streaming ? "nemotron" : "nemotronTranscribe" }
+}
+
 /// App-owned interpreter + per-user model data. No build-machine runtime or trial folder is needed.
 enum ManagedASRRuntime {
     static let qwenModelID = "Qwen/Qwen3-ASR-0.6B"
@@ -16,7 +23,12 @@ enum ManagedASRRuntime {
         let runtime = resources.appendingPathComponent("ASRRuntime")
         let data = modelData ?? Self.data
         // Deliberately do not inherit Python paths, user-site packages or Hugging Face tokens.
-        let profile = engine == "qwen" ? "qwen" : "legacy"
+        let profile: String
+        switch engine {
+        case "qwen": profile = "qwen"
+        case ManagedNemotronModel.transcribe.modelID: profile = "transcribe"
+        default: profile = "legacy"
+        }
         var paths = [runtime.appendingPathComponent("packages/" + profile).path]
         if profile == "qwen" { paths.append(runtime.appendingPathComponent("packages/legacy").path) }
         paths.append(resources.appendingPathComponent("ASRProject").path)
@@ -31,13 +43,21 @@ enum ManagedASRRuntime {
         qwen == qwenModelID ? "qwen06" : "nemotron"
     }
     static func validate(_ id: String, resourceRoot: URL? = nil, modelData: URL? = nil) throws {
-        guard ["nemotron", "qwen06", "multitalker"].contains(id) else {
+        guard ["nemotron", "qwen06", "multitalker", ManagedNemotronModel.transcribe.modelID].contains(id) else {
             throw LocalSpeechRecognitionError(message: "不支持的本地识别模型。")
         }
         let runtime = (resourceRoot ?? resources).appendingPathComponent("ASRRuntime")
         let data = modelData ?? Self.data
         guard FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.12").path) else {
             throw LocalSpeechRecognitionError(message: "应用缺少内置识别组件，请重新安装完整版本。")
+        }
+        if id == ManagedNemotronModel.transcribe.modelID,
+           !FileManager.default.fileExists(atPath: runtime.appendingPathComponent("packages/transcribe/.requirements").path) {
+            throw LocalSpeechRecognitionError(message: AppText.ui(
+                "应用缺少 Nemotron 3.5 Transcribe 运行组件，请重新安装完整版本。",
+                "The Nemotron 3.5 Transcribe runtime is missing. Install the complete app package.",
+                "Nemotron 3.5 Transcribe の実行環境がありません。完全なアプリパッケージをインストールしてください。"
+            ))
         }
         let ids = id == "multitalker" ? [id] : [id, "vad"]
         for key in ids {

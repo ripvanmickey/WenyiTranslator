@@ -4,16 +4,23 @@ struct LocalRecognitionSettingsView: View {
     @Bindable var session: TranslationSessionStore
     let isOnlineIndex: Bool
     var managementOnly = false
+    var initialManagedModelID: String?
     let onManageModel: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var manager = ASRModelManager.shared
+    @State private var selectedManagementModelID: String?
     @State private var confirmsDeletion = false
-    private var managedID: String { session.localRecognitionEngine == "multitalker" ? "multitalker" : ManagedASRRuntime.modelID(qwen: session.qwenASRModel) }
+    private var managedID: String {
+        if managementOnly, let id = selectedManagementModelID ?? initialManagedModelID {
+            return id
+        }
+        return session.localRecognitionEngine == "multitalker" ? "multitalker" : ManagedASRRuntime.modelID(qwen: session.qwenASRModel)
+    }
     private var selectedManagedModel: ASRManagedModel { ASRManagedModel.all.first { $0.id == managedID } ?? ASRManagedModel.all[0] }
     private var locked: Bool { session.isRunning || session.isStarting || manager.isBusy }
 
     private var usesManagedModel: Bool {
-        session.usesManagedSpeechRecognition
+        managementOnly || session.usesManagedSpeechRecognition
     }
 
     private var modelManagementTitle: String {
@@ -110,8 +117,26 @@ struct LocalRecognitionSettingsView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    recognitionEnginePicker
-                        .accessibilityIdentifier("managedRecognitionModelPicker")
+                    Picker(modelManagementTitle, selection: Binding(
+                        get: { managedID }, set: { selectedManagementModelID = $0 }
+                    )) {
+                        ForEach(ASRManagedModel.all) { model in
+                            Label {
+                                Text(model.title)
+                            } icon: {
+                                if model.id == "qwen06" {
+                                    ProviderBrandIcon(provider: .qwen, size: 16, assetName: "qwen")
+                                } else {
+                                    ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia")
+                                }
+                            }
+                            .tag(model.id)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .disabled(locked)
+                    .accessibilityIdentifier("managedRecognitionModelPicker")
                     if usesManagedModel && manager.installed[managedID] != nil {
                         deleteModelButton
                     }
@@ -148,7 +173,7 @@ struct LocalRecognitionSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(24)
-        .frame(width: 460)
+        .frame(width: 520)
         .alert(AppText.ui("删除所选识别模型？之后需要重新下载才能使用。", "Delete the selected recognition model? You will need to download it again to use it.", "選択した認識モデルを削除しますか？再び使うにはダウンロードが必要です。"), isPresented: $confirmsDeletion) {
             Button(AppText.ui("取消", "Cancel", "キャンセル"), role: .cancel) {}
             Button(AppText.ui("删除模型", "Delete Model", "モデルを削除"), role: .destructive) {
@@ -201,10 +226,18 @@ struct LocalRecognitionSettingsView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = AppText.ui("导入", "Import", "読み込む")
-        panel.message = AppText.ui("选择旧版 NemotronTrial 文件夹。只导入模型文件，不运行旧目录中的程序。", "Choose the previous NemotronTrial folder to import its model files.", "モデルファイルを読み込むには、以前の NemotronTrial フォルダを選択してください。")
-        let previousFolder = session.nemotronRuntimeFolder
-        if !previousFolder.isEmpty && FileManager.default.fileExists(atPath: previousFolder + "/.runtime/models") {
-            panel.directoryURL = URL(fileURLWithPath: previousFolder, isDirectory: true)
+        if id == ASRManagedModel.transcribeID {
+            panel.message = AppText.ui(
+                "选择包含 Nemotron 3.5 Transcribe 权重和配置的文件夹。闻译会校验文件后导入。",
+                "Select the folder containing the Nemotron 3.5 Transcribe weights and configuration. Wenyi verifies the files before preparing the model.",
+                "Nemotron 3.5 Transcribe の重みと設定を含むフォルダを選択してください。検証後にモデルを準備します。"
+            )
+        } else {
+            panel.message = AppText.ui("选择旧版 NemotronTrial 文件夹。只导入模型文件，不运行旧目录中的程序。", "Choose the previous NemotronTrial folder to import its model files.", "モデルファイルを読み込むには、以前の NemotronTrial フォルダを選択してください。")
+            let previousFolder = session.nemotronRuntimeFolder
+            if !previousFolder.isEmpty && FileManager.default.fileExists(atPath: previousFolder + "/.runtime/models") {
+                panel.directoryURL = URL(fileURLWithPath: previousFolder, isDirectory: true)
+            }
         }
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         Task { await manager.importOld(id, folder: folder.path) }

@@ -19,6 +19,7 @@ if [[ "${AIRTRANSLATE_DISABLE_MANIFEST_SANDBOX:-0}" == 1 ]]; then BUILD_ARGS+=(-
 if [[ -n "${SWIFT_CACHE_PATH:-}" ]]; then BUILD_ARGS+=(--cache-path "$SWIFT_CACHE_PATH"); fi
 if [[ -n "${SWIFT_BUILD_PATH:-}" ]]; then BUILD_ARGS+=(--scratch-path "$SWIFT_BUILD_PATH"); fi
 cd "$ROOT_DIR"
+bash "$ROOT_DIR/script/prepare_transcribe_runtime.sh"
 xcrun --sdk macosx swift build "${BUILD_ARGS[@]}"
 BINARY_DIR="$(xcrun --sdk macosx swift build "${BUILD_ARGS[@]}" --show-bin-path)"
 LINKED_SDK="$(xcrun vtool -show-build "$BINARY_DIR/AirTranslate" | awk '$1 == "sdk" { print $2 }')"

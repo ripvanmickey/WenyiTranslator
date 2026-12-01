@@ -6,9 +6,17 @@ struct ASRManagedModel: Identifiable {
     let title: String
     let detail: String
     let downloadSize: String
+    static let transcribeID = "nemotronTranscribe"
+
     static var all: [Self] {
         [
             .init(id: "nemotron", title: AppText.ui("Nemotron 3.5 · 0.6B（推荐）", "Nemotron 3.5 · 0.6B (Recommended)", "Nemotron 3.5 · 0.6B（推奨）"), detail: AppText.ui("按当前实测，英语和日语的速度、识别效果最好，适合实时字幕。", "Recommended for live English and Japanese captions based on our tests.", "実測では英語と日本語の速度と認識精度が良好で、リアルタイム字幕に適しています。"), downloadSize: AppText.ui("约 1.2 GB", "About 1.2 GB", "約 1.2 GB")),
+            .init(
+                id: transcribeID,
+                title: "Nemotron 3.5 Transcribe · 30B-A4B (NVFP4)",
+                detail: AppText.ui("用于本机媒体字幕的多语言转写。", "Multilingual transcription for local media captions.", "ローカルのメディア字幕向けの多言語文字起こしモデルです。"),
+                downloadSize: AppText.ui("约 21.6 GB", "About 21.6 GB", "約 21.6 GB")
+            ),
             .init(id: "qwen06", title: "Qwen3-ASR · 0.6B", detail: AppText.ui("更轻量的对比选项。建议仅用于英语试用，不推荐用于日语。", "A lighter model for English trials.", "英語の試用向けの軽量モデルです。"), downloadSize: AppText.ui("约 1.8 GB", "About 1.8 GB", "約 1.8 GB")),
             .init(id: "multitalker", title: AppText.ui("Multitalker Parakeet（实验）", "Multitalker Parakeet (Experimental)", "Multitalker Parakeet（実験的）"), detail: AppText.ui("仅英语；实时单路草稿，段尾多人校正，不保证比 Nemotron 更快。", "English only. Shows a live draft and corrects speaker turns at the end of each segment.", "英語のみ対応。暫定字幕を表示し、区間の確定時に話者の区切りを修正します。"), downloadSize: AppText.ui("约 833 MB", "About 833 MB", "約 833 MB"))
         ]
@@ -68,18 +76,22 @@ final class ModelAssetOperation: @unchecked Sendable {
     func refresh() {
         var available: [String: Int64] = [:]
         let catalogData = try? Data(contentsOf: ManagedASRRuntime.resources.appendingPathComponent("ASRModelCatalog.json"))
-        let catalog = catalogData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: [String: String]] } ?? [:]
+        let catalog = catalogData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: [String: Any]] } ?? [:]
         for model in ASRManagedModel.all {
             let folder = ManagedASRRuntime.data.appendingPathComponent("models/" + model.id)
             if model.id != "multitalker",
                !FileManager.default.fileExists(atPath: ManagedASRRuntime.data.appendingPathComponent("models/vad/ready.json").path) { continue }
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent("ready.json")),
+            guard let spec = catalog[model.id], let revision = spec["revision"] as? String,
+                  let data = try? Data(contentsOf: folder.appendingPathComponent("ready.json")),
                   let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  record["revision"] as? String == catalog[model.id]?["revision"],
+                  record["revision"] as? String == revision,
                   let entries = record["files"] as? [[String: Any]], !entries.isEmpty else { continue }
+            let artifacts = spec["artifacts"] as? [String: [String: Any]]
+            if let artifacts, Set(entries.compactMap { $0["path"] as? String }) != Set(artifacts.keys) { continue }
             let root = folder.appendingPathComponent("files").resolvingSymlinksInPath().path + "/"
             let complete = entries.allSatisfy { entry in
                 guard let path = entry["path"] as? String, let size = entry["size"] as? NSNumber else { return false }
+                if let artifacts, (artifacts[path]?["size"] as? NSNumber)?.int64Value != size.int64Value { return false }
                 let file = folder.appendingPathComponent("files/" + path).resolvingSymlinksInPath()
                 guard file.path.hasPrefix(root), let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
                       let actual = attributes[.size] as? NSNumber else { return false }

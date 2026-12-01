@@ -57,6 +57,12 @@ CPython 3.12：许可证见 ASRRuntime/lib/python3.12/LICENSE.txt。
 
 - mlx-qwen3-asr 0.3.5
 
+### transcribe
+
+Nemotron 3.5 Transcribe 使用独立的 MLX Audio 0.6.5 和 MLX 0.32.4。
+依赖版本、官方 PyPI wheel 和校验和见 `ASRRuntime/requirements-transcribe.txt`。
+在打包机运行 `bash script/prepare_transcribe_runtime.sh` 可搭建该环境。
+
 ## 识别适配源码
 
 six-ddc/livecaption，固定提交 da182e0ae496743d975d4de556d3b6e450698a5c。

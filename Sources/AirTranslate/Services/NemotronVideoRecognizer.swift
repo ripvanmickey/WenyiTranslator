@@ -8,6 +8,7 @@ import AirTranslateCore
 /// dropping, credentials, or network requests. Load weights once, then await each
 /// phrase and its consumer before advancing the original media timeline.
 final class NemotronVideoRecognizer: @unchecked Sendable {
+    private let model: ManagedNemotronModel
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
@@ -20,9 +21,11 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
         let message: String?
     }
 
-    static func validate(resources: URL = ManagedASRRuntime.resources, modelData: URL = ManagedASRRuntime.data) throws {
-        do { try ManagedASRRuntime.validate("nemotron", resourceRoot: resources, modelData: modelData) }
+    static func validate(resources: URL = ManagedASRRuntime.resources, modelData: URL = ManagedASRRuntime.data,
+                         model: ManagedNemotronModel = .streaming) throws {
+        do { try ManagedASRRuntime.validate(model.modelID, resourceRoot: resources, modelData: modelData) }
         catch {
+            if model == .transcribe { throw VideoPreloadProblem(message: error.localizedDescription) }
             throw VideoPreloadProblem(message: AppText.ui("请先在设置 → 通用 → 语音识别引擎中下载或导入 Nemotron 模型。", "Download or import Nemotron in Settings → General → Speech Recognition Engine first.", "先に「設定 → 一般 → 音声認識エンジン」で Nemotron モデルをダウンロードまたは読み込んでください。"))
         }
         guard FileManager.default.fileExists(atPath: resources.appendingPathComponent("NemotronFileBridge.py").path) else {
@@ -30,12 +33,15 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
         }
     }
 
-    init(resources: URL, modelData: URL, language: LanguageOption, directory: URL) throws {
-        try Self.validate(resources: resources, modelData: modelData)
+    init(resources: URL, modelData: URL, language: LanguageOption, directory: URL,
+         model: ManagedNemotronModel = .streaming) throws {
+        try Self.validate(resources: resources, modelData: modelData, model: model)
+        self.model = model
         process.executableURL = resources.appendingPathComponent("ASRRuntime/bin/python3.12")
         process.arguments = ["-u", resources.appendingPathComponent("NemotronFileBridge.py").path,
-                             "--runtime", modelData.path, "--language", language.id, "--scratch-root", directory.path]
-        process.environment = ManagedASRRuntime.environment(engine: "nemotron", resourceRoot: resources, modelData: modelData)
+                             "--runtime", modelData.path, "--language", language.id, "--scratch-root", directory.path,
+                             "--engine", model.modelID]
+        process.environment = ManagedASRRuntime.environment(engine: model.modelID, resourceRoot: resources, modelData: modelData)
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -45,7 +51,7 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
     }
     func start() async throws {
         try process.run()
-        let reply = try await readReply(timeout: 120)
+        let reply = try await readReply(timeout: model == .transcribe ? 240 : 120)
         guard reply.type == "ready" else { throw VideoSubtitleError.invalidAudio }
     }
     func stop() {
@@ -55,14 +61,15 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
     }
     deinit { stop() }
 
-    func transcribe(_ asset: AVAsset, range: VideoAudioRange, index: Int, directory: URL) async throws -> VideoAudioRecognition {
+    func transcribe(_ asset: AVAsset, range: VideoAudioRange, index: Int, directory: URL,
+                    wordTimestamps: Bool = true) async throws -> VideoAudioRecognition {
         let file = directory.appendingPathComponent("nemotron-\(UUID().uuidString).f32")
         defer { try? FileManager.default.removeItem(at: file) }
         let pcm = try await Self.readPCM(asset, range: range)
         guard !pcm.isEmpty else { return .init(text: "") }
         try pcm.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        var request = try JSONSerialization.data(withJSONObject: ["id": index, "file": file.path])
+        var request = try JSONSerialization.data(withJSONObject: ["id": index, "file": file.path, "word_timestamps": wordTimestamps])
         request.append(0x0A)
         try input.fileHandleForWriting.write(contentsOf: request)
         let reply = try await readReply(timeout: 120)

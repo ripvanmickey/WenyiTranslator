@@ -8,19 +8,32 @@ import AirTranslateCore
 enum VideoSubtitleInput: String, CaseIterable, Identifiable {
     case nemotron
     case openAI = "openAI-gpt-transcribe"
-    case gemini, youtube, imported
+    case nemotronTranscribe, gemini, youtube, imported
     var id: String { rawValue }
-    var requiresAudioRecognition: Bool { self == .openAI || self == .gemini || self == .nemotron }
+    var requiresAudioRecognition: Bool {
+        switch self {
+        case .nemotron, .nemotronTranscribe, .openAI, .gemini: true
+        case .youtube, .imported: false
+        }
+    }
     func supportsReview(_ mode: VideoSubtitleReviewMode) -> Bool {
         requiresAudioRecognition || (self == .youtube && mode == .advanced)
     }
-    var audioEngine: VideoAudioRecognitionEngine { self == .nemotron ? .nemotron : self == .gemini ? .gemini : .openAI }
+    var audioEngine: VideoAudioRecognitionEngine {
+        switch self {
+        case .nemotron: .nemotron
+        case .nemotronTranscribe: .nemotronTranscribe
+        case .gemini: .gemini
+        case .openAI, .youtube, .imported: .openAI
+        }
+    }
     var title: String {
         switch self {
         case .youtube: AppText.ui("YouTube 已有字幕", "YouTube captions", "YouTube 字幕")
         case .openAI: "OpenAI · GPT-Transcribe"
         case .gemini: AppText.ui("Gemini 音轨识别 · 云端", "Gemini audio recognition · Cloud", "Gemini 音声認識・クラウド")
-        case .nemotron: AppText.ui("Nemotron 音轨识别 · 本地", "Nemotron audio · On-device", "Nemotron 音声認識・端末内")
+        case .nemotron: AppText.ui("Nemotron 3.5 · 0.6B 本地", "Nemotron 3.5 · 0.6B On-device", "Nemotron 3.5・0.6B 端末内")
+        case .nemotronTranscribe: AppText.ui("Nemotron 3.5 Transcribe · 30B 本地", "Nemotron 3.5 Transcribe · 30B On-device", "Nemotron 3.5 Transcribe・30B 端末内")
         case .imported: AppText.ui("导入 SRT／VTT", "Import SRT / VTT", "SRT／VTT を読み込む")
         }
     }
@@ -912,7 +925,9 @@ final class VideoSubtitlePreloadStore {
                 }
                 try Task.checkCancellation()
                 if selectedInput.requiresAudioRecognition && (document == nil || document?.audioProgress?.isRecognitionComplete == false) {
-                    if selectedInput == .nemotron { try NemotronVideoRecognizer.validate() }
+                    if let localModel = selectedInput.audioEngine.managedNemotronModel {
+                        try NemotronVideoRecognizer.validate(model: localModel)
+                    }
                     let geminiKey = selectedInput == .gemini
                         ? try await Task.detached { try GeminiAPIKeyStore.readAPIKey() }.value : nil
                     if selectedInput == .gemini, geminiKey?.isEmpty != false {
@@ -976,7 +991,7 @@ final class VideoSubtitlePreloadStore {
                         title = browserVideoTitle(for: video.id) ?? video.id
                         cues = importedCues
                         videoContext = nil
-                    case .openAI, .gemini, .nemotron:
+                    case .openAI, .gemini, .nemotron, .nemotronTranscribe:
                         throw VideoSubtitleError.invalidAudio
                     }
                     guard !cues.isEmpty, cues.count <= 30_000, (cues.last?.end ?? 0) <= 43_200 else {
@@ -1045,6 +1060,7 @@ final class VideoSubtitlePreloadStore {
         }
         if mode == .advanced && selectedReviewer != .astra { ASRModelManager.shared.refresh() }
         let useLocalAudio = mode == .advanced && selectedReviewer != .astra && localReviewAudioAvailable
+        let localReviewModel = self.localReviewModel
         let readAdvancedReviewKey = advancedReviewKey
         let selection = cacheSelectionKey
         let token = UUID(); generation = token
@@ -1120,7 +1136,8 @@ final class VideoSubtitlePreloadStore {
                     guard let file = reviewFile else { throw VideoSubtitleError.invalidAudio }
                     let evidence: VideoSubtitleAudioReviewEvidence
                     if useLocalAudio {
-                        evidence = try await self.audio.reviewEvidenceLocally(from: file, range: range, language: source)
+                        evidence = try await self.audio.reviewEvidenceLocally(from: file, range: range, language: source,
+                                                                              model: localReviewModel)
                     } else {
                         guard let astraKey else { throw TranscriptAIError.missingKey }
                         evidence = try await self.audio.reviewEvidence(from: file, range: range, language: source, apiKey: astraKey)
@@ -1284,10 +1301,17 @@ final class VideoSubtitlePreloadStore {
         }
     }
 
+    var localReviewModel: ManagedNemotronModel {
+        input.audioEngine.managedNemotronModel ?? .streaming
+    }
+
     var localReviewAudioAvailable: Bool {
-        let asr = ASRModelManager.shared
-        return ["en", "ja"].contains(String(sourceLanguage.id.prefix(2))) && asr.installed["nemotron"] != nil
-            && ManagedASRRuntime.available
+        let asrModel = localReviewModel
+        if asrModel == .streaming, !["en", "ja"].contains(String(sourceLanguage.id.prefix(2))) {
+            return false
+        }
+        return ASRModelManager.shared.installed[asrModel.modelID] != nil
+            && (try? NemotronVideoRecognizer.validate(model: asrModel)) != nil
     }
 
     static func timestamp(_ seconds: Double) -> String {
