@@ -150,8 +150,16 @@ actor TranscriptAIService {
 
     func reviewAdvancedVideoSubtitles(_ batch: VideoSubtitleReviewBatch, sourceLanguage: String,
                                       targetLanguage: String, model: TranscriptAIModel = .openAI,
-                                      apiKey: String?) async throws -> String {
-        let prompt = Self.advancedVideoReviewInstructions(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
+                                      apiKey: String?, retryingMalformedResponse: Bool = false) async throws -> String {
+        var prompt = Self.advancedVideoReviewInstructions(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
+        if retryingMalformedResponse {
+            prompt += """
+
+            The previous reply could not be parsed. Return one JSON object only. Include a "corrections" array.
+            Use the documented field types and scope values. Do not add prose or Markdown.
+            Return {"corrections":[]} if no edit meets the evidence requirements.
+            """
+        }
         let text = String(decoding: try JSONEncoder().encode(batch), as: UTF8.self)
         if model == .openAI {
             let request = try Self.advancedVideoReviewRequest(text, instructions: prompt, apiKey: apiKey)

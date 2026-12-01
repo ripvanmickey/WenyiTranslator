@@ -275,6 +275,17 @@ final class VideoSubtitlePreloadStore {
     private(set) var runningSourceReviewMode: VideoSubtitleReviewMode?
     var isReviewingSource: Bool { runningSourceReviewMode != nil }
     private var reviewRestartPending = false
+    private var sourceReviewTimer: SourceReviewTimer?
+
+    private struct SourceReviewTimer {
+        let startedAt = ContinuousClock.now
+        let previousSeconds: Double
+
+        var elapsedSeconds: Double {
+            let elapsed = startedAt.duration(to: .now).components
+            return previousSeconds + Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        }
+    }
     private(set) var isClearingCache = false
     var progress = 0.0
     var document: VideoSubtitleDocument?
@@ -540,6 +551,16 @@ final class VideoSubtitlePreloadStore {
             return "localServer:" + local.baseURL + ":" + local.modelID
         }
         return advancedReviewer.rawValue
+    }
+
+    var sourceReviewDuration: String? {
+        guard hasMatchingDocument,
+              let seconds = sourceReviewTimer?.elapsedSeconds ?? document?.reviewTiming?.elapsedSeconds,
+              seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return nil }
+        let elapsed = Self.timestamp(seconds)
+        return sourceReviewTimer == nil
+            ? AppText.ui("上次审查用时 \(elapsed)", "Last review took \(elapsed)", "前回の確認時間 \(elapsed)")
+            : AppText.ui("审查已用时 \(elapsed)", "Review elapsed \(elapsed)", "確認の経過時間 \(elapsed)")
     }
 
     var sourceReviewSummary: String? {
@@ -900,6 +921,13 @@ final class VideoSubtitlePreloadStore {
         let model = translationTextModel
         let selectedReviewer = advancedReviewer
         let identity = reviewIdentity(for: mode)
+        let previouslyElapsed: Double
+        if !restarting, let timing = original.reviewTiming, timing.mode == mode, timing.reviewerID == identity,
+           timing.elapsedSeconds.isFinite, timing.elapsedSeconds >= 0 {
+            previouslyElapsed = timing.elapsedSeconds
+        } else {
+            previouslyElapsed = 0
+        }
         let reviewer: TranscriptAIModel = switch selectedReviewer {
         case .astra: .openAI
         case .index: .index
@@ -915,6 +943,8 @@ final class VideoSubtitlePreloadStore {
         let token = UUID(); generation = token
         error = nil; runningSourceReviewMode = mode
         reviewRestartPending = restarting
+        let timer = SourceReviewTimer(previousSeconds: previouslyElapsed)
+        sourceReviewTimer = timer
         preparation = Task {
             var reviewDirectory = preparedDirectory
             var reviewFile = preparedAudio
@@ -926,12 +956,18 @@ final class VideoSubtitlePreloadStore {
                 if generation == token {
                     reviewRestartPending = false
                     runningSourceReviewMode = nil
+                    sourceReviewTimer = nil
                     preparation = nil
                 }
             }
             @MainActor func checkSelection() throws {
                 try Task.checkCancellation()
                 guard generation == token, cacheSelectionKey == selection else { throw CancellationError() }
+            }
+            func withElapsedReviewTime(_ document: VideoSubtitleDocument) -> VideoSubtitleDocument {
+                var document = document
+                document.reviewTiming = .init(mode: mode, reviewerID: identity, elapsedSeconds: timer.elapsedSeconds)
+                return document
             }
             do {
                 try checkSelection()
@@ -992,7 +1028,11 @@ final class VideoSubtitlePreloadStore {
                         }
                         return try await self.reviewService.reviewVideoSubtitles(batch, sourceLanguage: source.id,
                             model: model, apiKey: textKey)
-                    }, audioEvidence: self.reviewAudioOverride != nil || astraKey != nil || useLocalAudio ? verify : nil,
+                    }, retryMalformedReview: mode == .advanced && reviewer != .openAI ? { batch in
+                        try checkSelection()
+                        return try await self.reviewService.reviewAdvancedVideoSubtitles(batch, sourceLanguage: source.id,
+                            targetLanguage: target.id, model: reviewer, apiKey: reviewKey, retryingMalformedResponse: true)
+                    } : nil, audioEvidence: self.reviewAudioOverride != nil || astraKey != nil || useLocalAudio ? verify : nil,
                     translate: { context in
                         try checkSelection()
                         if source == target { return context.source }
@@ -1001,21 +1041,28 @@ final class VideoSubtitlePreloadStore {
                             videoContext: videoContext)
                     }, commit: { corrected in
                         try checkSelection()
-                        try await self.cache.save(corrected)
+                        let timed = withElapsedReviewTime(corrected)
+                        try await self.cache.save(timed)
                         guard self.generation == token, self.cacheSelectionKey == selection else { throw CancellationError() }
-                        self.document = corrected
+                        self.document = timed
                         self.reviewRestartPending = false
                         self.refreshCue()
                     })
             } catch {
-                guard generation == token, !Task.isCancelled, !(error is CancellationError) else { return }
-                self.error = error is VideoSubtitleReviewError
-                    ? AppText.ui("校对未完成，模型未返回可用结果。现有字幕可继续播放和导出。",
-                        "Review stopped because the model returned no usable result. You can still play and export the captions.",
-                        "モデルから有効な結果が返らず校正が中断されました。現在の字幕は再生・書き出しできます。")
-                    : AppText.ui("字幕审查未完成：\(Self.message(for: error))",
-                        "Caption review stopped: \(Self.message(for: error))",
-                        "字幕の確認が中断されました：\(Self.message(for: error))")
+                if generation == token, !Task.isCancelled, !(error is CancellationError) {
+                    self.error = Self.reviewFailureMessage(for: error)
+                }
+            }
+            if generation == token, cacheSelectionKey == selection, !isClearingCache, let document {
+                let timed = withElapsedReviewTime(document)
+                self.document = timed
+                do {
+                    try await cache.save(timed)
+                } catch {
+                    if self.error == nil {
+                        self.error = AppText.ui("无法保存审查用时。", "Could not save the review duration.", "確認時間を保存できませんでした。")
+                    }
+                }
             }
         }
         return true
@@ -1284,5 +1331,20 @@ final class VideoSubtitlePreloadStore {
     private static func message(for error: Error) -> String {
         if error is VideoSubtitleError { return AppText.ui("无法读取视频或字幕，请检查 YouTube 链接及 SRT／VTT 文件。", "Cannot read the video or captions. Check the YouTube link and SRT / VTT file.", "動画または字幕を読み込めません。YouTube リンクと SRT／VTT ファイルを確認してください。") }
         return error.localizedDescription
+    }
+
+    private static func reviewFailureMessage(for error: Error) -> String {
+        switch error as? VideoSubtitleReviewError {
+        case .invalidReviewResponse:
+            AppText.ui("审查模型没有返回可读取的审查结果。可从已保存的进度继续。", "The review model did not return readable review data. You can resume from saved progress.", "確認モデルが読み取れる確認結果を返しませんでした。保存済みの進捗から再開できます。")
+        case .emptyTranslation:
+            AppText.ui("审查后的重译返回空白。可从已保存的进度继续。", "Retranslation returned empty text. You can resume from saved progress.", "修正後の再翻訳結果が空でした。保存済みの進捗から再開できます。")
+        case .invalidResult:
+            AppText.ui("保存的审查进度无效。", "The saved review progress is invalid.", "保存済みの確認進捗が無効です。")
+        case .incompleteCaptions:
+            AppText.ui("请先完成字幕准备再审查。", "Complete caption preparation before reviewing.", "確認する前に字幕の準備を完了してください。")
+        case nil:
+            AppText.ui("字幕审查未完成：\(message(for: error))", "Caption review stopped: \(message(for: error))", "字幕の確認が中断されました：\(message(for: error))")
+        }
     }
 }

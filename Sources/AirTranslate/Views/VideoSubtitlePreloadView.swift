@@ -287,6 +287,13 @@ struct VideoSubtitlePreloadView: View {
                     .accessibilityIdentifier("mediaReviewSource")
             }
             if let summary = model.sourceReviewSummary { note(summary) }
+            if model.isReviewingSource {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let duration = model.sourceReviewDuration { note(duration) }
+                }
+            } else if let duration = model.sourceReviewDuration {
+                note(duration)
+            }
         }
     }
 

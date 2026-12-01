@@ -42,7 +42,7 @@ extension VideoSubtitleDocument {
 }
 
 public enum VideoSubtitleReviewError: Error, Sendable {
-    case invalidResult, incompleteCaptions, emptyTranslation
+    case invalidResult, invalidReviewResponse, incompleteCaptions, emptyTranslation
 }
 
 /// A phase of advanced review for one subtitle, without storing the model's text or the audio.
@@ -206,14 +206,20 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     fileprivate func changes(from response: String, in cues: [VideoSubtitleCue],
                              isolation: isolated (any Actor)? = #isolation,
                              review: (VideoSubtitleReviewBatch) async throws -> String,
+                             retryMalformedReview: ((VideoSubtitleReviewBatch) async throws -> String)?,
                              audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)?,
                              diagnostic: ((VideoSubtitleReviewDiagnostic) -> Void)?) async throws -> Changes {
-        guard let result = decode(response) else {
-            if let diagnostic {
-                for index in targets { diagnostic(.init(cueID: cues[index].id, outcome: .invalidResponse)) }
+        var decoded = decode(response)
+        if decoded == nil {
+            for index in targets { diagnostic?(.init(cueID: cues[index].id, outcome: .invalidResponse)) }
+            if let retryMalformedReview {
+                try Task.checkCancellation()
+                let retry = try await retryMalformedReview(self)
+                try Task.checkCancellation()
+                decoded = decode(retry)
             }
-            throw VideoSubtitleReviewError.invalidResult
         }
+        guard let result = decoded else { throw VideoSubtitleReviewError.invalidReviewResponse }
 
         let visible = Dictionary(uniqueKeysWithValues: lines.map { ($0.index, $0) })
         var changes = Changes()
@@ -739,6 +745,7 @@ public enum VideoSubtitleReviewPipeline {
         recordDiagnostics: Bool = false,
         reviewerID: String? = nil,
         review: (VideoSubtitleReviewBatch) async throws -> String,
+        retryMalformedReview: ((VideoSubtitleReviewBatch) async throws -> String)? = nil,
         audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)? = nil,
         translate: (VideoSubtitleTranslationContext) async throws -> String,
         commit: (VideoSubtitleDocument) async throws -> Void,
@@ -772,6 +779,7 @@ public enum VideoSubtitleReviewPipeline {
                 report?(event)
             }
             let changes = try await batch.changes(from: response, in: document.cues, review: review,
+                                                 retryMalformedReview: retryMalformedReview,
                                                  audioEvidence: audioEvidence, diagnostic: capture)
             let originalCues = capture == nil ? nil : Array(document.cues[batch.targets])
             unconfirmed += changes.unconfirmedEdits

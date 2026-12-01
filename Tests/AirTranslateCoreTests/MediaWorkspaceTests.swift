@@ -282,6 +282,31 @@ struct MediaWorkspaceTests {
         #expect(exported.allSatisfy { $0.source.filter { !$0.isNewline }.count <= 26 })
     }
 
+    @Test(arguments: [false, true])
+    func bilingualCaptionsKeepOriginalWhenTranslationAddsSentenceBreaks(hasSpeechTiming: Bool) throws {
+        let original = "最初は車体の揺れを確かめながらコースをゆっくり走って加速の反応を比べたあとで舗装の荒れた区間に移って乗り心地や前後の駆動力の変化も確認しました。"
+        let translation = "先慢速绕场测试车身的晃动情况。随后对比了车辆加速时的响应。接着驶上崎岖路面观察行驶舒适性。最后确认前后车轮的驱动力变化。"
+        let words = original.enumerated().map { index, character in
+            let start = Double(index) / 8
+            return VideoSubtitleWord(text: String(character), start: start, end: start + 0.125)
+        }
+        let cue = VideoSubtitleCue(id: 0, start: 0, end: Double(original.count) / 8,
+            source: original, translation: translation, speechWords: hasSpeechTiming ? words : nil)
+
+        let parts = VideoSubtitleTimeline.playbackParts(for: cue)
+        #expect(parts.count > 1)
+        #expect(parts.allSatisfy { !$0.source.isEmpty && !$0.translation.isEmpty })
+        #expect(parts.map(\.source).joined() == original)
+        #expect(parts.map(\.translation).joined() == translation)
+        #expect(parts.allSatisfy { $0.source.count + $0.translation.count <= 26 })
+        #expect(parts.first?.start == cue.start)
+        #expect(parts.last?.end == (hasSpeechTiming ? words.dropLast().last?.end : cue.end))
+
+        let exported = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([cue]).utf8))
+        #expect(exported.map(\.source) == parts.map { $0.source + "\n" + $0.translation })
+        #expect(zip(exported, parts).allSatisfy { abs($0.start - $1.start) <= 0.0005 && abs($0.end - $1.end) <= 0.0005 })
+    }
+
     @Test func timedAudioUsesSpeechBoundariesAndStaysBlankDuringThePause() async throws {
         let window = VideoAudioRange(start: 116.4, end: 131.42)
         let recognition = VideoAudioRecognition(text: "まず確認します。次に進みましょう。", words: [

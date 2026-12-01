@@ -658,6 +658,83 @@ struct TranscriptAIServiceTests {
         #expect(TranscriptAIMock.calls == 2)
     }
 
+    @Test @MainActor func advancedReviewTimeSurvivesAnInvalidFirstBatchAndResetsOnRerun() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let suiteName = "MediaReviewDuration-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let cache = VideoSubtitleCache(root: folder)
+        let client = service()
+        let videoID = "M7lc1UVf-VE"
+        let cue = VideoSubtitleCue(id: 1, start: 1, end: 3, source: "自然な字幕です。", translation: "这是自然的字幕。")
+        let document = VideoSubtitleDocument(videoID: videoID, title: "Review duration fixture",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: [cue], completed: true)
+        try await cache.save(document)
+
+        func makeModel() -> VideoSubtitlePreloadStore {
+            let model = VideoSubtitlePreloadStore(cache: cache, reviewService: client, advancedReviewKey: { "test-astra-key" },
+                settingsDefaults: defaults)
+            model.input = .nemotron
+            model.selectedReviewModel = .astra
+            model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+            return model
+        }
+
+        func waitForReview(_ model: VideoSubtitlePreloadStore) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while model.isReviewingSource {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        func savedDocument() async throws -> VideoSubtitleDocument {
+            try #require(try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN",
+                provider: "index", input: "nemotron"))
+        }
+
+        let failedModel = makeModel()
+        await failedModel.restoreCachedSelection()
+        #expect(failedModel.sourceReviewDuration == nil)
+        TranscriptAIMock.handler = { _ in (200, try openAICompletion("Invalid review result")) }
+        failedModel.reviewSourceAdvanced()
+        #expect(failedModel.sourceReviewDuration != nil)
+        try await waitForReview(failedModel)
+
+        var saved = try await savedDocument()
+        let failedTiming = try #require(saved.reviewTiming)
+        #expect(failedTiming.mode == .advanced)
+        #expect(failedTiming.reviewerID == "astra")
+        #expect(failedTiming.elapsedSeconds > 0)
+        #expect(saved.reviewProgress == nil)
+        #expect(failedModel.sourceReviewDuration != nil && failedModel.error != nil)
+
+        let previousSeconds = 120.0
+        saved.reviewTiming = .init(mode: .advanced, reviewerID: "astra", elapsedSeconds: previousSeconds)
+        try await cache.save(saved)
+        let resumedModel = makeModel()
+        await resumedModel.restoreCachedSelection()
+        #expect(resumedModel.sourceReviewDuration?.contains(VideoSubtitlePreloadStore.timestamp(previousSeconds)) == true)
+        TranscriptAIMock.handler = { _ in (200, try openAICompletion(#"{"corrections":[]}"#)) }
+        resumedModel.reviewSourceAdvanced()
+        try await waitForReview(resumedModel)
+
+        let resumed = try await savedDocument()
+        #expect(try #require(resumed.reviewTiming).elapsedSeconds > previousSeconds)
+        #expect(resumed.reviewProgress?.nextCue == 1)
+        #expect(resumedModel.error == nil && resumedModel.canRerunAdvancedReview)
+
+        resumedModel.rerunAdvancedReview()
+        try await waitForReview(resumedModel)
+        let rerun = try await savedDocument()
+        let rerunTiming = try #require(rerun.reviewTiming)
+        #expect(rerunTiming.elapsedSeconds > 0 && rerunTiming.elapsedSeconds < previousSeconds)
+        #expect(rerun.cues == [cue])
+        #expect(TranscriptAIMock.calls == 3)
+    }
+
     @Test func advancedReviewRelistensWhenNearbyEvidenceIsTheExactTwoCharacterTerm() async throws {
         let cue = VideoSubtitleCue(id: 1, start: 1, end: 3,
             source: "ブドウは前輪で行います。", translation: "用前轮处理葡萄。")
@@ -817,6 +894,9 @@ struct TranscriptAIServiceTests {
             try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced) { batch in
                 try await client.reviewAdvancedVideoSubtitles(batch, sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
                                                               model: .local(local), apiKey: key)
+            } retryMalformedReview: { _ in
+                Issue.record("An HTTP error should not trigger the format retry")
+                return #"{"corrections":[]}"#
             } translate: { _ in
                 Issue.record("A rejected review should not start retranslation")
                 return ""
@@ -828,6 +908,65 @@ struct TranscriptAIServiceTests {
             #expect(!message.contains(key))
         }
         #expect(TranscriptAIMock.calls == 1)
+    }
+
+    @Test func advancedReviewRetriesMalformedLocalJSONOnceAndKeepsEarlierProgress() async throws {
+        let cues = (0..<4).map { index in
+            VideoSubtitleCue(id: index, start: Double(index), end: Double(index + 1),
+                             source: "自然な字幕です。", translation: "这是自然的字幕。")
+        }
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: cues, completed: true)
+        let local = LocalTranslationConfiguration(baseURL: "http://127.0.0.1:1235/v1", modelID: "local-reviewer")
+        let noCorrections = #"{"corrections":[]}"#
+        let malformed = #"{"corrections":[{"index":"invalid"}]}"#
+
+        for retryIsValid in [true, false] {
+            let client = service()
+            TranscriptAIMock.handler = { request in
+                let body = try requestBody(request)
+                let messages = try #require(body["messages"] as? [[String: String]])
+                let instructions = try #require(messages.first?["content"])
+                #expect(instructions.contains("The previous reply could not be parsed.") == (TranscriptAIMock.calls == 3))
+                let content = try #require(messages.last?["content"])
+                let payload = try #require(try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+                let lines = try #require(payload["lines"] as? [[String: Any]])
+                let editable = lines.filter { $0["editable"] as? Bool == true }
+                #expect(editable.compactMap { $0["cueIndex"] as? Int }
+                    == (TranscriptAIMock.calls == 1 ? [0, 1, 2] : [3]))
+                if TranscriptAIMock.calls == 1 || (TranscriptAIMock.calls == 3 && retryIsValid) {
+                    return (200, try completion(noCorrections))
+                }
+                return (200, try completion(malformed))
+            }
+
+            var progress: [VideoSubtitleReviewProgress] = []
+            var gotInvalidResponse = false
+            do {
+                try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced, recordDiagnostics: true) { batch in
+                    try await client.reviewAdvancedVideoSubtitles(batch, sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
+                                                                  model: .local(local), apiKey: nil)
+                } retryMalformedReview: { batch in
+                    try await client.reviewAdvancedVideoSubtitles(batch, sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
+                                                                  model: .local(local), apiKey: nil, retryingMalformedResponse: true)
+                } translate: { _ in
+                    Issue.record("A malformed or empty corrections response should not trigger retranslation")
+                    return ""
+                } commit: { reviewed in
+                    #expect(reviewed.cues == cues)
+                    progress.append(try #require(reviewed.reviewProgress))
+                }
+            } catch VideoSubtitleReviewError.invalidReviewResponse {
+                gotInvalidResponse = true
+            }
+            #expect(gotInvalidResponse == !retryIsValid)
+            #expect(TranscriptAIMock.calls == 3)
+            #expect(progress.map(\.nextCue) == (retryIsValid ? [3, 4] : [3]))
+            if retryIsValid {
+                #expect(progress.last?.diagnostics?.filter { $0.outcome == .invalidResponse }.map(\.cueID) == [3])
+            }
+        }
     }
 
     @Test func missedCompoundCanBeRecoveredFromAnAnchoredIndependentTranscript() async throws {

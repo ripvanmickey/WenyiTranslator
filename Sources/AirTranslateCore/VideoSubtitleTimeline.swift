@@ -46,6 +46,18 @@ public struct VideoSubtitleCue: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public struct VideoSubtitleReviewTiming: Codable, Sendable {
+    public let mode: VideoSubtitleReviewMode
+    public let reviewerID: String?
+    public let elapsedSeconds: Double
+
+    public init(mode: VideoSubtitleReviewMode, reviewerID: String?, elapsedSeconds: Double) {
+        self.mode = mode
+        self.reviewerID = reviewerID
+        self.elapsedSeconds = elapsedSeconds
+    }
+}
+
 public struct VideoSubtitleDocument: Codable, Sendable {
     public var videoID: String
     public var title: String
@@ -58,6 +70,7 @@ public struct VideoSubtitleDocument: Codable, Sendable {
     public var completed: Bool
     public var audioProgress: VideoAudioPreparationProgress?
     public var reviewProgress: VideoSubtitleReviewProgress?
+    public var reviewTiming: VideoSubtitleReviewTiming?
     public var updatedAt: Date
     public init(videoID: String, title: String, sourceLanguage: String, targetLanguage: String,
                 provider: String, input: String, cues: [VideoSubtitleCue], videoContext: VideoTranscriptionContext? = nil,
@@ -105,10 +118,9 @@ public enum VideoSubtitleTimeline {
         let translation = sentenceRanges(in: cue.translation)
         let fewer = min(source.count, translation.count)
         let more = max(source.count, translation.count)
-        // Pair one sentence from each language when possible. Group at most two on the
-        // longer side. When the boundaries differ substantially, allow single-language
-        // parts instead of cutting a sentence or repeating it to fill an empty slot.
-        let groupCount = fewer == 0 ? more : max(fewer, (more + 1) / 2)
+        // A translation may add sentence breaks where speech has none. Group its
+        // sentences with the source before shortening them for display.
+        let groupCount = fewer == 0 ? more : fewer
         guard groupCount > 0 else { return [cue] }
         let originals = groupedParts(cue.source, ranges: source, count: groupCount)
         let translations = groupedParts(cue.translation, ranges: translation, count: groupCount)
@@ -118,9 +130,16 @@ public enum VideoSubtitleTimeline {
             shorten((source, translation))
         }
         var sourceOffset = 0
-        let captions = phrases.flatMap { phrase in
+        let pairedParts = phrases.flatMap { phrase in
             defer { sourceOffset += timingLexical(phrase.source).count }
             return captionBudgetParts(phrase, speechStarts: alignment?.starts, sourceOffset: sourceOffset)
+        }
+        // A particularly short clause can still leave one language stranded.
+        // Rebalance within the original cue when the clause split cannot stay paired.
+        let captions = if fewer > 0 && pairedParts.contains(where: { $0.source.isEmpty || $0.translation.isEmpty }) {
+            captionBudgetParts((cue.source, cue.translation), speechStarts: alignment?.starts, sourceOffset: 0)
+        } else {
+            pairedParts
         }
         if let alignment, let anchored = anchoredParts(captions, cueID: cue.id, alignment: alignment) {
             return anchored
@@ -242,15 +261,21 @@ public enum VideoSubtitleTimeline {
             let screens = (remaining + limit - 1) / limit
             let target = (remaining + screens - 1) / screens
             let minimum = remaining - (screens - 1) * limit
+            // Leave at least one character from each language for each remaining screen.
+            let canPairEveryScreen = min(sourceLeft, translationLeft) >= screens
+            let reserved = canPairEveryScreen ? screens - 1 : 0
             var best = (source: 0, translation: 0, anchored: false, cost: Double.infinity)
-            for sourceCount in 0...min(limit, sourceLeft) {
+            for sourceCount in (canPairEveryScreen ? 1 : 0)...min(limit, sourceLeft - reserved) {
                 let sourceEnd = sourceStart + sourceCount
                 let anchored = speechStarts.map { starts in
                     lexicalOffsets[sourceEnd] > lexicalOffsets[sourceStart] && starts[lexicalOffsets[sourceEnd]] != nil
                         && sourceEnd < source.count
                 } ?? true
                 let sourceFraction = Double(sourceEnd) / Double(max(1, source.count))
-                for translationCount in 0...min(limit - sourceCount, translationLeft) {
+                let translationMaximum = min(limit - sourceCount, translationLeft - reserved)
+                let translationMinimum = canPairEveryScreen ? max(1, minimum - sourceCount) : 0
+                guard translationMinimum <= translationMaximum else { continue }
+                for translationCount in translationMinimum...translationMaximum {
                     let count = sourceCount + translationCount
                     guard count > 0 else { continue }
                     let translationEnd = translationStart + translationCount
