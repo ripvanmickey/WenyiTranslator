@@ -8,6 +8,7 @@ struct VideoSubtitlePreloadView: View {
     var onClose: () -> Void = {}
     @Environment(\.openSettings) private var openSettings
     @State private var pendingCacheRemoval: VideoSubtitleCacheScope?
+    @State private var configuringLocalReview = false
 
     var body: some View {
         ScrollView {
@@ -47,60 +48,8 @@ struct VideoSubtitlePreloadView: View {
 
                 note(model.titleLanguageStatus)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(AppText.ui("字幕来源", "Caption source", "字幕ソース")).font(.system(size: 13, weight: .semibold))
-                    HStack(spacing: 8) {
-                        Picker(AppText.ui("字幕来源", "Caption source", "字幕ソース"), selection: $model.input) {
-                            ForEach(VideoSubtitleInput.allCases) { Text($0.title).tag($0) }
-                        }.pickerStyle(.menu).labelsHidden()
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                        Spacer(minLength: 0)
-                        if model.showsImportAction {
-                            Button(AppText.ui("导入…", "Import…", "読み込む…")) { model.importSubtitles() }.fixedSize()
-                                .accessibilityIdentifier("mediaImportSubtitles")
-                        }
-                        if model.input == .openAI { configureOpenAI }
-                        if model.showsGeminiConfiguration {
-                            Button(AppText.ui("配置", "Configure", "設定")) {
-                                session.requestAPIKeySettings(provider: .gemini)
-                                openSettings()
-                            }.fixedSize().accessibilityIdentifier("mediaConfigureGemini")
-                        }
-                        if model.input == .nemotron {
-                            Button(AppText.ui("模型", "Model", "モデル")) {
-                                session.requestGeneralSettings()
-                                openSettings()
-                            }.fixedSize().accessibilityIdentifier("mediaNemotronModelSettings")
-                        }
-                    }
-                }.disabled(model.isConfigurationLocked)
-                note(model.input == .nemotron
-                    ? AppText.ui("Nemotron 在本机识别音轨，需先下载模型。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。", "Nemotron recognizes audio on this Mac after its model is downloaded. Caption text and available video title, description, and keywords go to your translation service.", "モデルをダウンロードすると、Nemotron がこの Mac で音声を認識します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。")
-                    : model.input == .gemini
-                    ? AppText.ui("语音片段发送给 Gemini 3.5 Transcribe 识别。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。会产生相应 API 用量。", "Speech segments go to Gemini 3.5 Transcribe. Caption text and available video title, description, and keywords go to your translation service. API usage applies.", "発話ごとの音声を Gemini 3.5 Transcribe に送信します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。API 利用量が発生します。")
-                    : model.input == .openAI
-                    ? AppText.ui("GPT-Transcribe 接收音轨片段和可用的视频标题、简介及关键词。所选翻译服务接收字幕文字和这些视频资料。会产生相应 API 用量。", "GPT-Transcribe receives speech segments and available video titles, descriptions, and keywords. The selected translation service receives caption text and the same video details. API usage applies.", "GPT-Transcribe には音声区間と取得できた動画タイトル、説明、キーワードを送信します。選択した翻訳サービスには字幕テキストと同じ動画情報を送信します。API 利用量が発生します。")
-                    : model.input == .youtube
-                    ? AppText.ui("跳过语音识别，将 YouTube 字幕和可用的视频标题、简介、关键词直接发送给所选翻译服务。", "Skip speech recognition and send YouTube captions and the available video title, description, and keywords directly to your translation service.", "音声認識を省略し、YouTube 字幕と取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに直接送信します。")
-                    : AppText.ui("将导入的字幕文字发送给所选翻译服务。", "Send imported caption text to your translation service.", "読み込んだ字幕テキストを選択した翻訳サービスに送信します。"))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(AppText.ui("翻译模型", "Translation model", "翻訳モデル")).font(.system(size: 13, weight: .semibold))
-                    HStack(spacing: 8) {
-                        Picker(AppText.ui("翻译模型", "Translation model", "翻訳モデル"), selection: $model.translator) {
-                            ForEach(VideoSubtitleTranslator.allCases) { Text($0.title).tag($0) }
-                        }.pickerStyle(.menu).labelsHidden()
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                        Spacer(minLength: 0)
-                        if model.translator == .openAI { configureOpenAI }
-                        if model.translator == .cloudflare {
-                            Button(AppText.ui("配置", "Configure", "設定")) {
-                                session.requestAPIKeySettings(provider: .cloudflare)
-                                openSettings()
-                            }.fixedSize().accessibilityIdentifier("mediaConfigureCloudflare")
-                        }
-                    }
-                }.disabled(model.isConfigurationLocked)
+                captionSourceSection
+                translatorSection
 
                 if model.input.requiresAudioRecognition {
                     sourceReviewControls
@@ -138,6 +87,8 @@ struct VideoSubtitlePreloadView: View {
         .accessibilityIdentifier("mediaSettingsSidebar")
         .task(id: "\(model.browser.rawValue):\(model.automaticallyReadsBrowserTab)") { await model.monitorCurrentBrowserTab() }
         .task(id: model.cacheSelectionKey) { await model.restoreCachedSelection() }
+        .onAppear { ASRModelManager.shared.refresh() }
+        .sheet(isPresented: $configuringLocalReview) { LocalTranslationConfigurationSheet(session: session, reviewStore: model) }
         .onChange(of: model.timingOffset) { _, _ in model.refreshCue() }
         .alert(AppText.ui("清除字幕缓存？", "Clear subtitle cache?", "字幕キャッシュを消去しますか？"),
                isPresented: Binding(get: { pendingCacheRemoval != nil }, set: { if !$0 { pendingCacheRemoval = nil } }),
@@ -164,6 +115,67 @@ struct VideoSubtitlePreloadView: View {
                 "Any caption preparation or review in progress will stop before the cache is cleared.",
                 "処理中の字幕の準備や確認を停止してから、キャッシュを消去します。") : removalMessage)
         }
+    }
+
+
+    @ViewBuilder private var captionSourceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(AppText.ui("字幕来源", "Caption source", "字幕ソース")).font(.system(size: 13, weight: .semibold))
+            HStack(spacing: 8) {
+                Picker(AppText.ui("字幕来源", "Caption source", "字幕ソース"), selection: $model.input) {
+                    ForEach(VideoSubtitleInput.allCases) { Text($0.title).tag($0) }
+                }.pickerStyle(.menu).labelsHidden()
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+                if model.showsImportAction {
+                    Button(AppText.ui("导入…", "Import…", "読み込む…")) { model.importSubtitles() }.fixedSize()
+                        .accessibilityIdentifier("mediaImportSubtitles")
+                }
+                if model.input == .openAI { configureOpenAI }
+                if model.showsGeminiConfiguration {
+                    Button(AppText.ui("配置", "Configure", "設定")) {
+                        session.requestAPIKeySettings(provider: .gemini)
+                        openSettings()
+                    }.fixedSize().accessibilityIdentifier("mediaConfigureGemini")
+                }
+                if model.input == .nemotron {
+                    Button(AppText.ui("模型", "Model", "モデル")) {
+                        session.requestGeneralSettings()
+                        openSettings()
+                    }.fixedSize().accessibilityIdentifier("mediaNemotronModelSettings")
+                }
+            }
+        }.disabled(model.isConfigurationLocked)
+        note(model.input == .nemotron
+            ? AppText.ui("Nemotron 在本机识别音轨，需先下载模型。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。", "Nemotron recognizes audio on this Mac after its model is downloaded. Caption text and available video title, description, and keywords go to your translation service.", "モデルをダウンロードすると、Nemotron がこの Mac で音声を認識します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。")
+            : model.input == .gemini
+            ? AppText.ui("语音片段发送给 Gemini 3.5 Transcribe 识别。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。会产生相应 API 用量。", "Speech segments go to Gemini 3.5 Transcribe. Caption text and available video title, description, and keywords go to your translation service. API usage applies.", "発話ごとの音声を Gemini 3.5 Transcribe に送信します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。API 利用量が発生します。")
+            : model.input == .openAI
+            ? AppText.ui("GPT-Transcribe 接收音轨片段和可用的视频标题、简介及关键词。所选翻译服务接收字幕文字和这些视频资料。会产生相应 API 用量。", "GPT-Transcribe receives speech segments and available video titles, descriptions, and keywords. The selected translation service receives caption text and the same video details. API usage applies.", "GPT-Transcribe には音声区間と取得できた動画タイトル、説明、キーワードを送信します。選択した翻訳サービスには字幕テキストと同じ動画情報を送信します。API 利用量が発生します。")
+            : model.input == .youtube
+            ? AppText.ui("跳过语音识别，将 YouTube 字幕和可用的视频标题、简介、关键词直接发送给所选翻译服务。", "Skip speech recognition and send YouTube captions and the available video title, description, and keywords directly to your translation service.", "音声認識を省略し、YouTube 字幕と取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに直接送信します。")
+            : AppText.ui("将导入的字幕文字发送给所选翻译服务。", "Send imported caption text to your translation service.", "読み込んだ字幕テキストを選択した翻訳サービスに送信します。"))
+    }
+
+    @ViewBuilder private var translatorSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(AppText.ui("翻译模型", "Translation model", "翻訳モデル")).font(.system(size: 13, weight: .semibold))
+            HStack(spacing: 8) {
+                Picker(AppText.ui("翻译模型", "Translation model", "翻訳モデル"), selection: $model.translator) {
+                    ForEach(VideoSubtitleTranslator.allCases) { Text($0.title).tag($0) }
+                }.pickerStyle(.menu).labelsHidden()
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+                if model.translator == .openAI { configureOpenAI }
+                if model.translator == .cloudflare {
+                    Button(AppText.ui("配置", "Configure", "設定")) {
+                        session.requestAPIKeySettings(provider: .cloudflare)
+                        openSettings()
+                    }.fixedSize().accessibilityIdentifier("mediaConfigureCloudflare")
+                }
+            }
+            if model.translator == .hyMT3 { ManagedHyMT3Controls() }
+        }.disabled(model.isConfigurationLocked)
     }
 
     private var cacheMenu: some View {
@@ -237,12 +249,34 @@ struct VideoSubtitlePreloadView: View {
             }
             if model.sourceReviewMode == .advanced || model.runningSourceReviewMode == .advanced
                 || model.canReviewSourceAdvanced || model.canRerunAdvancedReview {
-                note(AppText.ui("OpenAI GPT-6.2 Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，本机裁出可疑短音频并发送给 GPT-Transcribe。需要修改的段落用所选翻译模型重译。高级审查需要 OpenAI API 密钥，可能产生 API 费用。",
-                    "OpenAI GPT-6.2 Astra receives the original and translated text, video title, and nearby captions. When audio verification is needed, GPT-Transcribe receives a short excerpt cut on this Mac. The selected translation model retranslates affected captions. Advanced review requires an OpenAI API key and may incur API charges.",
-                    "OpenAI GPT-6.2 Astra に原文、訳文、動画タイトル、前後の字幕を送信して確認します。音声の確認が必要な箇所はこの Mac で短く切り出し、GPT-Transcribe に送信します。修正箇所は選択中の翻訳モデルで再翻訳します。OpenAI の API キーが必要で、API 利用料金が発生する場合があります。"))
-                if !session.hasOpenAIAPIKey && (!model.showsOpenAIConfiguration || model.isConnected) {
-                    configureOpenAI.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
+                Picker(AppText.ui("审查模型", "Review model", "確認モデル"), selection: $model.advancedReviewer) {
+                    ForEach(VideoAdvancedReviewer.allCases) { Text($0.title).tag($0) }
                 }
+                .disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
+                .accessibilityIdentifier("mediaAdvancedReviewModel")
+                if model.advancedReviewer == .astra {
+                    note(AppText.ui("Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，短音频发送给 GPT-Transcribe。需要 OpenAI API 密钥。",
+                        "Astra receives captions, their translations, the video title, and context. GPT-Transcribe receives short excerpts when needed. An OpenAI API key is required.",
+                        "Astra に原文、訳文、タイトル、前後の字幕を送信します。確認が必要な短い音声は GPT-Transcribe に送信します。OpenAI の API キーが必要です。"))
+                    if !session.hasOpenAIAPIKey && (!model.showsOpenAIConfiguration || model.isConnected) {
+                        configureOpenAI.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
+                    }
+                } else {
+                    if model.advancedReviewer == .hyMT3 && model.translator != .hyMT3 {
+                        ManagedHyMT3Controls().disabled(model.isReviewingSource)
+                    }
+                    if model.advancedReviewer == .localServer {
+                        Button(AppText.ui("配置本地服务…", "Configure local server…", "ローカルサーバーの設定…")) {
+                            configuringLocalReview = true
+                        }.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
+                    }
+                    note(model.localReviewAudioAvailable
+                         ? AppText.ui("审查在本机进行，短音频由 Nemotron 复听。", "Review and Nemotron audio verification run on this Mac.", "字幕の確認と Nemotron による再認識はこの Mac で実行します。")
+                         : AppText.ui("本机可审查译文。需要复听的原文改动会保留，日语和英语可下载 Nemotron 启用本机复听。",
+                            "Local review can correct translations. Source edits that need audio verification are kept unchanged. Download Nemotron to verify Japanese and English audio locally.",
+                            "訳文は端末内で確認できます。音声確認が必要な原文の変更は保留します。日本語と英語は Nemotron をダウンロードすると音声を確認できます。"))
+                }
+                note(AppText.ui("需要修改的段落用所选翻译模型重译。", "The selected translation model retranslates affected captions.", "修正箇所は選択した翻訳モデルで再翻訳します。"))
             }
             if model.isReviewingSource {
                 Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }

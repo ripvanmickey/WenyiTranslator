@@ -69,11 +69,13 @@ struct LocalTranslationSettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(activeModelName)
                                 .font(.headline).textSelection(.enabled)
-                            Text(session.localTranslation.activeBaseURL).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            if !session.localTranslation.usesManagedHyMT3 {
+                                Text(session.localTranslation.activeBaseURL).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
                             if isOnlineIndex {
                                 Text(AppText.ui("语音在本机识别，待译字幕文字发送到哔哩哔哩。", "Speech is recognized on this Mac. Caption text is sent to Bilibili for translation.", "音声認識はこの Mac で行い、翻訳対象の字幕テキストは Bilibili に送信します。"))
                                     .font(.caption).foregroundStyle(.secondary)
-                            } else {
+                            } else if !session.localTranslation.usesManagedHyMT3 {
                                 Text(LocalTranslationAPIKeyStore.hasAPIKey() ? AppText.ui("本地服务密钥：已保存", "Local service key: Saved", "ローカルサービスのキー：保存済み") : AppText.ui("本地服务密钥：未配置（无认证）", "Local service key: None", "ローカルサービスのキー：未設定"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -83,6 +85,7 @@ struct LocalTranslationSettingsView: View {
                             Button(AppText.ui("配置…", "Configure…", "設定…")) { showingConfiguration = true }.disabled(locked)
                         }
                     }
+                    if session.localTranslation.usesManagedHyMT3 { ManagedHyMT3Controls() }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 16) {
                             diagnosticActions
@@ -166,6 +169,7 @@ struct LocalTranslationSettingsView: View {
     }
 
     private var activeModelName: String {
+        if session.localTranslation.usesManagedHyMT3 { return ManagedHyMT3.name }
         let modelID = session.localTranslation.activeModelID
         if modelID == indexTranslateModelID { return indexTranslateModelName }
         return modelID.isEmpty ? AppText.ui("尚未配置本地模型", "No local model configured", "ローカルモデルが未設定です") : modelID
@@ -178,7 +182,7 @@ struct LocalTranslationSettingsView: View {
         operation = Task { @MainActor in
             defer { isWorking = false }
             do {
-                let key = configuration.usesOnlineIndex ? nil : try LocalTranslationAPIKeyStore.readAPIKey()
+                let key = try configuration.readAPIKey()
                 let fixtures: [(String, [String])] = [
                     ("en-US", ["Today we discuss live captions.", "Today we discuss live captions. They should",
                                "Today we discuss live captions. They should appear while the speaker continues.",
@@ -229,7 +233,7 @@ struct LocalTranslationSettingsView: View {
                 let result = try await LocalTranslationService.shared.translate(
                     LocalTranslationTestText.sample(languageID: source.id, long: longSample),
                     source: source.id, target: target.id, configuration: configuration,
-                    apiKey: configuration.usesOnlineIndex ? nil : LocalTranslationAPIKeyStore.readAPIKey(),
+                    apiKey: configuration.readAPIKey(),
                     progress: { partial in
                         guard !partial.isEmpty else { return }
                         if firstTextAt == nil { firstTextAt = ProcessInfo.processInfo.systemUptime }
@@ -247,8 +251,9 @@ struct LocalTranslationSettingsView: View {
     }
 }
 
-private struct LocalTranslationConfigurationSheet: View {
+struct LocalTranslationConfigurationSheet: View {
     @Bindable var session: TranslationSessionStore
+    private let reviewStore: VideoSubtitlePreloadStore?
     @Environment(\.dismiss) private var dismiss
     @State private var draft: LocalTranslationConfiguration
     @State private var models: [String] = []
@@ -260,20 +265,36 @@ private struct LocalTranslationConfigurationSheet: View {
     private enum KeyChange { case unchanged, save(String), delete }
     private var locked: Bool { session.isRunning || session.isStarting || isReading }
 
-    init(session: TranslationSessionStore) {
+    init(session: TranslationSessionStore, reviewStore: VideoSubtitlePreloadStore? = nil) {
         self.session = session
-        var configuration = session.localTranslation
+        self.reviewStore = reviewStore
+        var configuration = reviewStore?.configuredLocalReviewer ?? session.localTranslation
         configuration.onlineIndex = nil
+        configuration.cloudflare = nil
         _draft = State(initialValue: configuration)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(AppText.ui("配置本地模型翻译", "Configure Local Model Translation", "ローカルモデル翻訳の設定")).font(.title2.bold())
-                Text(AppText.ui("选定的本地引擎识别语音，本机服务负责翻译。配置和密钥更改在点击「保存配置」后生效。", "The selected engine recognizes speech, and the local server translates it. Save the configuration to apply your changes.", "選択したエンジンで音声を認識し、ローカルサービスで翻訳します。「設定を保存」で変更を適用します。"))
+                Text(reviewStore == nil
+                     ? AppText.ui("配置本地模型翻译", "Configure Local Model Translation", "ローカルモデル翻訳の設定")
+                     : AppText.ui("配置本地高级审查", "Configure Local Advanced Review", "ローカル詳細確認の設定")).font(.title2.bold())
+                Text(reviewStore == nil
+                     ? AppText.ui("选定的本地引擎识别语音，本机服务负责翻译。配置和密钥更改在点击「保存配置」后生效。", "The selected engine recognizes speech, and the local server translates it. Save the configuration to apply your changes.", "選択したエンジンで音声を認識し、ローカルサービスで翻訳します。「設定を保存」で変更を適用します。")
+                     : AppText.ui("选择用于高级审查的本机服务和模型。", "Choose the local server and model for advanced review.", "詳細確認で使うローカルサービスとモデルを選択します。"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if reviewStore == nil {
+                Picker(AppText.ui("本地翻译来源", "Local translation source", "ローカル翻訳ソース"),
+                   selection: Binding(get: { draft.usesManagedHyMT3 }, set: { draft.managedHyMT3 = $0 })) {
+                Text(ManagedHyMT3.name).tag(true)
+                Text(AppText.ui("本地模型服务", "Local model server", "ローカルモデルサーバー")).tag(false)
+                }.disabled(locked)
+            }
+            if draft.usesManagedHyMT3 {
+                ManagedHyMT3Controls()
+            } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text(AppText.ui("服务地址", "Server Address", "サーバーアドレス")).font(.headline)
                 TextField("http://localhost:1235/v1", text: $draft.baseURL).textFieldStyle(.roundedBorder)
@@ -318,6 +339,7 @@ private struct LocalTranslationConfigurationSheet: View {
                     Text(keyStatus).font(.caption).foregroundStyle(.secondary)
                 }
             }.disabled(locked)
+            }
             if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             Divider()
             HStack {
@@ -332,14 +354,14 @@ private struct LocalTranslationConfigurationSheet: View {
 
     private var keyStatus: String {
         switch pendingKey {
-        case .unchanged: LocalTranslationAPIKeyStore.hasAPIKey() ? AppText.ui("已保存", "Saved", "保存済み") : AppText.ui("无认证", "No authentication", "認証なし")
+        case .unchanged: LocalTranslationAPIKeyStore.hasAPIKey(forReview: reviewStore != nil) ? AppText.ui("已保存", "Saved", "保存済み") : AppText.ui("无认证", "No authentication", "認証なし")
         case .save: AppText.ui("待保存", "Pending save", "保存待ち")
         case .delete: AppText.ui("待删除", "Pending deletion", "削除待ち")
         }
     }
     private func effectiveKey() throws -> String? {
         switch pendingKey {
-        case .unchanged: try LocalTranslationAPIKeyStore.readAPIKey()
+        case .unchanged: try LocalTranslationAPIKeyStore.readAPIKey(forReview: reviewStore != nil)
         case let .save(key): key
         case .delete: nil
         }
@@ -351,7 +373,7 @@ private struct LocalTranslationConfigurationSheet: View {
             defer { isReading = false }
             do {
                 models = try await LocalTranslationService.shared.models(configuration: configuration, apiKey: effectiveKey())
-                message = models.isEmpty ? AppText.ui("服务没有返回模型。", "The server returned no models.", "サーバーからモデルが返されませんでした。") : AppText.ui("请选择用于翻译的聊天模型。", "Choose a chat model for translation.", "翻訳に使うチャットモデルを選んでください。")
+                message = models.isEmpty ? AppText.ui("服务没有返回模型。", "The server returned no models.", "サーバーからモデルが返されませんでした。") : AppText.ui("请选择聊天模型。", "Choose a chat model.", "チャットモデルを選んでください。")
             } catch is CancellationError { }
             catch { message = error.localizedDescription }
         }
@@ -359,17 +381,50 @@ private struct LocalTranslationConfigurationSheet: View {
     private func save() {
         guard !locked else { return }
         do {
-            _ = try draft.validatedBaseURL(); try draft.validateModel()
-            if !keyText.isEmpty { message = AppText.ui("请先点击「保存密钥」，或清空未保存的密钥输入。", "Click Save Key or clear the unsaved key.", "「キーを保存」を押すか、未保存の入力を消去してください。"); return }
-            switch pendingKey {
-            case .unchanged: break
-            case let .save(key): try LocalTranslationAPIKeyStore.saveAPIKey(key)
-            case .delete: try LocalTranslationAPIKeyStore.deleteAPIKey()
+            try draft.validateModel()
+            if !draft.usesManagedHyMT3 {
+                _ = try draft.validatedBaseURL()
+                if !keyText.isEmpty { message = AppText.ui("请先点击「保存密钥」，或清空未保存的密钥输入。", "Click Save Key or clear the unsaved key.", "「キーを保存」を押すか、未保存の入力を消去してください。"); return }
+                switch pendingKey {
+                case .unchanged: break
+                case let .save(key): try LocalTranslationAPIKeyStore.saveAPIKey(key, forReview: reviewStore != nil)
+                case .delete: try LocalTranslationAPIKeyStore.deleteAPIKey(forReview: reviewStore != nil)
+                }
             }
-            session.localTranslation = draft
-            session.enableLocalTranslation(true)
+            if let reviewStore {
+                reviewStore.localReviewerConfiguration = draft
+            } else {
+                session.localTranslation = draft
+                session.enableLocalTranslation(true)
+            }
             dismiss()
         } catch { message = error.localizedDescription }
+    }
+}
+
+struct ManagedHyMT3Controls: View {
+    @State private var model = ManagedTranslationModel.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if model.installed {
+                Label(AppText.ui("Hy-MT3-7B 已下载", "Hy-MT3-7B is installed", "Hy-MT3-7B ダウンロード済み"),
+                      systemImage: "checkmark.circle")
+            } else if model.isDownloading {
+                if let progress = model.progress { ProgressView(value: progress) }
+                else { ProgressView().controlSize(.small) }
+                Button(AppText.ui("取消下载", "Cancel download", "ダウンロードを停止")) { model.cancel() }
+            } else {
+                Button(AppText.ui("下载 Hy-MT3-7B（约 5.15 GB）", "Download Hy-MT3-7B (about 5.15 GB)", "Hy-MT3-7B をダウンロード（約 5.15 GB）"),
+                       systemImage: "arrow.down.circle") { model.download() }
+                    .accessibilityIdentifier("downloadHyMT3")
+            }
+            if !model.message.isEmpty && !model.installed {
+                Text(model.message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout)
+        .onAppear { model.refresh() }
     }
 }
 

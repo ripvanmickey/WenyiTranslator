@@ -10,27 +10,31 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     public let mode: VideoSubtitleReviewMode?
     public let unconfirmedEdits: Int?
     public let diagnostics: [VideoSubtitleReviewDiagnostic]?
+    public let reviewerID: String?
     private(set) var revision: Int?
 
     public init(nextCue: Int, correctedCues: Int, mode: VideoSubtitleReviewMode = .standard,
-                unconfirmedEdits: Int? = nil, diagnostics: [VideoSubtitleReviewDiagnostic]? = nil) {
+                unconfirmedEdits: Int? = nil, diagnostics: [VideoSubtitleReviewDiagnostic]? = nil,
+                reviewerID: String? = nil) {
         self.nextCue = nextCue
         self.correctedCues = correctedCues
         self.mode = mode
         self.unconfirmedEdits = unconfirmedEdits
         self.diagnostics = diagnostics
+        self.reviewerID = reviewerID
         revision = Self.revision(for: mode)
     }
 
     fileprivate static func revision(for mode: VideoSubtitleReviewMode) -> Int {
-        mode == .advanced ? 7 : 1
+        mode == .advanced ? 8 : 1
     }
 }
 
 extension VideoSubtitleDocument {
-    public func reviewCheckpoint(for mode: VideoSubtitleReviewMode) -> VideoSubtitleReviewProgress? {
+    public func reviewCheckpoint(for mode: VideoSubtitleReviewMode, reviewerID: String? = nil) -> VideoSubtitleReviewProgress? {
         guard let progress = reviewProgress else { return nil }
-        if progress.mode == mode, progress.revision == VideoSubtitleReviewProgress.revision(for: mode) { return progress }
+        if progress.mode == mode, progress.revision == VideoSubtitleReviewProgress.revision(for: mode),
+           reviewerID == nil || (progress.reviewerID ?? "astra") == reviewerID { return progress }
         if mode == .standard, progress.mode == .advanced, progress.nextCue == cues.count,
            (1...VideoSubtitleReviewProgress.revision(for: .advanced)).contains(progress.revision ?? 0) { return progress }
         return nil
@@ -46,6 +50,7 @@ public struct VideoSubtitleReviewDiagnostic: Codable, Equatable, Sendable {
     public enum Outcome: Codable, Equatable, Sendable {
         case noProposal, invalidProposal, invalidResponse
         case invalidAudioRange, ambiguousAudioCandidate, audioUnavailable
+        case evidenceIndexRecovered, audioRefinementRequested
         case audioAccepted, audioRejected, audioRequestFailed
         case retranslated
         case committed(sourceChanged: Bool, translationChanged: Bool)
@@ -100,7 +105,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
 
     private struct Response: Decodable {
         struct Edit: Decodable {
-            enum Scope: String, Decodable { case term, sentence, meaning, translation }
+            enum Scope: String, Decodable { case term, sentence, meaning, translation, listen }
             let index: Int
             let original: String
             let replacement: String
@@ -138,9 +143,16 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         var unconfirmedEdits = 0
     }
 
-    private enum CodingKeys: CodingKey { case videoTitle, lines }
+    private struct Relistening: Encodable, Sendable {
+        let index: Int
+        let suspect: String
+        let transcript: String
+    }
+
+    private enum CodingKeys: CodingKey { case videoTitle, lines, relistening }
     private let videoTitle: String
     private let lines: [Line]
+    private let relistening: Relistening?
     public let mode: VideoSubtitleReviewMode
     fileprivate let targets: Range<Int>
     private static let maximumTranslationContext = 1_200
@@ -148,6 +160,7 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     fileprivate init(cues: [VideoSubtitleCue], at start: Int, title: String, mode: VideoSubtitleReviewMode) {
         self.mode = mode
         videoTitle = title
+        relistening = nil
         let radius = mode == .advanced ? 6 : 3
         let end = min(start + (mode == .advanced ? 3 : 10), cues.count)
         let context = max(0, start - radius)..<min(end + radius, cues.count)
@@ -171,17 +184,31 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         self.lines = lines
     }
 
-    fileprivate func changes(from response: String, in cues: [VideoSubtitleCue],
-                             isolation: isolated (any Actor)? = #isolation,
-                             audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)?,
-                             diagnostic: ((VideoSubtitleReviewDiagnostic) -> Void)?) async throws -> Changes {
+    private init(batch: Self, line: Line, suspect: String, evidence: VideoSubtitleAudioReviewEvidence) {
+        videoTitle = batch.videoTitle
+        lines = batch.lines
+        mode = batch.mode
+        targets = batch.targets
+        relistening = .init(index: line.index, suspect: suspect, transcript: evidence.text)
+    }
+
+    private func decode(_ response: String) -> Response? {
         var json = response.trimmingCharacters(in: .whitespacesAndNewlines)
         if json.hasPrefix("```"), json.hasSuffix("```"), let newline = json.firstIndex(of: "\n") {
             json = String(json[json.index(after: newline)...].dropLast(3))
         }
         guard json.utf8.count <= 48_000,
               let result = try? JSONDecoder().decode(Response.self, from: Data(json.utf8)),
-              result.corrections.count <= lines.lazy.filter(\.editable).count * 3 else {
+              result.corrections.count <= lines.lazy.filter(\.editable).count * 3 else { return nil }
+        return result
+    }
+
+    fileprivate func changes(from response: String, in cues: [VideoSubtitleCue],
+                             isolation: isolated (any Actor)? = #isolation,
+                             review: (VideoSubtitleReviewBatch) async throws -> String,
+                             audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)?,
+                             diagnostic: ((VideoSubtitleReviewDiagnostic) -> Void)?) async throws -> Changes {
+        guard let result = decode(response) else {
             if let diagnostic {
                 for index in targets { diagnostic(.init(cueID: cues[index].id, outcome: .invalidResponse)) }
             }
@@ -191,11 +218,20 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         let visible = Dictionary(uniqueKeysWithValues: lines.map { ($0.index, $0) })
         var changes = Changes()
         var referencedCues = Set<Int>()
-        let proposed = result.corrections.compactMap { edit in
-            let patch = validatedPatch(edit, visible: visible, cues: cues)
-            if let diagnostic, let line = visible[edit.index], line.editable {
+        var requestedListening: [(Line, String)] = []
+        let proposed: [Patch] = result.corrections.compactMap { edit in
+            if diagnostic != nil, let line = visible[edit.index], line.editable {
                 referencedCues.insert(line.cueIndex)
-                if patch == nil { diagnostic(.init(cueID: cues[line.cueIndex].id, outcome: .invalidProposal)) }
+            }
+            if mode == .advanced, edit.scope == .listen, let line = visible[edit.index], line.editable,
+               Self.isTerm(edit.original), edit.original.count >= 2, edit.evidence == line.text,
+               Self.termMatches(edit.original, in: line.text).count == 1, edit.replacement.isEmpty {
+                requestedListening.append((line, edit.original))
+                return nil
+            }
+            let patch = validatedPatch(edit, visible: visible, cues: cues, diagnostic: diagnostic)
+            if patch == nil, let line = visible[edit.index], line.editable {
+                diagnostic?(.init(cueID: cues[line.cueIndex].id, outcome: .invalidProposal))
             }
             return patch
         }
@@ -206,23 +242,27 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         }
         var accepted: [Patch] = []
         var audioByRange: [VideoAudioRange: VideoSubtitleAudioReviewEvidence] = [:]
+        func listen(_ clip: VideoAudioRange, cueID: Int,
+                    using audioEvidence: (VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence) async throws -> VideoSubtitleAudioReviewEvidence {
+            try Task.checkCancellation()
+            if let saved = audioByRange[clip] {
+                return saved
+            }
+            let evidence: VideoSubtitleAudioReviewEvidence
+            do {
+                evidence = try await audioEvidence(clip)
+            } catch {
+                diagnostic?(.init(cueID: cueID, outcome: .audioRequestFailed, audioRange: clip))
+                throw error
+            }
+            try Task.checkCancellation()
+            audioByRange[clip] = evidence
+            return evidence
+        }
         func confirmAudio(_ candidate: VideoSubtitleAudioReviewCandidate, cueID: Int,
                           using audioEvidence: (VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence) async throws -> Bool {
-            try Task.checkCancellation()
             let clip = VideoAudioRange(start: candidate.start, end: candidate.end)
-            let evidence: VideoSubtitleAudioReviewEvidence
-            if let saved = audioByRange[clip] {
-                evidence = saved
-            } else {
-                do {
-                    evidence = try await audioEvidence(clip)
-                } catch {
-                    diagnostic?(.init(cueID: cueID, outcome: .audioRequestFailed, audioRange: clip))
-                    throw error
-                }
-                try Task.checkCancellation()
-                audioByRange[clip] = evidence
-            }
+            let evidence = try await listen(clip, cueID: cueID, using: audioEvidence)
             let confirmed = VideoSubtitleAudioReview.confirms(candidate, evidence: evidence)
             diagnostic?(.init(cueID: cueID, outcome: confirmed ? .audioAccepted : .audioRejected, audioRange: clip))
             return confirmed
@@ -253,6 +293,53 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                 }
             }
             accepted.append(patch)
+        }
+        if mode == .advanced, let audioEvidence {
+            let triedSource = Set(proposed.filter { $0.edit.scope != .translation }.map(\.cueIndex))
+            var requests = requestedListening
+            if let line = likelyMissedTerm(in: cues, excluding: triedSource) {
+                requests.append((line, line.text))
+            }
+            // Bound the independent ASR work. Prefer a specific request, with one structural check
+            // for readably punctuated but uncertain original cues if the reviewer missed them.
+            var reviewed = triedSource
+            for (line, suspect) in requests where reviewed.insert(line.cueIndex).inserted {
+                let cue = cues[line.cueIndex]
+                guard cue.start.isFinite, cue.end.isFinite, cue.start >= 0,
+                      cue.end > cue.start, cue.end - cue.start <= 15 else { continue }
+                let suspectRange = Self.termMatches(suspect, in: cue.source, within: line.range).first ?? line.range
+                let clip = Self.wordRange(for: suspectRange, source: cue.source, words: Self.alignedWordPositions(for: cue))
+                    ?? VideoAudioRange(start: cue.start, end: cue.end)
+                if clip.end - clip.start > 15 { continue }
+                diagnostic?(.init(cueID: cue.id, outcome: .audioRefinementRequested, audioRange: clip))
+                let evidence = try await listen(clip, cueID: cue.id, using: audioEvidence)
+                guard !evidence.text.isEmpty, evidence.text.count <= 4_096 else {
+                    diagnostic?(.init(cueID: cue.id, outcome: .audioUnavailable, audioRange: clip))
+                    break
+                }
+                let audioPatch = { (edit: Response.Edit) in
+                    self.audioRefinedPatch(edit, line: line, cue: cue, suspectRange: suspectRange,
+                                           clip: clip, evidence: evidence)
+                }
+                let neighbor = cues.indices.contains(line.cueIndex + 1) ? cues[line.cueIndex + 1].source : ""
+                let pairedPatch = Self.pairedAudioTerms(line: line, heard: evidence.text, next: neighbor).compactMap(audioPatch).only
+                let verified: Patch?
+                if let pairedPatch {
+                    verified = pairedPatch
+                } else {
+                    let followup = try await review(.init(batch: self, line: line, suspect: suspect, evidence: evidence))
+                    try Task.checkCancellation()
+                    verified = decode(followup)?.corrections.compactMap(audioPatch).only
+                }
+                if let patch = verified {
+                    accepted.append(patch)
+                    diagnostic?(.init(cueID: cue.id, outcome: .audioAccepted, audioRange: clip))
+                } else {
+                    changes.unconfirmedEdits += 1
+                    diagnostic?(.init(cueID: cue.id, outcome: .audioRejected, audioRange: clip))
+                }
+                break
+            }
         }
         for (index, patches) in Dictionary(grouping: accepted, by: \.cueIndex) {
             let source = cues[index].source
@@ -294,7 +381,8 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
         return changes
     }
 
-    private func validatedPatch(_ edit: Response.Edit, visible: [Int: Line], cues: [VideoSubtitleCue]) -> Patch? {
+    private func validatedPatch(_ edit: Response.Edit, visible: [Int: Line], cues: [VideoSubtitleCue],
+                                diagnostic: ((VideoSubtitleReviewDiagnostic) -> Void)?) -> Patch? {
         let scope = edit.scope ?? .term
         guard let line = visible[edit.index], line.editable, edit.original != edit.replacement else { return nil }
         if scope == .translation {
@@ -310,11 +398,26 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
             return Patch(cueIndex: line.cueIndex, range: line.range, edit: edit)
         }
         let evidenceText: String
+        var evidenceIndex = edit.evidenceIndex
         if let index = edit.evidenceIndex {
             let minimumExactTermLength = mode == .advanced ? 2 : 3
             let minimumLength = scope == .term && edit.evidence == edit.replacement ? minimumExactTermLength : 4
-            guard let evidenceLine = visible[index], (minimumLength...180).contains(edit.evidence.count),
-                  index != edit.index || Self.termMatches(edit.original, in: edit.evidence).isEmpty else { return nil }
+            guard (minimumLength...180).contains(edit.evidence.count) else { return nil }
+            func supports(_ line: Line) -> Bool {
+                (line.index != edit.index || Self.termMatches(edit.original, in: edit.evidence).isEmpty)
+                    && line.text.range(of: edit.evidence, options: .literal) != nil
+            }
+            let evidenceLine: Line
+            if let cited = visible[index], supports(cited) {
+                evidenceLine = cited
+            } else if mode == .advanced, scope == .term, edit.evidence.contains(edit.replacement),
+                      let actual = lines.filter(supports).only {
+                evidenceLine = actual
+                evidenceIndex = actual.index
+                diagnostic?(.init(cueID: cues[line.cueIndex].id, outcome: .evidenceIndexRecovered))
+            } else {
+                return nil
+            }
             evidenceText = evidenceLine.text
         } else {
             guard scope == .term, (2...180).contains(edit.evidence.count), edit.evidence.contains(edit.replacement) else { return nil }
@@ -340,17 +443,129 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                 range = match
             }
         case .sentence, .meaning:
-            guard mode == .advanced, edit.confidence?.lowercased() == "high", edit.evidenceIndex != edit.index,
+            guard mode == .advanced, edit.confidence?.lowercased() == "high", evidenceIndex != edit.index,
                   line.text == edit.original, oldNumbers == newNumbers,
                   Self.isSentenceReplacement(edit.replacement, for: edit.original) else { return nil }
             if scope == .sentence, Self.endsWithPunctuation(edit.original), !Self.endsWithPunctuation(edit.replacement) {
                 return nil
             }
             range = line.range
-        case .translation:
+        case .translation, .listen:
             return nil
         }
+        if mode == .advanced, scope == .term {
+            let shorter = Self.narrowedCompound(edit)
+            if shorter.original != edit.original,
+               let smallerRange = Self.termMatches(shorter.original, in: source, within: range).only {
+                return Patch(cueIndex: line.cueIndex, range: smallerRange, edit: shorter)
+            }
+        }
         return Patch(cueIndex: line.cueIndex, range: range, edit: edit)
+    }
+
+    private func likelyMissedTerm(in cues: [VideoSubtitleCue], excluding: Set<Int>) -> Line? {
+        lines.first { line in
+            guard line.editable, !excluding.contains(line.cueIndex) else { return false }
+            let cue = cues[line.cueIndex]
+            guard cue.speechWords?.isEmpty != false, cue.end - cue.start <= 15 else { return false }
+            let subject = VideoSubtitleTimeline.timingLexical(line.text)
+            // A list with several dense chunks in an unaligned cue can conceal a legitimate homophone.
+            if subject.count >= 32, line.text.filter({ ",，、".contains($0) }).count >= 4 { return true }
+            guard (10...55).contains(subject.count), cue.end - cue.start <= 6,
+                  cues.indices.contains(line.cueIndex + 1) else { return false }
+            let next = cues[line.cueIndex + 1]
+            guard next.start >= cue.end - 0.05, next.start - cue.end <= 1.5 else { return false }
+            let echo = VideoSubtitleTimeline.timingLexical(next.source)
+            guard subject != echo else { return false }
+            let chars = Array(subject)
+            let anchors = (0...(chars.count - 3)).filter { echo.contains(String(chars[$0..<($0 + 3)])) }
+            guard let first = anchors.first, let last = anchors.last, last - first >= 5 else { return false }
+            return String(chars[first..<(first + 3)]) != String(chars[last..<(last + 3)])
+        }
+    }
+
+    private func audioRefinedPatch(_ proposal: Response.Edit, line: Line, cue: VideoSubtitleCue,
+                                  suspectRange: Range<String.Index>, clip: VideoAudioRange,
+                                  evidence: VideoSubtitleAudioReviewEvidence) -> Patch? {
+        let edit = Self.narrowedCompound(proposal)
+        // The exact source span and audio anchor are checked only in the line the app selected.
+        // A reviewer that reports a relative or stale index cannot redirect this patch to another cue.
+        guard (edit.scope ?? .term) == .term,
+              edit.original != edit.replacement, Self.isTerm(edit.original), Self.isTerm(edit.replacement),
+              (2...16).contains(edit.original.count), (2...16).contains(edit.replacement.count),
+              Self.numbers(in: edit.original) == Self.numbers(in: edit.replacement),
+              edit.evidence.contains(edit.replacement), evidence.text.contains(edit.evidence),
+              let span = Self.termMatches(edit.original, in: cue.source, within: suspectRange).only,
+              Self.termMatches(edit.replacement, in: cue.source).isEmpty else { return nil }
+        let lexical = VideoSubtitleTimeline.timingLexical
+        let before = lexical(String(cue.source[line.range.lowerBound..<span.lowerBound])).suffix(4)
+        let after = lexical(String(cue.source[span.upperBound..<line.range.upperBound])).prefix(4)
+        let heard = lexical(evidence.text)
+        let replacement = lexical(edit.replacement)
+        let anchoredBefore = before.count >= 3 && heard.contains(String(before) + replacement)
+        let anchoredAfter = after.count >= 3 && heard.contains(replacement + String(after))
+        let shortTerm = max(edit.original.count, edit.replacement.count) <= 4
+        guard shortTerm ? anchoredBefore || anchoredAfter : anchoredBefore && anchoredAfter else { return nil }
+        let candidate = VideoSubtitleAudioReviewCandidate(original: edit.original, replacement: edit.replacement,
+                                                           start: clip.start, end: clip.end)
+        guard VideoSubtitleAudioReview.confirms(candidate, evidence: evidence) else { return nil }
+        return .init(cueIndex: line.cueIndex, range: span, edit: edit)
+    }
+
+    private static func pairedAudioTerms(line: Line, heard: String, next: String) -> [Response.Edit] {
+        let lexical = VideoSubtitleTimeline.timingLexical
+        let spoken = lexical(heard)
+        let written = lexical(line.text)
+        func proposal(_ old: String, _ new: String) -> Response.Edit {
+            .init(index: line.index, original: old, replacement: new, evidenceIndex: nil,
+                  evidence: heard, scope: .term, confidence: "high", occurrence: nil, existingTranslation: nil)
+        }
+        // A restatement can support a short leading term only when the rest of the independent
+        // recognition matches this cue verbatim and the following cue already contains that term.
+        let trailing = zip(written.reversed(), spoken.reversed()).prefix { $0.0 == $0.1 }.count
+        if trailing >= 8 {
+            let old = String(written.dropLast(trailing)), new = String(spoken.dropLast(trailing))
+            if (2...4).contains(old.count), (2...4).contains(new.count),
+               termMatches(new, in: next).count == 1 { return [proposal(old, new)] }
+        }
+
+        // In a list, compare a two-character compound just before a long, unique unchanged item.
+        // The two readings must have the same final Han character, so the edit stays inside that word.
+        let items = line.text.split(whereSeparator: { ",，、".contains($0) })
+        guard items.count >= 5 else { return [] }
+        return zip(items, items.dropFirst()).compactMap { previous, following in
+            let old = lexical(String(previous)).suffix(2)
+            let anchor = String(lexical(String(following)).prefix(8))
+            guard old.count == 2, old.allSatisfy(isHan), anchor.count >= 6,
+                  let position = termMatches(anchor, in: spoken).only else { return nil }
+            let new = spoken[..<position.lowerBound].suffix(2)
+            guard new.count == 2, new.allSatisfy(isHan), old.first != new.first, old.last == new.last else { return nil }
+            return proposal(String(old), String(new))
+        }
+    }
+
+    private static func isHan(_ character: Character) -> Bool {
+        guard character.unicodeScalars.count == 1, let value = character.unicodeScalars.first?.value else { return false }
+        return (0x3400...0x9FFF).contains(value) || (0x20000...0x2FA1F).contains(value)
+    }
+
+    // Keep at least a two-character compound so a shared final character cannot act as proof by itself.
+    private static func narrowedCompound(_ edit: Response.Edit) -> Response.Edit {
+        var original = edit.original[...]
+        var replacement = edit.replacement[...]
+        guard original.allSatisfy({ !$0.isASCII && $0.isLetter }),
+              replacement.allSatisfy({ !$0.isASCII && $0.isLetter }) else { return edit }
+        while original.count > 2, replacement.count > 2, original.first == replacement.first {
+            original = original.dropFirst()
+            replacement = replacement.dropFirst()
+        }
+        while original.count > 2, replacement.count > 2, original.last == replacement.last {
+            original = original.dropLast()
+            replacement = replacement.dropLast()
+        }
+        return .init(index: edit.index, original: String(original), replacement: String(replacement),
+                     evidenceIndex: edit.evidenceIndex, evidence: edit.evidence, scope: edit.scope,
+                     confidence: edit.confidence, occurrence: edit.occurrence, existingTranslation: edit.existingTranslation)
     }
 
     private static func audioCandidate(for patch: Patch, cue: VideoSubtitleCue) -> AudioCandidate {
@@ -502,6 +717,7 @@ public enum VideoSubtitleReviewPipeline {
         mode: VideoSubtitleReviewMode = .standard,
         isolation: isolated (any Actor)? = #isolation,
         recordDiagnostics: Bool = false,
+        reviewerID: String? = nil,
         review: (VideoSubtitleReviewBatch) async throws -> String,
         audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)? = nil,
         translate: (VideoSubtitleTranslationContext) async throws -> String,
@@ -512,7 +728,7 @@ public enum VideoSubtitleReviewPipeline {
             throw VideoSubtitleReviewError.incompleteCaptions
         }
         var document = initial
-        let checkpoint = document.reviewCheckpoint(for: mode)
+        let checkpoint = document.reviewCheckpoint(for: mode, reviewerID: reviewerID)
         var start = checkpoint?.nextCue ?? 0
         var corrected = checkpoint?.correctedCues ?? 0
         var unconfirmed = checkpoint?.unconfirmedEdits ?? 0
@@ -535,7 +751,7 @@ public enum VideoSubtitleReviewPipeline {
                 batchDiagnostics.append(event)
                 report?(event)
             }
-            let changes = try await batch.changes(from: response, in: document.cues,
+            let changes = try await batch.changes(from: response, in: document.cues, review: review,
                                                  audioEvidence: audioEvidence, diagnostic: capture)
             let originalCues = capture == nil ? nil : Array(document.cues[batch.targets])
             unconfirmed += changes.unconfirmedEdits
@@ -572,10 +788,14 @@ public enum VideoSubtitleReviewPipeline {
             savedDiagnostics?.append(contentsOf: committed)
             start = batch.targets.upperBound
             document.reviewProgress = .init(nextCue: start, correctedCues: corrected, mode: mode,
-                unconfirmedEdits: unconfirmed > 0 ? unconfirmed : nil, diagnostics: savedDiagnostics)
+                unconfirmedEdits: unconfirmed > 0 ? unconfirmed : nil, diagnostics: savedDiagnostics, reviewerID: reviewerID)
             document.updatedAt = Date()
             try await commit(document)
             if let report { committed.forEach(report) }
         }
     }
+}
+
+private extension Array {
+    var only: Element? { count == 1 ? first : nil }
 }

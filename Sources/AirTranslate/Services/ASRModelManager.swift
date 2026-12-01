@@ -15,11 +15,12 @@ struct ASRManagedModel: Identifiable {
     }
 }
 
-private final class ASRModelOperation: @unchecked Sendable {
+final class ModelAssetOperation: @unchecked Sendable {
     private let resources: URL
     private let data: URL
-    init(resources: URL = ManagedASRRuntime.resources, data: URL = ManagedASRRuntime.data) {
-        self.resources = resources; self.data = data
+    private let script: String
+    init(resources: URL = ManagedASRRuntime.resources, data: URL = ManagedASRRuntime.data, script: String = "ASRModels.py") {
+        self.resources = resources; self.data = data; self.script = script
     }
     private let lock = NSLock()
     private var child: Process?
@@ -31,7 +32,7 @@ private final class ASRModelOperation: @unchecked Sendable {
     func run(arguments: [String], progress: @escaping @Sendable (Data) -> Void) throws -> Int32 {
         let process = Process(); let pipe = Pipe()
         process.executableURL = resources.appendingPathComponent("ASRRuntime/bin/python3.12")
-        process.arguments = [resources.appendingPathComponent("ASRModels.py").path] + arguments
+        process.arguments = [resources.appendingPathComponent(script).path] + arguments
         process.environment = ManagedASRRuntime.environment(engine: "nemotron", online: true, resourceRoot: resources, modelData: data)
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         lock.lock()
@@ -60,7 +61,7 @@ private final class ASRModelOperation: @unchecked Sendable {
     private(set) var messageModelID = ""
     private(set) var message = ""
     private(set) var progress: Double?
-    private var job: ASRModelOperation?
+    private var job: ModelAssetOperation?
     private var buffer = Data()
     private var errorMessage: String?
 
@@ -98,7 +99,7 @@ private final class ASRModelOperation: @unchecked Sendable {
         guard ManagedASRRuntime.available else { message = AppText.ui("应用缺少内置运行环境，请重新安装完整版本。", "The built-in runtime is missing. Reinstall the full app.", "内蔵ランタイムが見つかりません。完全版を再インストールしてください。"); return }
         isBusy = true; progress = nil; errorMessage = nil; buffer.removeAll()
         message = action == "delete" ? AppText.ui("正在删除模型…", "Deleting model…", "モデルを削除中…") : action == "import" ? AppText.ui("正在导入已有模型…", "Importing model…", "モデルを読み込み中…") : AppText.ui("正在准备下载…", "Preparing download…", "ダウンロードを準備中…")
-        let operation = ASRModelOperation(); job = operation
+        let operation = ModelAssetOperation(); job = operation
         var arguments = [action, "--root", ManagedASRRuntime.data.path, "--model", id]
         if let old { arguments += ["--old", old] }
         do {

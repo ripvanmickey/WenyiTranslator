@@ -678,6 +678,8 @@ struct TranscriptAIServiceTests {
 
         for testCase in cases {
             let shouldCorrect = testCase.audio == correctedSource
+            let recovered = testCase.mode == .advanced && testCase.evidence == "駆動" && testCase.evidenceIndex == 0
+            let shouldListen = testCase.audio != nil || recovered
             var clips: [VideoAudioRange] = []
             var retranslations: [String] = []
             var diagnostics: [VideoSubtitleReviewDiagnostic] = []
@@ -701,7 +703,7 @@ struct TranscriptAIServiceTests {
                 diagnostics.append($0)
             }
 
-            #expect(clips == (testCase.audio == nil ? [] : [.init(start: cue.start, end: cue.end)]))
+            #expect(clips == (shouldListen ? [.init(start: cue.start, end: cue.end)] : []))
             #expect(retranslations == (shouldCorrect ? [correctedSource] : []))
             var expected = cue
             if shouldCorrect {
@@ -709,7 +711,7 @@ struct TranscriptAIServiceTests {
                 expected.translation = correctedTranslation
             }
             #expect(updated?.cues == [expected, neighbor])
-            #expect(updated?.reviewProgress?.unconfirmedEdits == (testCase.audio != nil && !shouldCorrect ? 1 : nil))
+            #expect(updated?.reviewProgress?.unconfirmedEdits == (shouldListen && !shouldCorrect ? 1 : nil))
             if testCase.mode == .standard {
                 #expect(diagnostics.isEmpty)
                 #expect(updated?.reviewProgress?.diagnostics == nil)
@@ -718,7 +720,8 @@ struct TranscriptAIServiceTests {
                 let cueDiagnostics = diagnostics.filter { $0.cueID == cue.id }
                 var outcomes: [VideoSubtitleReviewDiagnostic.Outcome] = [.invalidProposal]
                 if shouldCorrect { outcomes = [.audioAccepted, .retranslated] }
-                else if testCase.audio != nil { outcomes = [.audioRejected] }
+                else if recovered { outcomes = [.evidenceIndexRecovered, .audioRejected] }
+                else if shouldListen { outcomes = [.audioRejected] }
                 outcomes.append(.committed(sourceChanged: shouldCorrect, translationChanged: shouldCorrect))
                 #expect(cueDiagnostics.map(\.outcome) == outcomes)
                 #expect(cueDiagnostics.compactMap(\.audioRange) == clips)
@@ -727,6 +730,94 @@ struct TranscriptAIServiceTests {
                 ])
             }
         }
+    }
+
+    @Test func advancedReviewUsesExactAudioAnchorsAndKeepsTwoCharacterCompounds() async throws {
+        let cue = VideoSubtitleCue(id: 12, start: 5, end: 8,
+            source: "メーター上端、視認性から言って大切です。", translation: "仪表上沿和视野很重要。")
+        let initial = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "hyMT3", input: "nemotron",
+            cues: [cue], completed: true)
+        for evidence in ["明太両端 視認性から言って大切です", "他の部品の両端です"] {
+            var reviews = 0
+            var corrected: VideoSubtitleDocument?
+            var translated: [String] = []
+            let accepted = evidence.hasPrefix("明太")
+            try await VideoSubtitleReviewPipeline.run(document: initial, mode: .advanced, reviewerID: "hyMT3") { batch in
+                reviews += 1
+                let payload = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(batch)) as? [String: Any])
+                if reviews == 1 {
+                    #expect(payload["relistening"] == nil)
+                    return #"{"corrections":[{"index":0,"original":"メーター上端","replacement":"","evidenceIndex":0,"evidence":"メーター上端、視認性から言って大切です。","scope":"listen"}]}"#
+                }
+                let listening = try #require(payload["relistening"] as? [String: Any])
+                #expect(listening["transcript"] as? String == evidence)
+                return """
+                {"corrections":[{"index":0,"original":"メーター上端","replacement":"メーター両端",
+                    "evidenceIndex":null,"evidence":"\(evidence)","scope":"term"}]}
+                """
+            } audioEvidence: { clip in
+                #expect(clip == .init(start: 5, end: 8))
+                return .init(text: evidence, clipRange: clip)
+            } translate: { context in
+                translated.append(context.source)
+                return "仪表两端和视野很重要。"
+            } commit: { corrected = $0 }
+            #expect(reviews == 2)
+            #expect(corrected?.cues.first?.source == (accepted ? "メーター両端、視認性から言って大切です。" : cue.source))
+            #expect(translated.count == (accepted ? 1 : 0))
+            #expect(corrected?.reviewCheckpoint(for: .advanced, reviewerID: "hyMT3") != nil)
+            #expect(corrected?.reviewCheckpoint(for: .advanced, reviewerID: "astra") == nil)
+        }
+    }
+
+    @Test func advancedReviewCanUseConfiguredLoopbackWithoutOpenAIKey() async throws {
+        let client = service()
+        let cue = VideoSubtitleCue(id: 1, start: 0, end: 1, source: "自然な字幕です。", translation: "这是自然的字幕。")
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [cue], completed: true)
+        var local = LocalTranslationConfiguration()
+        local.modelID = "local-reviewer"
+        local.baseURL = "http://127.0.0.1:1235/v1"
+        TranscriptAIMock.handler = { request in
+            #expect(request.url?.absoluteString == "http://127.0.0.1:1235/v1/chat/completions")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            let body = try requestBody(request)
+            #expect(body["model"] as? String == "local-reviewer")
+            return (200, try completion(#"{"corrections":[]}"#))
+        }
+        try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced) { batch in
+            try await client.reviewAdvancedVideoSubtitles(batch, sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
+                                                          model: .local(local), apiKey: nil)
+        } translate: { _ in
+            Issue.record("A clean cue should not be retranslated")
+            return ""
+        } commit: { #expect($0.cues == [cue]) }
+        #expect(TranscriptAIMock.calls == 1)
+    }
+
+    @Test func missedCompoundCanBeRecoveredFromAnAnchoredIndependentTranscript() async throws {
+        let source = "左のボタン、計器上端、視認性から言って、操作のしやすさ、見やすさが大切です。"
+        let cue = VideoSubtitleCue(id: 1, start: 5, end: 11, source: source, translation: "原有译文")
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "計器の設計",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: [cue], completed: true)
+        var reviews = 0
+        try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced) { _ in
+            reviews += 1
+            return #"{"corrections":[]}"#
+        } audioEvidence: { clip in
+            #expect(clip == .init(start: cue.start, end: cue.end))
+            return .init(text: "左のボタン 計器両端 視認性から言って 操作のしやすさ 見やすさが大切です", clipRange: clip)
+        } translate: { context in
+            #expect(context.source == source.replacingOccurrences(of: "上端", with: "両端"))
+            return "仪表两端的可见性很重要。"
+        } commit: { updated in
+            #expect(updated.cues.first?.translation == "仪表两端的可见性很重要。")
+            #expect(updated.cues.first?.start == cue.start)
+            #expect(updated.cues.first?.end == cue.end)
+        }
+        #expect(reviews == 1)
     }
 
     @Test func advancedReviewRetriesAContextSupportedTermWithinNeighboringGaps() async throws {

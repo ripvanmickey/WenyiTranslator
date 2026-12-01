@@ -43,7 +43,7 @@ actor IncrementalLocalTranslator {
     private static let wholeFinalCaptionLimit = 120
 
     nonisolated static func omitsNeighboringContext(source: String, target: String, configuration: LocalTranslationConfiguration) -> Bool {
-        configuration.usesOnlineIndex || (configuration.modelID.lowercased().contains("index-translate")
+        configuration.usesOnlineIndex || (configuration.activeModelID.lowercased().contains("index-translate")
             && LocalTranslationService.isJapaneseToChinese(source: source, target: target))
     }
 

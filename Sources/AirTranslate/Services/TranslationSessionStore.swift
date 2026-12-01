@@ -1004,6 +1004,7 @@ final class TranslationSessionStore {
         useAppleDefaultMode()
         isJevSelectionEnabled = false
         localTranslation.enabled = true
+        localTranslation.managedHyMT3 = nil
         localTranslation.cloudflare = true
     }
     func saveCloudflareAPIKey(_ key: String) throws {
@@ -1021,6 +1022,7 @@ final class TranslationSessionStore {
         guard !isRunning, !isStarting else { return }
         useAppleDefaultMode()
         isJevSelectionEnabled = false
+        localTranslation.managedHyMT3 = nil
         localTranslation.onlineIndex = true
     }
 
@@ -1996,7 +1998,7 @@ final class TranslationSessionStore {
             return (line, source)
         }
         guard !candidates.isEmpty,
-              case .success(let apiKey) = Result(catching: { try LocalTranslationAPIKeyStore.readAPIKey() })
+              case .success(let apiKey) = Result(catching: { try configuration.readAPIKey() })
         else { return false }
 
         statusMessage = AppText.finishingCapture
@@ -8441,7 +8443,7 @@ final class TranslationSessionStore {
                 lastCaptionReviewAt = .now
                 let correction = try await LocalTranslationService.shared.reviewCaptionContext(
                     candidates.map(\.sourceText), source: language.id, target: target.id,
-                    configuration: configuration, apiKey: LocalTranslationAPIKeyStore.readAPIKey()
+                    configuration: configuration, apiKey: configuration.readAPIKey()
                 )
                 try Task.checkCancellation()
                 guard let correction, canReviewCaptionContext, pipelineLifecycle.generation == generation,

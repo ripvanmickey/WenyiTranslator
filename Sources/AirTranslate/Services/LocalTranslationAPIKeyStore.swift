@@ -6,14 +6,14 @@ enum LocalTranslationAPIKeyStore {
     private static let service = "AirTranslate.LocalTranslation"
     private static let account = "LOCAL_TRANSLATION_API_KEY"
 
-    static func hasAPIKey() -> Bool {
+    static func hasAPIKey(forReview: Bool = false) -> Bool {
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(presenceQuery() as CFDictionary, &item)
+        let status = SecItemCopyMatching(presenceQuery(forReview: forReview) as CFDictionary, &item)
         return status == errSecSuccess
     }
 
-    static func readAPIKey() throws -> String? {
-        var query = baseQuery()
+    static func readAPIKey(forReview: Bool = false) throws -> String? {
+        var query = baseQuery(forReview: forReview)
         query[kSecReturnData as String] = true
         let context = LAContext()
         context.interactionNotAllowed = true
@@ -35,7 +35,7 @@ enum LocalTranslationAPIKeyStore {
         return key
     }
 
-    static func saveAPIKey(_ key: String) throws {
+    static func saveAPIKey(_ key: String, forReview: Bool = false) throws {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty, trimmedKey.utf8.count <= 16_384,
               trimmedKey.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7e }) else {
@@ -49,11 +49,11 @@ enum LocalTranslationAPIKeyStore {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        let update = SecItemUpdate(baseQuery() as CFDictionary, attributes as CFDictionary)
+        let update = SecItemUpdate(baseQuery(forReview: forReview) as CFDictionary, attributes as CFDictionary)
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw LocalTranslationAPIKeyStoreError.keychainStatus(update) }
 
-        var query = baseQuery()
+        var query = baseQuery(forReview: forReview)
         query[kSecValueData as String] = data
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 
@@ -63,23 +63,23 @@ enum LocalTranslationAPIKeyStore {
         }
     }
 
-    static func deleteAPIKey() throws {
-        let status = SecItemDelete(baseQuery() as CFDictionary)
+    static func deleteAPIKey(forReview: Bool = false) throws {
+        let status = SecItemDelete(baseQuery(forReview: forReview) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw LocalTranslationAPIKeyStoreError.keychainStatus(status)
         }
     }
 
-    private static func baseQuery() -> [String: Any] {
+    private static func baseQuery(forReview: Bool) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: forReview ? "LOCAL_REVIEW_API_KEY" : account,
         ]
     }
 
-    static func presenceQuery() -> [String: Any] {
-        var query = baseQuery()
+    static func presenceQuery(forReview: Bool = false) -> [String: Any] {
+        var query = baseQuery(forReview: forReview)
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip

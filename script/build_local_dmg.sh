@@ -35,7 +35,7 @@ cp "$ROOT_DIR/Resources/NemotronBridge.py" "$ROOT_DIR/Resources/NemotronFileBrid
 cp -R "$ROOT_DIR/Resources/ASRRuntime" "$ROOT_DIR/Resources/ASRProject" "$APP/Contents/Resources/"
 python3 "$ROOT_DIR/script/prune_asr_runtime.py" "$APP/Contents/Resources/ASRRuntime" --apply \
   > "$OUTPUT_DIR/$ARTIFACT-runtime-prune.json"
-cp "$ROOT_DIR/Resources/ASRModels.py" "$ROOT_DIR/Resources/ASRModelCatalog.json" "$ROOT_DIR/Resources/ASR-Runtime-Notices.md" "$APP/Contents/Resources/"
+cp "$ROOT_DIR/Resources/ASRModels.py" "$ROOT_DIR/Resources/ASRModelCatalog.json" "$ROOT_DIR/Resources/ASR-Runtime-Notices.md" "$ROOT_DIR/Resources/TranslationModels.py" "$APP/Contents/Resources/"
 cp "$ROOT_DIR/Resources/MultitalkerBridge.py" "$APP/Contents/Resources/"
 cp -R "$ROOT_DIR/Resources/MultitalkerNative" "$APP/Contents/Resources/"
 cp -R "$ROOT_DIR/Vendor/silero-vad-swift-main/Sources/SileroVAD/Resources/silero_vad.mlmodelc" "$APP/Contents/Resources/"

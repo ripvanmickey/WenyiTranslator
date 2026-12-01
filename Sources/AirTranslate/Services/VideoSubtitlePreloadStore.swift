@@ -29,13 +29,14 @@ enum VideoSubtitleInput: String, CaseIterable, Identifiable {
     }
 }
 enum VideoSubtitleTranslator: String, CaseIterable, Identifiable {
-    case index, openAI, cloudflare
+    case index, openAI, cloudflare, hyMT3
     var id: String { rawValue }
     var title: String {
         switch self {
         case .index: AppText.ui("Index 在线翻译", "Index translation", "Index オンライン翻訳")
         case .openAI: "OpenAI · \(OpenAIRealtimeTranslationModel.defaultTextTranslationModel.title)"
         case .cloudflare: CloudflareCopy.title
+        case .hyMT3: AppText.ui("Hy-MT3-7B · 本地", "Hy-MT3-7B · On-device", "Hy-MT3-7B・端末内")
         }
     }
 
@@ -44,6 +45,19 @@ enum VideoSubtitleTranslator: String, CaseIterable, Identifiable {
         case .index: .index
         case .openAI: .openAI
         case .cloudflare: .cloudflare(cloudflare)
+        case .hyMT3: .local(.hyMT3)
+        }
+    }
+}
+
+enum VideoAdvancedReviewer: String, CaseIterable, Identifiable {
+    case astra, hyMT3, localServer
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .astra: "OpenAI · GPT-6.2 Astra"
+        case .hyMT3: VideoSubtitleTranslator.hyMT3.title
+        case .localServer: AppText.ui("使用本地服务", "Configured local server", "設定済みローカルサーバー")
         }
     }
 }
@@ -103,6 +117,18 @@ final class VideoSubtitlePreloadStore {
     var translator = VideoSubtitleTranslator.index
     var automaticallyReviewsSource = false
     var sourceReviewMode = VideoSubtitleReviewMode.standard
+    var advancedReviewer = VideoAdvancedReviewer(rawValue: UserDefaults.standard.string(forKey: "mediaAdvancedReviewer") ?? "") ?? .astra {
+        didSet { UserDefaults.standard.set(advancedReviewer.rawValue, forKey: "mediaAdvancedReviewer") }
+    }
+    var localReviewerConfiguration: LocalTranslationConfiguration? =
+        UserDefaults.standard.data(forKey: "mediaLocalReviewerConfiguration").flatMap {
+            try? JSONDecoder().decode(LocalTranslationConfiguration.self, from: $0)
+        } {
+        didSet {
+            let data = localReviewerConfiguration.flatMap { try? JSONEncoder().encode($0) }
+            UserDefaults.standard.set(data, forKey: "mediaLocalReviewerConfiguration")
+        }
+    }
     var browser = VideoPlaybackBrowser.chrome
     var automaticallyReadsBrowserTab = true
     private var browserTabStatusText = MediaLocalizedText("正在读取当前标签页…", "Reading the current tab…", "現在のタブを読み取り中…")
@@ -297,24 +323,46 @@ final class VideoSubtitlePreloadStore {
         guard input.requiresAudioRecognition, !isPreparing, !isReviewingSource, !isClearingCache, hasMatchingDocument,
               let document, document.completed, document.audioProgress?.isRecognitionComplete != false,
               !document.cues.isEmpty else { return false }
-        let reviewComplete = document.reviewCheckpoint(for: mode)?.nextCue == document.cues.count
+        let reviewComplete = document.reviewCheckpoint(for: mode, reviewerID: reviewIdentity(for: mode))?.nextCue == document.cues.count
         return restarting ? mode == .advanced && reviewComplete : !reviewComplete
     }
 
-    var sourceReviewCheckpoint: VideoSubtitleReviewProgress? { document?.reviewCheckpoint(for: sourceReviewMode) }
-    var advancedReviewCheckpoint: VideoSubtitleReviewProgress? { document?.reviewCheckpoint(for: .advanced) }
+    var sourceReviewCheckpoint: VideoSubtitleReviewProgress? {
+        document?.reviewCheckpoint(for: sourceReviewMode, reviewerID: reviewIdentity(for: sourceReviewMode))
+    }
+
+    var advancedReviewCheckpoint: VideoSubtitleReviewProgress? {
+        document?.reviewCheckpoint(for: .advanced, reviewerID: reviewIdentity(for: .advanced))
+    }
+
+    var configuredLocalReviewer: LocalTranslationConfiguration {
+        var configuration = localReviewerConfiguration ?? captionSession?.localTranslation ?? LocalTranslationConfiguration()
+        configuration.onlineIndex = nil
+        configuration.cloudflare = nil
+        configuration.managedHyMT3 = nil
+        return configuration
+    }
+
+    private func reviewIdentity(for mode: VideoSubtitleReviewMode) -> String? {
+        guard mode == .advanced else { return nil }
+        if advancedReviewer == .localServer {
+            let config = configuredLocalReviewer
+            return advancedReviewer.rawValue + ":" + config.baseURL + ":" + config.modelID
+        }
+        return advancedReviewer.rawValue
+    }
 
     var sourceReviewSummary: String? {
         guard hasMatchingDocument, let document else { return nil }
         let count = document.cues.count
         let mode = runningSourceReviewMode ?? (advancedReviewCheckpoint == nil ? sourceReviewMode : .advanced)
-        let checkpoint = document.reviewCheckpoint(for: mode)
+        let checkpoint = document.reviewCheckpoint(for: mode, reviewerID: reviewIdentity(for: mode))
         let reviewed = reviewRestartPending ? 0 : (checkpoint?.nextCue ?? 0)
         if isReviewingSource {
             if mode == .advanced {
-                return AppText.ui("Astra 正在审查原文和译文（\(reviewed) / \(count) 段）…",
-                    "Astra is reviewing source and translation (\(reviewed) / \(count) captions)…",
-                    "Astra が原文と翻訳を確認中（字幕 \(reviewed) / \(count) 件）…")
+                return AppText.ui("正在审查原文和译文（\(reviewed) / \(count) 段）…",
+                    "Reviewing source and translation (\(reviewed) / \(count) captions)…",
+                    "原文と翻訳を確認中（字幕 \(reviewed) / \(count) 件）…")
             }
             return AppText.ui("正在按上下文校对原文（\(reviewed) / \(count)）…",
                 "Reviewing the original with context (\(reviewed) / \(count))…",
@@ -658,6 +706,15 @@ final class VideoSubtitlePreloadStore {
         let videoContext = original.videoContext ?? .init(title: original.title == original.videoID ? nil : original.title)
         let source = sourceLanguage, target = targetLanguage, provider = translator
         let model = provider.textModel(cloudflare: cloudflareConfiguration)
+        let selectedReviewer = advancedReviewer
+        let identity = reviewIdentity(for: mode)
+        let reviewer: TranscriptAIModel = switch selectedReviewer {
+        case .astra: .openAI
+        case .hyMT3: .local(.hyMT3)
+        case .localServer: .local(configuredLocalReviewer)
+        }
+        if mode == .advanced && selectedReviewer != .astra { ASRModelManager.shared.refresh() }
+        let useLocalAudio = mode == .advanced && selectedReviewer != .astra && localReviewAudioAvailable
         let readAdvancedReviewKey = advancedReviewKey
         let selection = cacheSelectionKey
         let token = UUID(); generation = token
@@ -667,6 +724,9 @@ final class VideoSubtitlePreloadStore {
             var reviewDirectory = preparedDirectory
             var reviewFile = preparedAudio
             defer {
+                if useLocalAudio, let file = reviewFile {
+                    Task { await self.audio.stopLocalReview(from: file) }
+                }
                 if let reviewDirectory { try? FileManager.default.removeItem(at: reviewDirectory) }
                 if generation == token {
                     reviewRestartPending = false
@@ -681,7 +741,7 @@ final class VideoSubtitlePreloadStore {
             do {
                 try checkSelection()
                 let astraKey: String?
-                if mode == .advanced {
+                if mode == .advanced && selectedReviewer == .astra {
                     let key = try await Task.detached(operation: readAdvancedReviewKey).value
                     guard let key, !key.isEmpty else {
                         throw VideoPreloadProblem(message: AppText.ui(
@@ -693,6 +753,14 @@ final class VideoSubtitlePreloadStore {
                 } else {
                     astraKey = nil
                 }
+                let reviewKey: String?
+                if mode != .advanced || selectedReviewer == .astra {
+                    reviewKey = astraKey
+                } else if selectedReviewer == .localServer {
+                    reviewKey = try await Task.detached { try LocalTranslationAPIKeyStore.readAPIKey(forReview: true) }.value
+                } else {
+                    reviewKey = nil
+                }
                 try checkSelection()
                 let textKey: String?
                 if model == .openAI, let astraKey {
@@ -700,18 +768,9 @@ final class VideoSubtitlePreloadStore {
                 } else {
                     textKey = try await Task.detached { try model.readAPIKey() }.value
                 }
-                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode, recordDiagnostics: mode == .advanced) { batch in
-                    try checkSelection()
-                    if let astraKey {
-                        return try await self.reviewService.reviewAdvancedVideoSubtitles(
-                            batch, sourceLanguage: source.id, targetLanguage: target.id, apiKey: astraKey)
-                    }
-                    return try await self.reviewService.reviewVideoSubtitles(
-                        batch, sourceLanguage: source.id, model: model, apiKey: textKey)
-                } audioEvidence: { range in
+                let verify: (VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence = { range in
                     try checkSelection()
                     if let override = self.reviewAudioOverride { return try await override(range) }
-                    guard let astraKey else { throw TranscriptAIError.missingKey }
                     if reviewFile == nil {
                         let folder = FileManager.default.temporaryDirectory
                             .appendingPathComponent("wenyi-audio-review-" + UUID().uuidString, isDirectory: true)
@@ -720,23 +779,41 @@ final class VideoSubtitlePreloadStore {
                     }
                     try checkSelection()
                     guard let file = reviewFile else { throw VideoSubtitleError.invalidAudio }
-                    let evidence = try await self.audio.reviewEvidence(from: file, range: range, language: source, apiKey: astraKey)
+                    let evidence: VideoSubtitleAudioReviewEvidence
+                    if useLocalAudio {
+                        evidence = try await self.audio.reviewEvidenceLocally(from: file, range: range, language: source)
+                    } else {
+                        guard let astraKey else { throw TranscriptAIError.missingKey }
+                        evidence = try await self.audio.reviewEvidence(from: file, range: range, language: source, apiKey: astraKey)
+                    }
                     try checkSelection()
                     return evidence
-                } translate: { context in
-                    try checkSelection()
-                    if source == target { return context.source }
-                    return try await self.reviewService.translateReviewedSubtitle(
-                        context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: textKey,
-                        videoContext: videoContext)
-                } commit: { corrected in
-                    try checkSelection()
-                    try await self.cache.save(corrected)
-                    guard self.generation == token, self.cacheSelectionKey == selection else { throw CancellationError() }
-                    self.document = corrected
-                    self.reviewRestartPending = false
-                    self.refreshCue()
                 }
+                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode, recordDiagnostics: mode == .advanced,
+                    reviewerID: identity,
+                    review: { batch in
+                        try checkSelection()
+                        if mode == .advanced {
+                            return try await self.reviewService.reviewAdvancedVideoSubtitles(batch, sourceLanguage: source.id,
+                                targetLanguage: target.id, model: reviewer, apiKey: reviewKey)
+                        }
+                        return try await self.reviewService.reviewVideoSubtitles(batch, sourceLanguage: source.id,
+                            model: model, apiKey: textKey)
+                    }, audioEvidence: self.reviewAudioOverride != nil || astraKey != nil || useLocalAudio ? verify : nil,
+                    translate: { context in
+                        try checkSelection()
+                        if source == target { return context.source }
+                        return try await self.reviewService.translateReviewedSubtitle(
+                            context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: textKey,
+                            videoContext: videoContext)
+                    }, commit: { corrected in
+                        try checkSelection()
+                        try await self.cache.save(corrected)
+                        guard self.generation == token, self.cacheSelectionKey == selection else { throw CancellationError() }
+                        self.document = corrected
+                        self.reviewRestartPending = false
+                        self.refreshCue()
+                    })
             } catch {
                 guard generation == token, !Task.isCancelled, !(error is CancellationError) else { return }
                 self.error = error is VideoSubtitleReviewError
@@ -834,7 +911,16 @@ final class VideoSubtitlePreloadStore {
             return try await indexTranslation.translate(text, source: source.id,
                 target: target.id, configuration: configuration, videoContext: videoContext, asSingleCaption: true,
                 recoverMissingMediaCaption: retryingSavedCaption)
+        case .hyMT3:
+            return try await indexTranslation.translate(text, source: source.id,
+                target: target.id, configuration: .hyMT3, videoContext: videoContext, asSingleCaption: true)
         }
+    }
+
+    var localReviewAudioAvailable: Bool {
+        let asr = ASRModelManager.shared
+        return ["en", "ja"].contains(String(sourceLanguage.id.prefix(2))) && asr.installed["nemotron"] != nil
+            && ManagedASRRuntime.available
     }
 
     static func timestamp(_ seconds: Double) -> String {

@@ -34,7 +34,7 @@ enum TranscriptAIModel: Equatable, Sendable {
                 throw TranscriptAIError.unsupported(title)
             }
             try configuration.validateModel()
-            _ = try configuration.validatedBaseURL()
+            if !configuration.usesManagedHyMT3 { _ = try configuration.validatedBaseURL() }
         case let .cloudflare(configuration): _ = try configuration.validated()
         case .index, .openAI: break
         case let .unavailable(title): throw TranscriptAIError.unsupported(title)
@@ -44,7 +44,7 @@ enum TranscriptAIModel: Equatable, Sendable {
     func readAPIKey() throws -> String? {
         try validate()
         return switch self {
-        case .local: try LocalTranslationAPIKeyStore.readAPIKey()
+        case let .local(configuration): try configuration.readAPIKey()
         case .cloudflare: try CloudflareAPIKeyStore.readAPIKey()
         case .openAI: try OpenAIAPIKeyStore.readAPIKey()
         case .index, .unavailable: nil
@@ -149,11 +149,37 @@ actor TranscriptAIService {
     }
 
     func reviewAdvancedVideoSubtitles(_ batch: VideoSubtitleReviewBatch, sourceLanguage: String,
-                                      targetLanguage: String, apiKey: String?) async throws -> String {
-        let prompt = Self.videoSourceReviewPrompt(sourceLanguage: sourceLanguage) + Self.advancedSourceReviewGuidance + """
+                                      targetLanguage: String, model: TranscriptAIModel = .openAI,
+                                      apiKey: String?) async throws -> String {
+        let prompt = Self.advancedVideoReviewInstructions(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
+        let text = String(decoding: try JSONEncoder().encode(batch), as: UTF8.self)
+        if model == .openAI {
+            let request = try Self.advancedVideoReviewRequest(text, instructions: prompt, apiKey: apiKey)
+            return try await complete(request, usingOpenAI: true)
+        }
+        return try await complete(text, instructions: prompt, tokenLimit: 2_048, model: model, apiKey: apiKey)
+    }
+
+    nonisolated static func advancedVideoReviewInstructions(sourceLanguage: String, targetLanguage: String) -> String {
+        Self.videoSourceReviewPrompt(sourceLanguage: sourceLanguage) + Self.advancedSourceReviewGuidance + """
 
         An independent transcription of the selected audio excerpt must confirm changed source wording before it is applied. Leave unresolved wording
         unchanged when context supports several readings, even if the existing translation picks a specific reading.
+
+        If a single short term materially affects the claim and the context suggests a possible mishearing
+        but cannot establish the spelling, request a listen with scope "listen". Set index and evidenceIndex
+        to the editable sentence index, original to the exact suspected term, evidence to the complete
+        original sentence, and replacement to the empty string. Use this for an ambiguous term inside a
+        dense list, a conflicting technical term in a nearby restatement, or an uncertain identifier.
+
+        When the input includes relistening, this is a follow-up. Ignore the other lines as edit targets.
+        Compare the annotated line at relistening.index to relistening.transcript. Return at most one
+        scope "term" correction for that index, inside relistening.suspect. Use only the smallest word or
+        compound of at least two characters that is exactly present in the independent transcription.
+        Preserve an unchanged adjoining phrase at the edit so the program can match its position. When the
+        recognizer garbled adjoining words, keep those original words. Put a verbatim quote containing
+        the replacement from relistening.transcript in evidence and set evidenceIndex to null. If there
+        is no clear localized correction with an unchanged anchor, return {"corrections":[]} immediately.
 
         Also audit the existing \(targetLanguage) translation against the spoken \(sourceLanguage). Lines sharing a cueIndex
         belong to one subtitle cue. The translation field, when present, contains the whole cue translation and can appear
@@ -170,9 +196,6 @@ actor TranscriptAIService {
         translation model will retranslate that cue. If a translation fix requires changing the source words first, return
         a proposed term or sentence correction instead. Use null for existingTranslation on source-only corrections.
         """
-        let text = String(decoding: try JSONEncoder().encode(batch), as: UTF8.self)
-        let request = try Self.advancedVideoReviewRequest(text, instructions: prompt, apiKey: apiKey)
-        return try await complete(request, usingOpenAI: true)
     }
 
     private nonisolated static func videoSourceReviewPrompt(sourceLanguage: String) -> String {
@@ -192,7 +215,8 @@ actor TranscriptAIService {
         among standalone matches. For multiple edits, use one correction per intended occurrence.
         Use the supporting line's evidenceIndex, with the quote outside the
         mistake if you cite the same line. When citing videoTitle, set evidenceIndex to null and quote text
-        containing the replacement exactly. A new numeric term must appear verbatim in the evidence.
+        containing the replacement exactly. Never quote a sentence after mentally replacing its words.
+        A new numeric term must appear verbatim in the evidence.
         Return only JSON in this form:
         {"corrections":[{"index":1,"original":"BM","replacement":"BMW","evidenceIndex":null,"evidence":"BMW","scope":"term"}]}
         Return {"corrections":[]} if no correction is supported.
@@ -277,6 +301,7 @@ actor TranscriptAIService {
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if model == .index { request.setValue("Index-Translate-Client/1.0", forHTTPHeaderField: "User-Agent") }
         if model != .index {
             guard let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty,
                   !key.contains(where: { $0.isNewline || $0 == "\r" }) else { throw TranscriptAIError.missingKey }
@@ -305,7 +330,7 @@ actor TranscriptAIService {
             "replacement": ["type": "string"],
             "evidenceIndex": ["type": ["integer", "null"]],
             "evidence": ["type": "string"],
-            "scope": ["type": "string", "enum": ["term", "sentence", "meaning", "translation"]],
+            "scope": ["type": "string", "enum": ["term", "sentence", "meaning", "translation", "listen"]],
             "confidence": ["type": ["string", "null"]],
             "occurrence": ["type": ["integer", "null"]],
             "existingTranslation": ["type": ["string", "null"]]
@@ -323,6 +348,24 @@ actor TranscriptAIService {
 
     private func complete(_ text: String, instructions: String, tokenLimit: Int,
                           model: TranscriptAIModel, apiKey: String?) async throws -> String {
+        if case let .local(configuration) = model {
+            try model.validate()
+            let transport = try await configuration.transport(apiKey: apiKey)
+            var request = URLRequest(url: transport.baseURL.appendingPathComponent("chat/completions"))
+            request.httpMethod = "POST"
+            request.timeoutInterval = 90
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if let key = transport.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+                guard !key.contains(where: \.isNewline) else { throw TranscriptAIError.missingKey }
+                request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            }
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model": configuration.activeModelID, "stream": false, "temperature": 0.1,
+                "max_tokens": tokenLimit,
+                "messages": [["role": "system", "content": instructions], ["role": "user", "content": text]],
+            ])
+            return try await complete(request, usingOpenAI: false)
+        }
         let request = try Self.request(text, instructions: instructions, tokenLimit: tokenLimit, model: model, apiKey: apiKey)
         return try await complete(request, usingOpenAI: model == .openAI)
     }

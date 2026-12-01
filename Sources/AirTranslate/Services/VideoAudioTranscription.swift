@@ -6,6 +6,7 @@ import AirTranslateCore
 enum VideoAudioRecognitionEngine: Sendable { case openAI, gemini, nemotron }
 
 actor VideoAudioTranscription {
+    private var localReview: (file: URL, worker: NemotronVideoRecognizer)?
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -94,6 +95,35 @@ actor VideoAudioTranscription {
         let recognized = try await recognize(request)
         try Task.checkCancellation()
         return .init(text: recognized.text, clipRange: selected)
+    }
+
+    func reviewEvidenceLocally(from file: URL, range: VideoAudioRange,
+                               language: LanguageOption) async throws -> VideoSubtitleAudioReviewEvidence {
+        let asset = AVURLAsset(url: file)
+        let selected = try Self.reviewClipRange(range, duration: try await validatedDuration(asset))
+        let worker: NemotronVideoRecognizer
+        if let localReview, localReview.file == file {
+            worker = localReview.worker
+        } else {
+            localReview?.worker.stop()
+            localReview = nil
+            let created = try NemotronVideoRecognizer(resources: ManagedASRRuntime.resources,
+                modelData: ManagedASRRuntime.data, language: language, directory: file.deletingLastPathComponent())
+            do { try await created.start() }
+            catch { created.stop(); throw error }
+            localReview = (file, created)
+            worker = created
+        }
+        let recognized = try await worker.transcribe(asset, range: selected, index: 0,
+                                                    directory: file.deletingLastPathComponent())
+        try Task.checkCancellation()
+        return .init(text: recognized.text, clipRange: selected)
+    }
+
+    func stopLocalReview(from file: URL) {
+        guard localReview?.file == file else { return }
+        localReview?.worker.stop()
+        localReview = nil
     }
 
     static func reviewClipRange(_ range: VideoAudioRange, duration: Double) throws -> VideoAudioRange {
