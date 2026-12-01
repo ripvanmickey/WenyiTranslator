@@ -903,8 +903,9 @@ struct TranscriptAIServiceTests {
         }
     }
 
-    @Test(arguments: ["local-reviewer", "qwen/qwen3.6-35b-a3b"])
-    func advancedReviewCanUseConfiguredLoopbackWithoutOpenAIKey(modelID: String) async throws {
+    @Test(arguments: [("local-reviewer", false), ("qwen/qwen3.6-35b-a3b", false),
+                      ("qwen/qwen3.8-27b", false), ("qwen/qwen3.8-27b", true)])
+    func advancedReviewCanUseConfiguredLoopbackWithoutOpenAIKey(modelID: String, rejectsEffort: Bool) async throws {
         let client = service()
         let cue = VideoSubtitleCue(id: 1, start: 0, end: 1, source: "自然な字幕です。", translation: "这是自然的字幕。")
         let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
@@ -918,7 +919,13 @@ struct TranscriptAIServiceTests {
             let body = try requestBody(request)
             #expect(body["model"] as? String == modelID)
             #expect(body["max_tokens"] as? Int == (modelID == "local-reviewer" ? 2_048 : 8_192))
+            #expect(request.timeoutInterval == (modelID == "local-reviewer" ? 90 : 360))
             #expect(body["chat_template_kwargs"] == nil)
+            let usesLowEffort = modelID == "qwen/qwen3.8-27b" && TranscriptAIMock.calls == 1
+            #expect(body["reasoning_effort"] as? String == (usesLowEffort ? "low" : nil))
+            if rejectsEffort && TranscriptAIMock.calls == 1 {
+                return (400, try json(["error": ["message": "Unknown field: reasoning_effort"]]))
+            }
             return (200, try completion(#"{"corrections":[]}"#))
         }
         try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced) { batch in
@@ -928,7 +935,7 @@ struct TranscriptAIServiceTests {
             Issue.record("A clean cue should not be retranslated")
             return ""
         } commit: { #expect($0.cues == [cue]) }
-        #expect(TranscriptAIMock.calls == 1)
+        #expect(TranscriptAIMock.calls == (rejectsEffort ? 2 : 1))
     }
 
     @Test func advancedReviewReportsLocalContextErrorWithoutEchoingTheKey() async throws {
@@ -936,7 +943,7 @@ struct TranscriptAIServiceTests {
         let cue = VideoSubtitleCue(id: 1, start: 0, end: 1, source: "自然な字幕です。", translation: "这是自然的字幕。")
         let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [cue], completed: true)
-        let local = LocalTranslationConfiguration(baseURL: "http://127.0.0.1:1235/v1", modelID: "local-reviewer")
+        let local = LocalTranslationConfiguration(baseURL: "http://127.0.0.1:1235/v1", modelID: "qwen/qwen3.8-27b")
         let key = "test-local-review-key"
         let detail = "request (2233 tokens) exceeds the available context size (2048 tokens), try increasing it"
         TranscriptAIMock.handler = { request in

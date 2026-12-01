@@ -77,6 +77,7 @@ enum TranscriptAIError: LocalizedError {
 
 actor TranscriptAIService {
     static let shared = TranscriptAIService()
+    private static let localQwenReviewTimeout: TimeInterval = 360
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -85,17 +86,24 @@ actor TranscriptAIService {
     }
 
     private let session: URLSession
+    private let localQwenReviewSession: URLSession
     private let localService: LocalTranslationService
 
     init(session: URLSession? = nil) {
+        self.session = session ?? Self.makeSession(requestTimeout: 90, resourceTimeout: 120)
+        localQwenReviewSession = session ?? Self.makeSession(requestTimeout: Self.localQwenReviewTimeout,
+                                                           resourceTimeout: Self.localQwenReviewTimeout)
+        localService = LocalTranslationService(session: session)
+    }
+
+    private static func makeSession(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 90
-        configuration.timeoutIntervalForResource = 120
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
-        self.session = session ?? URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
-        localService = LocalTranslationService(session: session)
+        return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
     }
 
     func title(_ text: String, model: TranscriptAIModel, apiKey: String?) async throws -> String {
@@ -165,14 +173,12 @@ actor TranscriptAIService {
             let request = try Self.advancedVideoReviewRequest(text, instructions: prompt, apiKey: apiKey)
             return try await complete(request, usingOpenAI: true)
         }
-        let tokenLimit: Int
         if case let .local(configuration) = model, configuration.isQwenChatModel {
-            // Reasoning served by the local model shares the budget with the correction JSON.
-            tokenLimit = 8_192
-        } else {
-            tokenLimit = 2_048
+            // This non-streaming request waits through local reasoning before any reply arrives.
+            return try await complete(text, instructions: prompt, tokenLimit: 8_192, model: model,
+                                      apiKey: apiKey, isLocalQwenReview: true)
         }
-        return try await complete(text, instructions: prompt, tokenLimit: tokenLimit, model: model, apiKey: apiKey)
+        return try await complete(text, instructions: prompt, tokenLimit: 2_048, model: model, apiKey: apiKey)
     }
 
     nonisolated static func advancedVideoReviewInstructions(sourceLanguage: String, targetLanguage: String) -> String {
@@ -362,31 +368,51 @@ actor TranscriptAIService {
     }
 
     private func complete(_ text: String, instructions: String, tokenLimit: Int,
-                          model: TranscriptAIModel, apiKey: String?) async throws -> String {
+                          model: TranscriptAIModel, apiKey: String?, isLocalQwenReview: Bool = false) async throws -> String {
         if case let .local(configuration) = model {
             try model.validate()
             let transport = try await configuration.transport(apiKey: apiKey)
             var request = URLRequest(url: transport.baseURL.appendingPathComponent("chat/completions"))
             request.httpMethod = "POST"
-            request.timeoutInterval = 90
+            request.timeoutInterval = isLocalQwenReview ? Self.localQwenReviewTimeout : 90
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             if let key = transport.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
                 guard !key.contains(where: \.isNewline) else { throw TranscriptAIError.missingKey }
                 request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             }
-            request.httpBody = try JSONSerialization.data(withJSONObject: [
+            var body: [String: Any] = [
                 "model": configuration.activeModelID, "stream": false, "temperature": 0.1,
                 "max_tokens": tokenLimit,
                 "messages": [["role": "system", "content": instructions], ["role": "user", "content": text]],
-            ])
-            return try await complete(request, usingOpenAI: false, usingLocalServer: true)
+            ]
+            let usesLowReasoningEffort = isLocalQwenReview && configuration.activeModelID.lowercased().contains("qwen3.8")
+            if usesLowReasoningEffort { body["reasoning_effort"] = "low" }
+            let requestSession = isLocalQwenReview ? localQwenReviewSession : session
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            do {
+                return try await complete(request, usingOpenAI: false, usingLocalServer: true, session: requestSession)
+            } catch let error as LocalTranslationError where usesLowReasoningEffort && Self.rejectsReasoningEffort(error) {
+                try Task.checkCancellation()
+                body.removeValue(forKey: "reasoning_effort")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                return try await complete(request, usingOpenAI: false, usingLocalServer: true, session: requestSession)
+            }
         }
         let request = try Self.request(text, instructions: instructions, tokenLimit: tokenLimit, model: model, apiKey: apiKey)
         return try await complete(request, usingOpenAI: model == .openAI)
     }
 
-    private func complete(_ request: URLRequest, usingOpenAI: Bool, usingLocalServer: Bool = false) async throws -> String {
-        let (data, response) = try await session.data(for: request)
+    private static func rejectsReasoningEffort(_ error: LocalTranslationError) -> Bool {
+        guard case let .server(400, message) = error else { return false }
+        let detail = message.lowercased()
+        if detail.contains("does not expose reasoning configuration") { return true }
+        return detail.contains("reasoning_effort") && ["unsupported", "not supported", "unknown", "unrecognized",
+                                                        "unexpected", "extra inputs are not permitted"].contains(where: detail.contains)
+    }
+
+    private func complete(_ request: URLRequest, usingOpenAI: Bool, usingLocalServer: Bool = false,
+                          session: URLSession? = nil) async throws -> String {
+        let (data, response) = try await (session ?? self.session).data(for: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw TranscriptAIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
