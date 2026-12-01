@@ -165,7 +165,14 @@ actor TranscriptAIService {
             let request = try Self.advancedVideoReviewRequest(text, instructions: prompt, apiKey: apiKey)
             return try await complete(request, usingOpenAI: true)
         }
-        return try await complete(text, instructions: prompt, tokenLimit: 2_048, model: model, apiKey: apiKey)
+        let tokenLimit: Int
+        if case let .local(configuration) = model, configuration.isQwenChatModel {
+            // Reasoning served by the local model shares the budget with the correction JSON.
+            tokenLimit = 8_192
+        } else {
+            tokenLimit = 2_048
+        }
+        return try await complete(text, instructions: prompt, tokenLimit: tokenLimit, model: model, apiKey: apiKey)
     }
 
     nonisolated static func advancedVideoReviewInstructions(sourceLanguage: String, targetLanguage: String) -> String {

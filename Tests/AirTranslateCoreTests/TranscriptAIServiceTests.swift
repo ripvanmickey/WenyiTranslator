@@ -903,19 +903,22 @@ struct TranscriptAIServiceTests {
         }
     }
 
-    @Test func advancedReviewCanUseConfiguredLoopbackWithoutOpenAIKey() async throws {
+    @Test(arguments: ["local-reviewer", "qwen/qwen3.6-35b-a3b"])
+    func advancedReviewCanUseConfiguredLoopbackWithoutOpenAIKey(modelID: String) async throws {
         let client = service()
         let cue = VideoSubtitleCue(id: 1, start: 0, end: 1, source: "自然な字幕です。", translation: "这是自然的字幕。")
         let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [cue], completed: true)
         var local = LocalTranslationConfiguration()
-        local.modelID = "local-reviewer"
+        local.modelID = modelID
         local.baseURL = "http://127.0.0.1:1235/v1"
         TranscriptAIMock.handler = { request in
             #expect(request.url?.absoluteString == "http://127.0.0.1:1235/v1/chat/completions")
             #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
             let body = try requestBody(request)
-            #expect(body["model"] as? String == "local-reviewer")
+            #expect(body["model"] as? String == modelID)
+            #expect(body["max_tokens"] as? Int == (modelID == "local-reviewer" ? 2_048 : 8_192))
+            #expect(body["chat_template_kwargs"] == nil)
             return (200, try completion(#"{"corrections":[]}"#))
         }
         try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced) { batch in

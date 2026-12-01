@@ -43,6 +43,10 @@ struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
     var usesOnlineIndex: Bool { !usesManagedHyMT3 && onlineIndex == true }
     var activeBaseURL: String { usesManagedHyMT3 ? "managed:hy-mt3-7b" : usesCloudflare ? ((try? cloudflareConfiguration.validated().baseURL.absoluteString) ?? "cloudflare:unconfigured") : usesOnlineIndex ? Self.indexBaseURL : baseURL }
     var activeModelID: String { usesManagedHyMT3 ? ManagedHyMT3.modelID : usesCloudflare ? cloudflareConfiguration.modelID : usesOnlineIndex ? Self.indexModelID : modelID }
+    var isQwenChatModel: Bool {
+        let model = activeModelID.lowercased()
+        return model.contains("qwen") && !model.contains("coder")
+    }
 
     func transport(apiKey: String?) async throws -> ManagedTranslationRuntime.Connection {
         if usesManagedHyMT3 { return try await ManagedTranslationRuntime.shared.connection() }
@@ -261,8 +265,7 @@ actor LocalTranslationService {
         configuration.baseURL.trimmingCharacters(in: .whitespacesAndNewlines) + "\t" + configuration.activeModelID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private func requestsReasoningControl(_ configuration: LocalTranslationConfiguration) -> Bool {
-        let model = configuration.activeModelID.lowercased()
-        return model.contains("qwen") && !model.contains("coder") && !modelsWithoutReasoning.contains(reasoningKey(configuration))
+        configuration.isQwenChatModel && !modelsWithoutReasoning.contains(reasoningKey(configuration))
     }
     private func isUnsupportedReasoning(_ error: Error) -> Bool {
         guard case let LocalTranslationError.server(400, message) = error else { return false }
