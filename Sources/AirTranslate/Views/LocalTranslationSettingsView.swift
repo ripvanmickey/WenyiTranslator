@@ -279,10 +279,10 @@ struct LocalTranslationConfigurationSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(reviewStore == nil
                      ? AppText.ui("配置本地模型翻译", "Configure Local Model Translation", "ローカルモデル翻訳の設定")
-                     : AppText.ui("配置本地高级审查", "Configure Local Advanced Review", "ローカル詳細確認の設定")).font(.title2.bold())
+                     : AppText.ui("配置本地服务", "Configure Local Server", "ローカルサーバーの設定")).font(.title2.bold())
                 Text(reviewStore == nil
                      ? AppText.ui("选定的本地引擎识别语音，本机服务负责翻译。配置和密钥更改在点击「保存配置」后生效。", "The selected engine recognizes speech, and the local server translates it. Save the configuration to apply your changes.", "選択したエンジンで音声を認識し、ローカルサービスで翻訳します。「設定を保存」で変更を適用します。")
-                     : AppText.ui("选择用于高级审查的本机服务和模型。", "Choose the local server and model for advanced review.", "詳細確認で使うローカルサービスとモデルを選択します。"))
+                     : AppText.ui("保存的模型可用于媒体翻译和高级审查。", "Saved models are available for media translation and advanced review.", "保存したモデルはメディア翻訳と詳細確認で選択できます。"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if reviewStore == nil {

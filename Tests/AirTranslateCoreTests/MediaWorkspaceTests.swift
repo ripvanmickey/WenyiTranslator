@@ -699,6 +699,7 @@ struct MediaWorkspaceTests {
         #expect(!model.showsImportAction)
         #expect(model.showsOpenAIConfiguration)
         #expect(VideoSubtitleInput.openAI.rawValue != "openAI")
+        #expect(VideoSubtitleInput.allCases == [.nemotron, .openAI, .gemini, .youtube, .imported])
         #expect(VideoSubtitleInput.title(forCachedInput: "openAI") == "OpenAI · Whisper-1")
         let cloudKey = model.cacheSelectionKey
         model.input = .nemotron
@@ -707,6 +708,79 @@ struct MediaWorkspaceTests {
         #expect(!model.showsOpenAIConfiguration)
         model.translator = .openAI
         #expect(model.showsOpenAIConfiguration)
+    }
+
+    @Test func mediaModelMenusShowOnlyConfiguredOnlineAndInstalledManagedModels() throws {
+        let suiteName = "MediaModelMenus-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
+        let model = VideoSubtitlePreloadStore()
+        model.captionSession = session
+        session.hasOpenAIAPIKey = false
+        session.hasCloudflareAPIKey = false
+
+        let initialTranslators = model.availableTranslators(managedModelInstalled: false)
+        let initialReviewers = model.availableReviewers(managedModelInstalled: false)
+        #expect(initialTranslators.contains(.index))
+        #expect(initialReviewers.contains(.index))
+        #expect(!initialTranslators.contains(.openAI))
+        #expect(!initialReviewers.contains(.astra))
+        #expect(!initialTranslators.contains(.cloudflare))
+        #expect(!initialReviewers.contains(.cloudflare))
+        #expect(!initialTranslators.contains(.hyMT3))
+        #expect(!initialReviewers.contains(.hyMT3))
+
+        session.hasOpenAIAPIKey = true
+        session.hasCloudflareAPIKey = true
+        session.localTranslation.cloudflareAccountID = String(repeating: "a", count: 32)
+        #expect(!model.availableTranslators(managedModelInstalled: false).contains(.cloudflare))
+        #expect(!model.availableReviewers(managedModelInstalled: false).contains(.cloudflare))
+
+        session.localTranslation.cloudflareTextSharingAllowed = true
+        let configuredTranslators = model.availableTranslators(managedModelInstalled: true)
+        let configuredReviewers = model.availableReviewers(managedModelInstalled: true)
+        #expect(configuredTranslators.contains(.openAI))
+        #expect(configuredReviewers.contains(.astra))
+        #expect(configuredTranslators.contains(.cloudflare))
+        #expect(configuredReviewers.contains(.cloudflare))
+        #expect(configuredTranslators.contains(.hyMT3))
+        #expect(configuredReviewers.contains(.hyMT3))
+    }
+
+    @Test func mediaModelMenusShareConfiguredLocalModelsWithoutSharingTranslationCaches() throws {
+        let suiteName = "MediaLocalModelMenus-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
+        let model = VideoSubtitlePreloadStore()
+        model.captionSession = session
+        model.videoURL = "https://www.youtube.com/watch?v=PMGSdzyRZUw"
+        let indexKey = model.cacheSelectionKey
+        #expect(indexKey.split(separator: "\u{0}", omittingEmptySubsequences: false)[3] == "index")
+
+        session.localTranslation = .init(enabled: true, baseURL: "http://127.0.0.1:4321/v1", modelID: "fixture-local-a")
+        let firstModel = try #require(model.localServiceModels.first { $0.configuration.modelID == "fixture-local-a" })
+        let firstTranslator = VideoSubtitleTranslator.localServer(firstModel)
+        #expect(model.availableTranslators(managedModelInstalled: false).contains(firstTranslator))
+        #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(firstModel)))
+        #expect(VideoSubtitleTranslator(rawValue: firstTranslator.rawValue) == firstTranslator)
+
+        model.translator = firstTranslator
+        let firstLocalKey = model.cacheSelectionKey
+        #expect(firstLocalKey != indexKey)
+        #expect(model.translationTextModel == .local(firstModel.configuration))
+
+        session.localTranslation.modelID = "fixture-local-b"
+        #expect(model.translator == firstTranslator)
+        #expect(model.cacheSelectionKey == firstLocalKey)
+        #expect(model.translationTextModel == .unavailable(firstModel.title))
+        let secondModel = try #require(model.localServiceModels.first { $0.configuration.modelID == "fixture-local-b" })
+        model.translator = .localServer(secondModel)
+        #expect(model.cacheSelectionKey != firstLocalKey)
+
+        model.translator = .index
+        #expect(model.cacheSelectionKey == indexKey)
     }
 
     @Test func geminiMediaUsesItsOwnAudioEngineAndCheckpointKey() {

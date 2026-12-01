@@ -6,9 +6,9 @@ import UniformTypeIdentifiers
 import AirTranslateCore
 
 enum VideoSubtitleInput: String, CaseIterable, Identifiable {
-    case youtube
+    case nemotron
     case openAI = "openAI-gpt-transcribe"
-    case gemini, nemotron, imported
+    case gemini, youtube, imported
     var id: String { rawValue }
     var requiresAudioRecognition: Bool { self == .openAI || self == .gemini || self == .nemotron }
     var audioEngine: VideoAudioRecognitionEngine { self == .nemotron ? .nemotron : self == .gemini ? .gemini : .openAI }
@@ -28,8 +28,76 @@ enum VideoSubtitleInput: String, CaseIterable, Identifiable {
         return Self(rawValue: input)?.title
     }
 }
-enum VideoSubtitleTranslator: String, CaseIterable, Identifiable {
+struct MediaLocalServiceModel: Codable, Hashable, Sendable {
+    let baseURL: String
+    let modelID: String
+    let usesMediaKey: Bool
+
+    init?(configuration: LocalTranslationConfiguration, usesMediaKey: Bool) {
+        var local = configuration
+        local.onlineIndex = nil
+        local.cloudflare = nil
+        local.managedHyMT3 = nil
+        guard (try? local.validatedBaseURL()) != nil, (try? local.validateModel()) != nil else { return nil }
+        baseURL = local.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        modelID = local.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.usesMediaKey = usesMediaKey
+    }
+
+    var configuration: LocalTranslationConfiguration {
+        var configuration = LocalTranslationConfiguration()
+        configuration.baseURL = baseURL
+        configuration.modelID = modelID
+        configuration.usesMediaLocalKey = usesMediaKey
+        return configuration
+    }
+
+    var title: String {
+        guard let url = URLComponents(string: baseURL), let host = url.host else { return modelID }
+        let address = url.port.map { "\(host):\($0)" } ?? host
+        let name = "\(modelID) · \(address)"
+        return usesMediaKey
+            ? name + " · " + AppText.ui("媒体配置", "Media settings", "メディア設定")
+            : name
+    }
+
+    var reference: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return "localServer:" + ((try? encoder.encode(self))?.base64EncodedString() ?? "")
+    }
+
+    init?(reference: String) {
+        let prefix = "localServer:"
+        guard reference.hasPrefix(prefix),
+              let data = Data(base64Encoded: String(reference.dropFirst(prefix.count))),
+              let stored = try? JSONDecoder().decode(Self.self, from: data),
+              let validated = Self(configuration: stored.configuration, usesMediaKey: stored.usesMediaKey) else { return nil }
+        self = validated
+    }
+}
+
+enum VideoSubtitleTranslator: RawRepresentable, CaseIterable, Hashable, Identifiable {
     case index, openAI, cloudflare, hyMT3
+    case localServer(MediaLocalServiceModel)
+
+    static let allCases: [Self] = [.index, .openAI, .cloudflare, .hyMT3]
+    init?(rawValue: String) {
+        if let builtIn = Self.allCases.first(where: { $0.rawValue == rawValue }) { self = builtIn }
+        else if let local = MediaLocalServiceModel(reference: rawValue) { self = .localServer(local) }
+        else { return nil }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .index: "index"
+        case .openAI: "openAI"
+        case .cloudflare: "cloudflare"
+        case .hyMT3: "hyMT3"
+        case let .localServer(local): local.reference
+        }
+    }
+
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -37,6 +105,7 @@ enum VideoSubtitleTranslator: String, CaseIterable, Identifiable {
         case .openAI: "OpenAI · \(OpenAIRealtimeTranslationModel.defaultTextTranslationModel.title)"
         case .cloudflare: CloudflareCopy.title
         case .hyMT3: AppText.ui("Hy-MT3-7B · 本地", "Hy-MT3-7B · On-device", "Hy-MT3-7B・端末内")
+        case let .localServer(local): local.title
         }
     }
 
@@ -46,18 +115,48 @@ enum VideoSubtitleTranslator: String, CaseIterable, Identifiable {
         case .openAI: .openAI
         case .cloudflare: .cloudflare(cloudflare)
         case .hyMT3: .local(.hyMT3)
+        case let .localServer(local): .local(local.configuration)
         }
     }
 }
 
-enum VideoAdvancedReviewer: String, CaseIterable, Identifiable {
-    case astra, hyMT3, localServer
+enum VideoAdvancedReviewer: RawRepresentable, Hashable, Identifiable {
+    case astra, index, cloudflare, hyMT3, localServerPending
+    case localServer(MediaLocalServiceModel)
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "astra": self = .astra
+        case "index": self = .index
+        case "cloudflare": self = .cloudflare
+        case "hyMT3": self = .hyMT3
+        case "localServer": self = .localServerPending
+        default:
+            guard let local = MediaLocalServiceModel(reference: rawValue) else { return nil }
+            self = .localServer(local)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .astra: "astra"
+        case .index: "index"
+        case .cloudflare: "cloudflare"
+        case .hyMT3: "hyMT3"
+        case .localServerPending: "localServer"
+        case let .localServer(local): local.reference
+        }
+    }
+
     var id: String { rawValue }
     var title: String {
         switch self {
         case .astra: "OpenAI · GPT-6.2 Astra"
+        case .index: VideoSubtitleTranslator.index.title
+        case .cloudflare: CloudflareCopy.title
         case .hyMT3: VideoSubtitleTranslator.hyMT3.title
-        case .localServer: AppText.ui("使用本地服务", "Configured local server", "設定済みローカルサーバー")
+        case .localServerPending: AppText.ui("本地模型服务", "Local model server", "ローカルモデルサーバー")
+        case let .localServer(local): local.title
         }
     }
 }
@@ -117,8 +216,18 @@ final class VideoSubtitlePreloadStore {
     var translator = VideoSubtitleTranslator.index
     var automaticallyReviewsSource = false
     var sourceReviewMode = VideoSubtitleReviewMode.standard
-    var advancedReviewer = VideoAdvancedReviewer(rawValue: UserDefaults.standard.string(forKey: "mediaAdvancedReviewer") ?? "") ?? .astra {
-        didSet { UserDefaults.standard.set(advancedReviewer.rawValue, forKey: "mediaAdvancedReviewer") }
+    private var advancedReviewerID = UserDefaults.standard.string(forKey: "mediaAdvancedReviewer") ?? "astra"
+    var advancedReviewer: VideoAdvancedReviewer {
+        get {
+            if advancedReviewerID == "localServer" {
+                return localServiceModels.first.map(VideoAdvancedReviewer.localServer) ?? .localServerPending
+            }
+            return VideoAdvancedReviewer(rawValue: advancedReviewerID) ?? .astra
+        }
+        set {
+            advancedReviewerID = newValue.rawValue
+            UserDefaults.standard.set(advancedReviewerID, forKey: "mediaAdvancedReviewer")
+        }
     }
     var localReviewerConfiguration: LocalTranslationConfiguration? =
         UserDefaults.standard.data(forKey: "mediaLocalReviewerConfiguration").flatMap {
@@ -280,6 +389,47 @@ final class VideoSubtitlePreloadStore {
          translationCacheProvider, inputKey].joined(separator: "\u{0}")
     }
     var cloudflareConfiguration: CloudflareConfiguration { captionSession?.localTranslation.cloudflareConfiguration ?? .init() }
+    private var cloudflareAvailable: Bool {
+        captionSession?.hasCloudflareAPIKey == true && (try? cloudflareConfiguration.validated()) != nil
+    }
+
+    var localServiceModels: [MediaLocalServiceModel] {
+        let media = localReviewerConfiguration.flatMap { MediaLocalServiceModel(configuration: $0, usesMediaKey: true) }
+        let live = captionSession.flatMap { MediaLocalServiceModel(configuration: $0.localTranslation, usesMediaKey: false) }
+        return [media, live].compactMap { $0 }
+    }
+
+    var availableTranslators: [VideoSubtitleTranslator] {
+        availableTranslators(managedModelInstalled: ManagedTranslationModel.shared.installed)
+    }
+
+    func availableTranslators(managedModelInstalled: Bool) -> [VideoSubtitleTranslator] {
+        var models: [VideoSubtitleTranslator] = [.index]
+        if captionSession?.hasOpenAIAPIKey == true { models.append(.openAI) }
+        if cloudflareAvailable { models.append(.cloudflare) }
+        if managedModelInstalled { models.append(.hyMT3) }
+        return models + localServiceModels.map(VideoSubtitleTranslator.localServer)
+    }
+
+    var availableReviewers: [VideoAdvancedReviewer] {
+        availableReviewers(managedModelInstalled: ManagedTranslationModel.shared.installed)
+    }
+
+    func availableReviewers(managedModelInstalled: Bool) -> [VideoAdvancedReviewer] {
+        var models: [VideoAdvancedReviewer] = [.index]
+        if captionSession?.hasOpenAIAPIKey == true { models.append(.astra) }
+        if cloudflareAvailable { models.append(.cloudflare) }
+        if managedModelInstalled { models.append(.hyMT3) }
+        return models + localServiceModels.map(VideoAdvancedReviewer.localServer)
+    }
+
+    var translationTextModel: TranscriptAIModel {
+        if case let .localServer(local) = translator, !localServiceModels.contains(local) {
+            return .unavailable(local.title)
+        }
+        return translator.textModel(cloudflare: cloudflareConfiguration)
+    }
+
     private var translationCacheProvider: String {
         translator == .cloudflare ? cloudflareConfiguration.cacheIdentity : translator.rawValue
     }
@@ -323,6 +473,10 @@ final class VideoSubtitlePreloadStore {
         guard input.requiresAudioRecognition, !isPreparing, !isReviewingSource, !isClearingCache, hasMatchingDocument,
               let document, document.completed, document.audioProgress?.isRecognitionComplete != false,
               !document.cues.isEmpty else { return false }
+        if captionSession != nil {
+            guard availableTranslators.contains(translator),
+                  mode != .advanced || availableReviewers.contains(advancedReviewer) else { return false }
+        }
         let reviewComplete = document.reviewCheckpoint(for: mode, reviewerID: reviewIdentity(for: mode))?.nextCue == document.cues.count
         return restarting ? mode == .advanced && reviewComplete : !reviewComplete
     }
@@ -345,9 +499,8 @@ final class VideoSubtitlePreloadStore {
 
     private func reviewIdentity(for mode: VideoSubtitleReviewMode) -> String? {
         guard mode == .advanced else { return nil }
-        if advancedReviewer == .localServer {
-            let config = configuredLocalReviewer
-            return advancedReviewer.rawValue + ":" + config.baseURL + ":" + config.modelID
+        if case let .localServer(local) = advancedReviewer {
+            return "localServer:" + local.baseURL + ":" + local.modelID
         }
         return advancedReviewer.rawValue
     }
@@ -470,6 +623,7 @@ final class VideoSubtitlePreloadStore {
         !isPreparing && !isReviewingSource && !isClearingCache && (!isConfigurationLocked || (whileConnected && isConnected && !isConnecting)) && (try? YouTubeVideoReference(videoURL)) != nil
             && (input != .imported || !imported.isEmpty)
             && !(hasMatchingDocument && document?.completed == true)
+            && (captionSession == nil || availableTranslators.contains(translator))
     }
 
     /// Selection changes only read local data; missing translations need an explicit start.
@@ -561,7 +715,8 @@ final class VideoSubtitlePreloadStore {
         let inputKey = selectedInput == .imported ? "import:" + importedHash : selectedInput.rawValue
         let providerKey = translationCacheProvider
         let importedCues = imported
-        let reviewAfterPreparation = selectedInput.requiresAudioRecognition && automaticallyReviewsSource
+        let reviewAfterPreparation = selectedInput.requiresAudioRecognition
+            && (sourceReviewMode == .advanced || automaticallyReviewsSource)
         let token = UUID(); generation = token
         preparation = Task {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wenyi-video-" + UUID().uuidString, isDirectory: true)
@@ -704,14 +859,17 @@ final class VideoSubtitlePreloadStore {
         if savedTitle.isEmpty || savedTitle == original.videoID,
            let title = browserVideoTitle(for: original.videoID) { original.title = title }
         let videoContext = original.videoContext ?? .init(title: original.title == original.videoID ? nil : original.title)
-        let source = sourceLanguage, target = targetLanguage, provider = translator
-        let model = provider.textModel(cloudflare: cloudflareConfiguration)
+        let source = sourceLanguage, target = targetLanguage
+        let model = translationTextModel
         let selectedReviewer = advancedReviewer
         let identity = reviewIdentity(for: mode)
         let reviewer: TranscriptAIModel = switch selectedReviewer {
         case .astra: .openAI
+        case .index: .index
+        case .cloudflare: .cloudflare(cloudflareConfiguration)
         case .hyMT3: .local(.hyMT3)
-        case .localServer: .local(configuredLocalReviewer)
+        case let .localServer(local): localServiceModels.contains(local) ? .local(local.configuration) : .unavailable(local.title)
+        case .localServerPending: .unavailable(selectedReviewer.title)
         }
         if mode == .advanced && selectedReviewer != .astra { ASRModelManager.shared.refresh() }
         let useLocalAudio = mode == .advanced && selectedReviewer != .astra && localReviewAudioAvailable
@@ -756,10 +914,8 @@ final class VideoSubtitlePreloadStore {
                 let reviewKey: String?
                 if mode != .advanced || selectedReviewer == .astra {
                     reviewKey = astraKey
-                } else if selectedReviewer == .localServer {
-                    reviewKey = try await Task.detached { try LocalTranslationAPIKeyStore.readAPIKey(forReview: true) }.value
                 } else {
-                    reviewKey = nil
+                    reviewKey = try await Task.detached { try reviewer.readAPIKey() }.value
                 }
                 try checkSelection()
                 let textKey: String?
@@ -914,6 +1070,12 @@ final class VideoSubtitlePreloadStore {
         case .hyMT3:
             return try await indexTranslation.translate(text, source: source.id,
                 target: target.id, configuration: .hyMT3, videoContext: videoContext, asSingleCaption: true)
+        case let .localServer(local):
+            guard localServiceModels.contains(local) else { throw TranscriptAIError.unsupported(local.title) }
+            let configuration = local.configuration
+            let key = try await Task.detached { try configuration.readAPIKey() }.value
+            return try await indexTranslation.translate(text, source: source.id, target: target.id,
+                configuration: configuration, apiKey: key, videoContext: videoContext, asSingleCaption: true)
         }
     }
 

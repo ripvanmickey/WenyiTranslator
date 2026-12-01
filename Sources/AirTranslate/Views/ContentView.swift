@@ -99,7 +99,7 @@ struct ContentView: View {
         .sheet(isPresented: $isLibraryPresented) {
             TranscriptLibraryView(
                 session: session, subtitleCache: videoSubtitles.cache,
-                mediaTranslator: isMediaInputSelected ? videoSubtitles.translator : nil
+                mediaTextModel: isMediaInputSelected ? videoSubtitles.translationTextModel : nil
             )
         }
         .onAppear { [videoSubtitles] in

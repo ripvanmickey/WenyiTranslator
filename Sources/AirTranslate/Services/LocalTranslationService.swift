@@ -12,6 +12,7 @@ struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
     var cloudflareModelID: String?
     var cloudflareTextSharingAllowed: Bool?
     var managedHyMT3: Bool?
+    var usesMediaLocalKey: Bool?
     var usesManagedHyMT3: Bool { managedHyMT3 == true }
     var usesCloudflare: Bool { !usesManagedHyMT3 && cloudflare == true }
     static var hyMT3: Self {
@@ -26,7 +27,8 @@ struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
     }
     func readAPIKey() throws -> String? {
         if usesOnlineIndex || usesManagedHyMT3 { return nil }
-        return usesCloudflare ? try CloudflareAPIKeyStore.readAPIKey() : try LocalTranslationAPIKeyStore.readAPIKey()
+        return usesCloudflare ? try CloudflareAPIKeyStore.readAPIKey()
+            : try LocalTranslationAPIKeyStore.readAPIKey(forReview: usesMediaLocalKey == true)
     }
     static let indexBaseURL = "https://index-translate.bilibili.com/v1"
     static let indexModelID = "Index-Translate-35B-A3B"

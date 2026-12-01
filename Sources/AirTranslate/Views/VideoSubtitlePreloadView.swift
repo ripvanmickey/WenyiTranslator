@@ -8,7 +8,19 @@ struct VideoSubtitlePreloadView: View {
     var onClose: () -> Void = {}
     @Environment(\.openSettings) private var openSettings
     @State private var pendingCacheRemoval: VideoSubtitleCacheScope?
-    @State private var configuringLocalReview = false
+    @State private var modelConfiguration: ModelConfiguration?
+
+    private enum ModelConfiguration: Identifiable {
+        case local, managed, online(CredentialProvider)
+
+        var id: String {
+            switch self {
+            case .local: "local"
+            case .managed: "managed"
+            case let .online(provider): provider.rawValue
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -87,8 +99,23 @@ struct VideoSubtitlePreloadView: View {
         .accessibilityIdentifier("mediaSettingsSidebar")
         .task(id: "\(model.browser.rawValue):\(model.automaticallyReadsBrowserTab)") { await model.monitorCurrentBrowserTab() }
         .task(id: model.cacheSelectionKey) { await model.restoreCachedSelection() }
-        .onAppear { ASRModelManager.shared.refresh() }
-        .sheet(isPresented: $configuringLocalReview) { LocalTranslationConfigurationSheet(session: session, reviewStore: model) }
+        .onAppear {
+            ASRModelManager.shared.refresh()
+            ManagedTranslationModel.shared.refresh()
+        }
+        .sheet(item: $modelConfiguration) { configuration in
+            switch configuration {
+            case .local:
+                LocalTranslationConfigurationSheet(session: session, reviewStore: model)
+            case .managed:
+                modelSettingsSheet(title: ManagedHyMT3.name) { ManagedHyMT3Controls() }
+            case let .online(provider):
+                modelSettingsSheet(title: provider.title) {
+                    ScrollView { APIKeySettingsView(session: session, onlyProvider: provider) }
+                        .frame(height: 360)
+                }
+            }
+        }
         .onChange(of: model.timingOffset) { _, _ in model.refreshCue() }
         .alert(AppText.ui("清除字幕缓存？", "Clear subtitle cache?", "字幕キャッシュを消去しますか？"),
                isPresented: Binding(get: { pendingCacheRemoval != nil }, set: { if !$0 { pendingCacheRemoval = nil } }),
@@ -158,24 +185,48 @@ struct VideoSubtitlePreloadView: View {
     }
 
     @ViewBuilder private var translatorSection: some View {
+        let choices = model.availableTranslators
         VStack(alignment: .leading, spacing: 8) {
             Text(AppText.ui("翻译模型", "Translation model", "翻訳モデル")).font(.system(size: 13, weight: .semibold))
             HStack(spacing: 8) {
                 Picker(AppText.ui("翻译模型", "Translation model", "翻訳モデル"), selection: $model.translator) {
-                    ForEach(VideoSubtitleTranslator.allCases) { Text($0.title).tag($0) }
+                    if !choices.contains(model.translator) {
+                        Text(unavailableModelTitle(model.translator.title)).tag(model.translator).disabled(true)
+                    }
+                    ForEach(choices) { Text($0.title).tag($0) }
                 }.pickerStyle(.menu).labelsHidden()
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 0)
-                if model.translator == .openAI { configureOpenAI }
-                if model.translator == .cloudflare {
-                    Button(AppText.ui("配置", "Configure", "設定")) {
-                        session.requestAPIKeySettings(provider: .cloudflare)
-                        openSettings()
-                    }.fixedSize().accessibilityIdentifier("mediaConfigureCloudflare")
-                }
+                modelConfigurationMenu.accessibilityIdentifier("mediaConfigureTranslationModels")
             }
-            if model.translator == .hyMT3 { ManagedHyMT3Controls() }
         }.disabled(model.isConfigurationLocked)
+    }
+
+    private var modelConfigurationMenu: some View {
+        Menu(AppText.ui("配置", "Configure", "設定")) {
+            Button(AppText.ui("本地服务…", "Local server…", "ローカルサーバー…")) { modelConfiguration = .local }
+            Button(ManagedHyMT3.name + "…") { modelConfiguration = .managed }
+            Divider()
+            ForEach([CredentialProvider.openAI, .cloudflare, .indexOnline]) { provider in
+                Button(provider.title + "…") { modelConfiguration = .online(provider) }
+            }
+        }.fixedSize()
+    }
+
+    private func modelSettingsSheet<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.title2.bold())
+            content()
+            HStack {
+                Spacer()
+                Button(AppText.ui("关闭", "Close", "閉じる")) { modelConfiguration = nil }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }.padding(24).frame(width: 560)
+    }
+
+    private func unavailableModelTitle(_ title: String) -> String {
+        AppText.ui("\(title) · 暂不可用", "\(title) · Unavailable", "\(title) · 利用できません")
     }
 
     private var cacheMenu: some View {
@@ -227,85 +278,81 @@ struct VideoSubtitlePreloadView: View {
     }
     private var sourceReviewControls: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Toggle(model.sourceReviewMode == .advanced
-                    ? AppText.ui("生成字幕后自动审查", "Review automatically after preparing captions", "字幕の準備後に自動で確認")
-                    : AppText.ui("加载后 AI 校对原文", "Review original captions after loading", "字幕の準備後に AI で原文を校正"),
-                   isOn: $model.automaticallyReviewsSource)
-                .toggleStyle(.checkbox)
-                .disabled(model.isConfigurationLocked)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("mediaReviewSourceAutomatically")
-            Toggle(AppText.ui("自动使用高级审查（逐句）", "Use advanced review automatically", "文ごとに自動で詳細確認"),
+            Toggle(AppText.ui("高级审查", "Advanced review", "詳細確認"),
                    isOn: Binding(get: { model.sourceReviewMode == .advanced },
                                  set: { model.sourceReviewMode = $0 ? .advanced : .standard }))
-                .toggleStyle(.checkbox)
+                .toggleStyle(.switch)
                 .disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaAdvancedReview")
-            if model.sourceReviewMode == .standard {
-                note(AppText.ui("所选翻译模型参考视频标题和前后字幕校对原文。校对和重译可能产生 API 用量。",
-                    "The selected translation model reviews the original text using the video title and nearby captions. Review and retranslation may use API quota.",
-                    "選択中の翻訳モデルが動画タイトルと前後の字幕を参照して原文を校正します。確認と再翻訳で API の利用枠を消費する場合があります。"))
-            }
-            if model.sourceReviewMode == .advanced || model.runningSourceReviewMode == .advanced
-                || model.canReviewSourceAdvanced || model.canRerunAdvancedReview {
-                Picker(AppText.ui("审查模型", "Review model", "確認モデル"), selection: $model.advancedReviewer) {
-                    ForEach(VideoAdvancedReviewer.allCases) { Text($0.title).tag($0) }
-                }
-                .disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
-                .accessibilityIdentifier("mediaAdvancedReviewModel")
-                if model.advancedReviewer == .astra {
-                    note(AppText.ui("Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，短音频发送给 GPT-Transcribe。需要 OpenAI API 密钥。",
-                        "Astra receives captions, their translations, the video title, and context. GPT-Transcribe receives short excerpts when needed. An OpenAI API key is required.",
-                        "Astra に原文、訳文、タイトル、前後の字幕を送信します。確認が必要な短い音声は GPT-Transcribe に送信します。OpenAI の API キーが必要です。"))
-                    if !session.hasOpenAIAPIKey && (!model.showsOpenAIConfiguration || model.isConnected) {
-                        configureOpenAI.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
-                    }
-                } else {
-                    if model.advancedReviewer == .hyMT3 && model.translator != .hyMT3 {
-                        ManagedHyMT3Controls().disabled(model.isReviewingSource)
-                    }
-                    if model.advancedReviewer == .localServer {
-                        Button(AppText.ui("配置本地服务…", "Configure local server…", "ローカルサーバーの設定…")) {
-                            configuringLocalReview = true
-                        }.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
-                    }
-                    note(model.localReviewAudioAvailable
-                         ? AppText.ui("审查在本机进行，短音频由 Nemotron 复听。", "Review and Nemotron audio verification run on this Mac.", "字幕の確認と Nemotron による再認識はこの Mac で実行します。")
-                         : AppText.ui("本机可审查译文。需要复听的原文改动会保留，日语和英语可下载 Nemotron 启用本机复听。",
-                            "Local review can correct translations. Source edits that need audio verification are kept unchanged. Download Nemotron to verify Japanese and English audio locally.",
-                            "訳文は端末内で確認できます。音声確認が必要な原文の変更は保留します。日本語と英語は Nemotron をダウンロードすると音声を確認できます。"))
-                }
-                note(AppText.ui("需要修改的段落用所选翻译模型重译。", "The selected translation model retranslates affected captions.", "修正箇所は選択した翻訳モデルで再翻訳します。"))
-            }
+            if model.sourceReviewMode == .advanced { advancedReviewConfiguration }
             if model.isReviewingSource {
-                Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }
-            } else {
-                if model.sourceReviewMode == .standard && model.canReviewSource {
-                    let title = model.sourceReviewCheckpoint == nil
-                        ? AppText.ui("校对原文", "Review original", "原文を校正")
-                        : AppText.ui("继续校对", "Continue review", "校正を再開")
-                    Button(title, systemImage: "sparkles") { model.reviewSource() }
-                        .accessibilityIdentifier("mediaReviewSource")
-                }
-                if model.canReviewSourceAdvanced || model.canRerunAdvancedReview {
-                    let canRerun = model.canRerunAdvancedReview
-                    let title = if canRerun {
-                        AppText.ui("重新逐句审查", "Review every sentence again", "文ごとに再確認")
-                    } else if model.advancedReviewCheckpoint != nil {
-                        AppText.ui("继续高级审查", "Continue advanced review", "詳細確認を再開")
-                    } else {
-                        AppText.ui("开始高级审查", "Start advanced review", "詳細確認を開始")
-                    }
-                    Button(title, systemImage: "sparkles") {
-                        if canRerun { model.rerunAdvancedReview() }
-                        else { model.reviewSourceAdvanced() }
-                    }
-                    .accessibilityIdentifier("mediaReviewSourceAdvanced")
-                }
+                Button(AppText.ui("停止审查", "Stop review", "確認を停止")) { model.cancel() }
+            } else if model.sourceReviewMode == .advanced {
+                if model.canReviewSourceAdvanced || model.canRerunAdvancedReview { advancedReviewAction }
+            } else if model.canReviewSource {
+                let title = model.sourceReviewCheckpoint == nil
+                    ? AppText.ui("校对原文", "Review original", "原文を校正")
+                    : AppText.ui("继续校对", "Continue review", "校正を再開")
+                Button(title, systemImage: "sparkles") { model.reviewSource() }
+                    .accessibilityIdentifier("mediaReviewSource")
             }
             if let summary = model.sourceReviewSummary { note(summary) }
         }
+    }
+
+    private var advancedReviewConfiguration: some View {
+        let choices = model.availableReviewers
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(AppText.ui("审查模型", "Review model", "確認モデル")).font(.system(size: 13, weight: .semibold))
+            HStack(spacing: 8) {
+                Picker(AppText.ui("审查模型", "Review model", "確認モデル"), selection: $model.advancedReviewer) {
+                    if !choices.contains(model.advancedReviewer) {
+                        Text(unavailableModelTitle(model.advancedReviewer.title)).tag(model.advancedReviewer).disabled(true)
+                    }
+                    ForEach(choices) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu).labelsHidden()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("mediaAdvancedReviewModel")
+                Spacer(minLength: 0)
+                modelConfigurationMenu.accessibilityIdentifier("mediaConfigureReviewModels")
+            }.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
+            if model.advancedReviewer == .astra {
+                note(AppText.ui("Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，短音频发送给 GPT-Transcribe。需要 OpenAI API 密钥。",
+                    "Astra receives captions, their translations, the video title, and context. GPT-Transcribe receives short excerpts when needed. An OpenAI API key is required.",
+                    "Astra に原文、訳文、タイトル、前後の字幕を送信します。確認が必要な短い音声は GPT-Transcribe に送信します。OpenAI の API キーが必要です。"))
+            } else {
+                if model.advancedReviewer == .index || model.advancedReviewer == .cloudflare {
+                    note(AppText.ui("所选审查服务会收到原文、译文、视频标题和前后字幕。",
+                        "The selected review service receives captions, their translations, the video title, and surrounding captions.",
+                        "選択した確認サービスに原文、訳文、動画タイトル、前後の字幕を送信します。"))
+                }
+                note(model.localReviewAudioAvailable
+                     ? AppText.ui("需要复听时，Nemotron 在本机识别短音频。", "Nemotron verifies short audio excerpts on this Mac when needed.", "必要に応じて、Nemotron がこの Mac で短い音声を再認識します。")
+                     : AppText.ui("下载 Nemotron 可在本机复听日语和英语。无法复听时会保留原文。",
+                        "Download Nemotron to verify Japanese and English audio on this Mac. The original text is kept when audio verification is unavailable.",
+                        "Nemotron をダウンロードすると、この Mac で日本語と英語の音声を確認できます。音声を確認できない場合は原文を保持します。"))
+            }
+            note(AppText.ui("需要修改的段落用所选翻译模型重译。", "The selected translation model retranslates affected captions.", "修正箇所は選択した翻訳モデルで再翻訳します。"))
+        }
+    }
+
+    private var advancedReviewAction: some View {
+        let canRerun = model.canRerunAdvancedReview
+        let title = if canRerun {
+            AppText.ui("重新逐句审查", "Review every sentence again", "文ごとに再確認")
+        } else if model.advancedReviewCheckpoint != nil {
+            AppText.ui("继续高级审查", "Continue advanced review", "詳細確認を再開")
+        } else {
+            AppText.ui("开始高级审查", "Start advanced review", "詳細確認を開始")
+        }
+        return Button(title, systemImage: "sparkles") {
+            if canRerun { model.rerunAdvancedReview() }
+            else { model.reviewSourceAdvanced() }
+        }
+        .disabled(!model.availableReviewers.contains(model.advancedReviewer))
+        .accessibilityIdentifier("mediaReviewSourceAdvanced")
     }
     private var exportButton: some View {
         Button(AppText.ui("导出字幕…", "Export…", "書き出す…")) { model.export() }

@@ -5,7 +5,7 @@ import AirTranslateCore
 struct TranscriptLibraryView: View {
     @Bindable var session: TranslationSessionStore
     let subtitleCache: VideoSubtitleCache
-    var mediaTranslator: VideoSubtitleTranslator? = nil
+    var mediaTextModel: TranscriptAIModel? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDeleteSelectedConfirmationPresented = false
@@ -496,7 +496,7 @@ struct TranscriptLibraryView: View {
     }
 
     private var selectedAI: TranscriptAIModel {
-        session.savedTranscriptAIModel(mediaTranslator: mediaTranslator)
+        mediaTextModel ?? session.savedTranscriptAIModel()
     }
 
     private var selectedAIHelp: String {

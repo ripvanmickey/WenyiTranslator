@@ -2,11 +2,12 @@ import SwiftUI
 
 struct APIKeySettingsView: View {
     @Bindable var session: TranslationSessionStore
+    var onlyProvider: CredentialProvider? = nil
     var onExpandProvider: (CredentialProvider) -> Void = { _ in }
     @State private var expandedProvider: CredentialProvider?
     @State private var showsStorageInfo = false
 
-    private var visibleProviders: [CredentialProvider] { CredentialProvider.selectableCases }
+    private var visibleProviders: [CredentialProvider] { onlyProvider.map { [$0] } ?? CredentialProvider.selectableCases }
     private var keyedProviders: [CredentialProvider] { visibleProviders.filter { $0 != .indexOnline } }
     private var isLocked: Bool { session.isRunning || session.isStarting }
     var body: some View {
@@ -66,12 +67,16 @@ struct APIKeySettingsView: View {
             .airTranslateSurface()
         }
         .onAppear {
-            expandedProvider = session.requestedAPIKeyProvider ?? activeProvider ?? .openAI
-            session.requestedAPIKeyProvider = nil
+            if let onlyProvider {
+                expandedProvider = onlyProvider
+            } else {
+                expandedProvider = session.requestedAPIKeyProvider ?? activeProvider ?? .openAI
+                session.requestedAPIKeyProvider = nil
+            }
             if let expandedProvider { onExpandProvider(expandedProvider) }
         }
         .onChange(of: session.requestedAPIKeyProvider) { _, provider in
-            guard let provider else { return }
+            guard onlyProvider == nil, let provider else { return }
             expandedProvider = provider
             session.requestedAPIKeyProvider = nil
             onExpandProvider(provider)
@@ -80,7 +85,7 @@ struct APIKeySettingsView: View {
             if let provider { onExpandProvider(provider) }
         }
         .onChange(of: activeProvider) { _, provider in
-            if let provider { expandedProvider = provider }
+            if onlyProvider == nil, let provider { expandedProvider = provider }
         }
     }
 
