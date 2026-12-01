@@ -253,7 +253,7 @@ struct LocalTranslationSettingsView: View {
 
 struct LocalTranslationConfigurationSheet: View {
     @Bindable var session: TranslationSessionStore
-    private let reviewStore: VideoSubtitlePreloadStore?
+    private let media: (store: VideoSubtitlePreloadStore, use: MediaLocalModelUse)?
     @Environment(\.dismiss) private var dismiss
     @State private var draft: LocalTranslationConfiguration
     @State private var models: [String] = []
@@ -265,10 +265,10 @@ struct LocalTranslationConfigurationSheet: View {
     private enum KeyChange { case unchanged, save(String), delete }
     private var locked: Bool { session.isRunning || session.isStarting || isReading }
 
-    init(session: TranslationSessionStore, reviewStore: VideoSubtitlePreloadStore? = nil) {
+    init(session: TranslationSessionStore, media: (store: VideoSubtitlePreloadStore, use: MediaLocalModelUse)? = nil) {
         self.session = session
-        self.reviewStore = reviewStore
-        var configuration = reviewStore?.configuredLocalReviewer ?? session.localTranslation
+        self.media = media
+        var configuration = media.map { $0.store.configuredLocalModel(for: $0.use) } ?? session.localTranslation
         configuration.onlineIndex = nil
         configuration.cloudflare = nil
         _draft = State(initialValue: configuration)
@@ -277,15 +277,15 @@ struct LocalTranslationConfigurationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(reviewStore == nil
+                Text(media == nil
                      ? AppText.ui("配置本地模型翻译", "Configure Local Model Translation", "ローカルモデル翻訳の設定")
                      : AppText.ui("配置本地模型", "Configure Local Models", "ローカルモデルの設定")).font(.title2.bold())
-                Text(reviewStore == nil
+                Text(media == nil
                      ? AppText.ui("选定的本地引擎识别语音，本机服务负责翻译。配置和密钥更改在点击「保存配置」后生效。", "The selected engine recognizes speech, and the local server translates it. Save the configuration to apply your changes.", "選択したエンジンで音声を認識し、ローカルサービスで翻訳します。「設定を保存」で変更を適用します。")
                      : AppText.ui("已配置的服务模型和已下载的模型可用于媒体翻译和高级审查。", "Configured server models and downloaded models are available for media translation and advanced review.", "設定したサーバーモデルとダウンロード済みのモデルは、メディア翻訳と詳細確認で選択できます。"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if reviewStore == nil {
+            if media == nil {
                 Picker(AppText.ui("本地翻译来源", "Local translation source", "ローカル翻訳ソース"),
                    selection: Binding(get: { draft.usesManagedHyMT3 }, set: { draft.managedHyMT3 = $0 })) {
                 Text(ManagedHyMT3.name).tag(true)
@@ -298,7 +298,18 @@ struct LocalTranslationConfigurationSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(AppText.ui("服务地址", "Server Address", "サーバーアドレス")).font(.headline)
                 TextField("http://localhost:1235/v1", text: $draft.baseURL).textFieldStyle(.roundedBorder)
-                    .onChange(of: draft.baseURL) { _, _ in models = []; message = "" }
+                    .onChange(of: draft.baseURL) { oldAddress, _ in
+                        models = []
+                        message = ""
+                        if media != nil {
+                            var previous = draft
+                            previous.baseURL = oldAddress
+                            if previous.normalizedLocalEndpoint != draft.normalizedLocalEndpoint {
+                                keyText = ""
+                                pendingKey = .unchanged
+                            }
+                        }
+                    }
             }.disabled(locked)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -341,7 +352,7 @@ struct LocalTranslationConfigurationSheet: View {
             }.disabled(locked)
             }
             if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-            if reviewStore != nil {
+            if media != nil {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     Text(AppText.ui("可下载模型", "Downloadable Models", "ダウンロード可能なモデル")).font(.headline)
@@ -352,9 +363,9 @@ struct LocalTranslationConfigurationSheet: View {
             HStack {
                 Button(AppText.ui("取消", "Cancel", "キャンセル")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(reviewStore == nil
+                Button(media == nil
                        ? AppText.ui("保存配置", "Save Configuration", "設定を保存")
-                       : AppText.ui("保存服务配置", "Save Server Configuration", "サーバー設定を保存"),
+                       : AppText.ui("保存并选用", "Save and Select", "保存して選択"),
                        action: save)
                     .keyboardShortcut(.defaultAction).disabled(locked)
             }
@@ -363,18 +374,26 @@ struct LocalTranslationConfigurationSheet: View {
         .onDisappear { operation?.cancel() }
     }
 
+    private var currentKeyScope: LocalTranslationAPIKeyStore.Scope? {
+        guard let media else { return .live }
+        return media.store.localCredentialScope(for: draft, use: media.use)
+    }
+
     private var keyStatus: String {
         switch pendingKey {
-        case .unchanged: LocalTranslationAPIKeyStore.hasAPIKey(forReview: reviewStore != nil) ? AppText.ui("已保存", "Saved", "保存済み") : AppText.ui("无认证", "No authentication", "認証なし")
+        case .unchanged: currentKeyScope.map { LocalTranslationAPIKeyStore.hasAPIKey(scope: $0) } == true
+            ? AppText.ui("已保存", "Saved", "保存済み") : AppText.ui("无认证", "No authentication", "認証なし")
         case .save: AppText.ui("待保存", "Pending save", "保存待ち")
         case .delete: AppText.ui("待删除", "Pending deletion", "削除待ち")
         }
     }
     private func effectiveKey() throws -> String? {
         switch pendingKey {
-        case .unchanged: try LocalTranslationAPIKeyStore.readAPIKey(forReview: reviewStore != nil)
-        case let .save(key): key
-        case .delete: nil
+        case .unchanged:
+            if let currentKeyScope { return try LocalTranslationAPIKeyStore.readAPIKey(scope: currentKeyScope) }
+            return nil
+        case let .save(key): return key
+        case .delete: return nil
         }
     }
     private func readModels() {
@@ -393,17 +412,32 @@ struct LocalTranslationConfigurationSheet: View {
         guard !locked else { return }
         do {
             try draft.validateModel()
+            let reuseExistingCredential = if case .unchanged = pendingKey { true } else { false }
+            let mediaModel = try media.map {
+                try $0.store.localModelToApply(draft, for: $0.use, reuseExistingCredential: reuseExistingCredential)
+            }
             if !draft.usesManagedHyMT3 {
                 _ = try draft.validatedBaseURL()
                 if !keyText.isEmpty { message = AppText.ui("请先点击「保存密钥」，或清空未保存的密钥输入。", "Click Save Key or clear the unsaved key.", "「キーを保存」を押すか、未保存の入力を消去してください。"); return }
+                let targetScope: LocalTranslationAPIKeyStore.Scope
+                if let mediaModel {
+                    guard let scope = mediaModel.configuration.keyScope else { throw LocalTranslationError.invalidURL }
+                    targetScope = scope
+                } else {
+                    targetScope = .live
+                }
                 switch pendingKey {
-                case .unchanged: break
-                case let .save(key): try LocalTranslationAPIKeyStore.saveAPIKey(key, forReview: reviewStore != nil)
-                case .delete: try LocalTranslationAPIKeyStore.deleteAPIKey(forReview: reviewStore != nil)
+                case .unchanged:
+                    if mediaModel?.usesMediaEndpointKey == true, let currentKeyScope, currentKeyScope != targetScope,
+                       let key = try LocalTranslationAPIKeyStore.readAPIKey(scope: currentKeyScope) {
+                        try LocalTranslationAPIKeyStore.saveAPIKey(key, scope: targetScope)
+                    }
+                case let .save(key): try LocalTranslationAPIKeyStore.saveAPIKey(key, scope: targetScope)
+                case .delete: try LocalTranslationAPIKeyStore.deleteAPIKey(scope: targetScope)
                 }
             }
-            if let reviewStore {
-                reviewStore.localReviewerConfiguration = draft
+            if let media, let mediaModel {
+                media.store.applyLocalModel(mediaModel, for: media.use)
             } else {
                 session.localTranslation = draft
                 session.enableLocalTranslation(true)

@@ -1,19 +1,25 @@
 import Foundation
+import CryptoKit
 import Security
 import LocalAuthentication
 
 enum LocalTranslationAPIKeyStore {
-    private static let service = "AirTranslate.LocalTranslation"
-    private static let account = "LOCAL_TRANSLATION_API_KEY"
+    enum Scope: Equatable, Sendable {
+        case live
+        case legacyMedia
+        case mediaEndpoint(String)
+    }
 
-    static func hasAPIKey(forReview: Bool = false) -> Bool {
+    private static let service = "AirTranslate.LocalTranslation"
+
+    static func hasAPIKey(scope: Scope = .live) -> Bool {
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(presenceQuery(forReview: forReview) as CFDictionary, &item)
+        let status = SecItemCopyMatching(presenceQuery(scope: scope) as CFDictionary, &item)
         return status == errSecSuccess
     }
 
-    static func readAPIKey(forReview: Bool = false) throws -> String? {
-        var query = baseQuery(forReview: forReview)
+    static func readAPIKey(scope: Scope = .live) throws -> String? {
+        var query = baseQuery(scope: scope)
         query[kSecReturnData as String] = true
         let context = LAContext()
         context.interactionNotAllowed = true
@@ -35,7 +41,7 @@ enum LocalTranslationAPIKeyStore {
         return key
     }
 
-    static func saveAPIKey(_ key: String, forReview: Bool = false) throws {
+    static func saveAPIKey(_ key: String, scope: Scope = .live) throws {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty, trimmedKey.utf8.count <= 16_384,
               trimmedKey.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7e }) else {
@@ -49,11 +55,11 @@ enum LocalTranslationAPIKeyStore {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        let update = SecItemUpdate(baseQuery(forReview: forReview) as CFDictionary, attributes as CFDictionary)
+        let update = SecItemUpdate(baseQuery(scope: scope) as CFDictionary, attributes as CFDictionary)
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw LocalTranslationAPIKeyStoreError.keychainStatus(update) }
 
-        var query = baseQuery(forReview: forReview)
+        var query = baseQuery(scope: scope)
         query[kSecValueData as String] = data
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 
@@ -63,23 +69,33 @@ enum LocalTranslationAPIKeyStore {
         }
     }
 
-    static func deleteAPIKey(forReview: Bool = false) throws {
-        let status = SecItemDelete(baseQuery(forReview: forReview) as CFDictionary)
+    static func deleteAPIKey(scope: Scope = .live) throws {
+        let status = SecItemDelete(baseQuery(scope: scope) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw LocalTranslationAPIKeyStoreError.keychainStatus(status)
         }
     }
 
-    private static func baseQuery(forReview: Bool) -> [String: Any] {
-        [
+    private static func baseQuery(scope: Scope) -> [String: Any] {
+        let account: String
+        switch scope {
+        case .live:
+            account = "LOCAL_TRANSLATION_API_KEY"
+        case .legacyMedia:
+            account = "LOCAL_REVIEW_API_KEY"
+        case let .mediaEndpoint(endpoint):
+            let digest = SHA256.hash(data: Data(endpoint.utf8)).map { String(format: "%02x", $0) }.joined()
+            account = "LOCAL_MEDIA_ENDPOINT_API_KEY_" + digest
+        }
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: forReview ? "LOCAL_REVIEW_API_KEY" : account,
+            kSecAttrAccount as String: account,
         ]
     }
 
-    static func presenceQuery(forReview: Bool = false) -> [String: Any] {
-        var query = baseQuery(forReview: forReview)
+    static func presenceQuery(scope: Scope = .live) -> [String: Any] {
+        var query = baseQuery(scope: scope)
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip

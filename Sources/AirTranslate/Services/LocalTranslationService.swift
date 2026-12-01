@@ -13,6 +13,7 @@ struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
     var cloudflareTextSharingAllowed: Bool?
     var managedHyMT3: Bool?
     var usesMediaLocalKey: Bool?
+    var usesMediaEndpointKey: Bool?
     var usesManagedHyMT3: Bool { managedHyMT3 == true }
     var usesCloudflare: Bool { !usesManagedHyMT3 && cloudflare == true }
     static var hyMT3: Self {
@@ -27,8 +28,15 @@ struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
     }
     func readAPIKey() throws -> String? {
         if usesOnlineIndex || usesManagedHyMT3 { return nil }
-        return usesCloudflare ? try CloudflareAPIKeyStore.readAPIKey()
-            : try LocalTranslationAPIKeyStore.readAPIKey(forReview: usesMediaLocalKey == true)
+        if usesCloudflare { return try CloudflareAPIKeyStore.readAPIKey() }
+        guard let keyScope else { throw LocalTranslationError.invalidURL }
+        return try LocalTranslationAPIKeyStore.readAPIKey(scope: keyScope)
+    }
+    var keyScope: LocalTranslationAPIKeyStore.Scope? {
+        if usesMediaEndpointKey == true {
+            return normalizedLocalEndpoint.map(LocalTranslationAPIKeyStore.Scope.mediaEndpoint)
+        }
+        return usesMediaLocalKey == true ? .legacyMedia : .live
     }
     static let indexBaseURL = "https://index-translate.bilibili.com/v1"
     static let indexModelID = "Index-Translate-35B-A3B"
@@ -44,15 +52,31 @@ struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
     func validatedBaseURL() throws -> URL {
         if usesCloudflare { return try cloudflareConfiguration.validated().baseURL }
         if usesOnlineIndex { return URL(string: Self.indexBaseURL)! }
+        let url = usesMediaEndpointKey == true ? normalizedLocalEndpoint.flatMap(URL.init(string:)) : localURLComponents?.url
+        guard let url else { throw LocalTranslationError.invalidURL }
+        return url
+    }
+
+    var normalizedLocalEndpoint: String? {
+        guard var components = localURLComponents,
+              components.rangeOfPort?.isEmpty != false || components.port != nil,
+              components.port.map({ (1...65_535).contains($0) }) ?? true else { return nil }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        components.path = "/v1"
+        if components.port == (components.scheme == "https" ? 443 : 80) { components.port = nil }
+        return components.url?.absoluteString
+    }
+
+    private var localURLComponents: URLComponents? {
         guard let components = URLComponents(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
               let host = components.host?.lowercased(),
               ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host),
               ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
               components.user == nil, components.password == nil,
               components.query == nil, components.fragment == nil,
-              components.path == "/v1" || components.path == "/v1/",
-              let url = components.url else { throw LocalTranslationError.invalidURL }
-        return url
+              components.path == "/v1" || components.path == "/v1/" else { return nil }
+        return components
     }
 
     func validateModel() throws {

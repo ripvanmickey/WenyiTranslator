@@ -831,7 +831,7 @@ struct MediaWorkspaceTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
-        var scopeWithKey: Bool?
+        var scopeWithKey: LocalTranslationAPIKeyStore.Scope?
         let model = VideoSubtitlePreloadStore(hasLocalModelKey: { $0 == scopeWithKey }, settingsDefaults: defaults)
         model.captionSession = session
         session.localTranslation = .init(baseURL: "http://localhost:1235/v1", modelID: "hy-mt3-30b-a3b")
@@ -844,13 +844,13 @@ struct MediaWorkspaceTests {
         #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(media)))
         #expect(!model.availableReviewers(managedModelInstalled: false).contains(.localServer(live)))
 
-        scopeWithKey = false
+        scopeWithKey = .live
         #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(live)))
         #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(live)))
 
         model.translator = .localServer(live)
         model.selectedReviewModel = .localServer(live)
-        scopeWithKey = true
+        scopeWithKey = .legacyMedia
         #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(live)))
         #expect(!model.availableTranslators(managedModelInstalled: false).contains(.localServer(media)))
         #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(live)))
@@ -863,6 +863,56 @@ struct MediaWorkspaceTests {
         #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(media)))
         #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(separateEndpoint)))
         #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(media)))
+    }
+
+    @Test func savedLocalModelAppliesToTheInvokingPickerAndKeepsTheOtherConnection() throws {
+        let suiteName = "SaveMediaLocalModel-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = VideoSubtitlePreloadStore(hasLocalModelKey: { $0 == .legacyMedia }, settingsDefaults: defaults)
+        let hy = LocalTranslationConfiguration(baseURL: "http://localhost:1235/v1", modelID: "hy-mt3-30b-a3b")
+        model.localReviewerConfiguration = hy
+        let legacy = try #require(model.localServiceModels.first)
+        model.videoURL = "https://www.youtube.com/watch?v=PMGSdzyRZUw"
+        model.translator = .localServer(legacy)
+        model.selectedReviewModel = .localServer(legacy)
+        let legacyCacheKey = model.cacheSelectionKey
+        #expect(legacy.configuration.keyScope == .legacyMedia)
+
+        var qwen = hy
+        qwen.modelID = "qwen/qwen3.8-27b"
+        #expect(model.localCredentialScope(for: qwen, use: .review) == .legacyMedia)
+        let reviewer = try model.localModelToApply(qwen, for: .review, reuseExistingCredential: true)
+        model.applyLocalModel(reviewer, for: .review)
+
+        #expect(model.selectedReviewModel == .localServer(reviewer))
+        #expect(model.selectedReviewModel?.title.contains(qwen.modelID) == true)
+        #expect(model.configuredLocalModel(for: .review).modelID == qwen.modelID)
+        #expect(model.configuredLocalModel(for: .translation).modelID == hy.modelID)
+        #expect(model.cacheSelectionKey == legacyCacheKey)
+        #expect(model.translationTextModel == .local(legacy.configuration))
+        #expect(model.localCredentialScope(for: hy, use: .translation) == .legacyMedia)
+        #expect(try model.localModelToApply(hy, for: .translation, reuseExistingCredential: true) == legacy)
+        #expect(reviewer.configuration.keyScope == .mediaEndpoint("http://localhost:1235/v1"))
+        #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(reviewer)))
+
+        qwen.baseURL = "http://localhost:4321/v1"
+        #expect(model.localCredentialScope(for: qwen, use: .translation) == .mediaEndpoint(qwen.baseURL))
+        let translator = try model.localModelToApply(qwen, for: .translation, reuseExistingCredential: true)
+        model.applyLocalModel(translator, for: .translation)
+        #expect(model.translator == .localServer(translator))
+        #expect(model.selectedReviewModel == .localServer(reviewer))
+        #expect(model.cacheSelectionKey != legacyCacheKey)
+        #expect(model.translationTextModel == .local(translator.configuration))
+        #expect(translator.configuration.keyScope == .mediaEndpoint("http://localhost:4321/v1"))
+        #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(translator)))
+
+        let restored = VideoSubtitlePreloadStore(settingsDefaults: defaults)
+        #expect(restored.localServiceModels.contains(reviewer))
+        #expect(restored.localServiceModels.contains(translator))
+        #expect(restored.localServiceModels.contains(legacy))
+        #expect(restored.advancedReviewer == .localServer(reviewer))
+        #expect(restored.selectedReviewModel == nil)
     }
 
     @Test func geminiMediaUsesItsOwnAudioEngineAndCheckpointKey() {

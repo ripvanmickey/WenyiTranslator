@@ -31,10 +31,16 @@ enum VideoSubtitleInput: String, CaseIterable, Identifiable {
         return Self(rawValue: input)?.title
     }
 }
+
+enum MediaLocalModelUse: String {
+    case translation, review
+}
+
 struct MediaLocalServiceModel: Codable, Hashable, Sendable {
     let baseURL: String
     let modelID: String
     let usesMediaKey: Bool
+    let usesMediaEndpointKey: Bool?
 
     init?(configuration: LocalTranslationConfiguration, usesMediaKey: Bool) {
         var local = configuration
@@ -45,6 +51,7 @@ struct MediaLocalServiceModel: Codable, Hashable, Sendable {
         baseURL = local.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         modelID = local.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         self.usesMediaKey = usesMediaKey
+        usesMediaEndpointKey = usesMediaKey && local.usesMediaEndpointKey == true ? true : nil
     }
 
     var configuration: LocalTranslationConfiguration {
@@ -52,6 +59,7 @@ struct MediaLocalServiceModel: Codable, Hashable, Sendable {
         configuration.baseURL = baseURL
         configuration.modelID = modelID
         configuration.usesMediaLocalKey = usesMediaKey
+        configuration.usesMediaEndpointKey = usesMediaEndpointKey
         return configuration
     }
 
@@ -65,15 +73,8 @@ struct MediaLocalServiceModel: Codable, Hashable, Sendable {
     }
 
     func representsSameModel(as other: Self) -> Bool {
-        modelID == other.modelID && normalizedEndpoint == other.normalizedEndpoint
-    }
-
-    private var normalizedEndpoint: URLComponents? {
-        guard var components = URLComponents(string: baseURL) else { return nil }
-        components.scheme = components.scheme?.lowercased()
-        components.host = components.host?.lowercased()
-        components.path = "/v1"
-        return components
+        modelID == other.modelID
+            && (configuration.normalizedLocalEndpoint ?? baseURL) == (other.configuration.normalizedLocalEndpoint ?? other.baseURL)
     }
 
     var reference: String {
@@ -242,7 +243,7 @@ final class VideoSubtitlePreloadStore {
     var advancedReviewer: VideoAdvancedReviewer {
         get {
             if advancedReviewerID == "localServer" {
-                return localServiceModels.first.map(VideoAdvancedReviewer.localServer) ?? .localServerPending
+                return (legacyLocalMediaModel ?? localServiceModels.first).map(VideoAdvancedReviewer.localServer) ?? .localServerPending
             }
             return VideoAdvancedReviewer(rawValue: advancedReviewerID) ?? .astra
         }
@@ -255,6 +256,12 @@ final class VideoSubtitlePreloadStore {
         didSet {
             let data = localReviewerConfiguration.flatMap { try? JSONEncoder().encode($0) }
             settingsDefaults.set(data, forKey: "mediaLocalReviewerConfiguration")
+        }
+    }
+    private var registeredLocalModels: [MediaLocalServiceModel] {
+        didSet {
+            let data = try? JSONEncoder().encode(registeredLocalModels)
+            settingsDefaults.set(data, forKey: "mediaRegisteredLocalModels")
         }
     }
     var browser = VideoPlaybackBrowser.chrome
@@ -321,14 +328,14 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private let openAI = OpenAITranslationService()
     @ObservationIgnored private let indexTranslation: LocalTranslationService
     @ObservationIgnored private let settingsDefaults: UserDefaults
-    @ObservationIgnored private let hasLocalModelKey: (Bool) -> Bool
+    @ObservationIgnored private let hasLocalModelKey: (LocalTranslationAPIKeyStore.Scope) -> Bool
     @ObservationIgnored private var overlay: VideoSubtitleOverlayController?
     @ObservationIgnored private var playbackPartsCache: [Int: (cue: VideoSubtitleCue, parts: [VideoSubtitleCue])] = [:]
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
          browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared,
          indexTranslation: LocalTranslationService = .shared,
-         hasLocalModelKey: @escaping (Bool) -> Bool = LocalTranslationAPIKeyStore.hasAPIKey(forReview:),
+         hasLocalModelKey: @escaping (LocalTranslationAPIKeyStore.Scope) -> Bool = LocalTranslationAPIKeyStore.hasAPIKey(scope:),
          advancedReviewKey: @escaping @Sendable () throws -> String? = { try OpenAIAPIKeyStore.readAPIKey() },
          settingsDefaults: UserDefaults = .standard,
          reviewAudio: AudioReviewEvidence? = nil) {
@@ -344,6 +351,12 @@ final class VideoSubtitlePreloadStore {
         localReviewerConfiguration = settingsDefaults.data(forKey: "mediaLocalReviewerConfiguration").flatMap {
             try? JSONDecoder().decode(LocalTranslationConfiguration.self, from: $0)
         }
+        registeredLocalModels = settingsDefaults.data(forKey: "mediaRegisteredLocalModels").flatMap {
+            try? JSONDecoder().decode([MediaLocalServiceModel].self, from: $0)
+        }?.compactMap { saved in
+            guard saved.usesMediaEndpointKey == true else { return nil }
+            return MediaLocalServiceModel(configuration: saved.configuration, usesMediaKey: true)
+        } ?? []
         reviewAudioOverride = reviewAudio
     }
 
@@ -433,18 +446,93 @@ final class VideoSubtitlePreloadStore {
         captionSession?.hasCloudflareAPIKey == true && (try? cloudflareConfiguration.validated()) != nil
     }
 
+    private var legacyLocalMediaModel: MediaLocalServiceModel? {
+        localReviewerConfiguration.flatMap { MediaLocalServiceModel(configuration: $0, usesMediaKey: true) }
+    }
+
     var localServiceModels: [MediaLocalServiceModel] {
-        let media = localReviewerConfiguration.flatMap { MediaLocalServiceModel(configuration: $0, usesMediaKey: true) }
         let live = captionSession.flatMap { MediaLocalServiceModel(configuration: $0.localTranslation, usesMediaKey: false) }
-        return [media, live].compactMap { $0 }
+        return registeredLocalModels + [legacyLocalMediaModel, live].compactMap { $0 }
     }
 
     private func menuLocalModels(keeping selected: MediaLocalServiceModel?) -> [MediaLocalServiceModel] {
-        let models = localServiceModels
-        guard let media = models.first, let live = models.dropFirst().first,
-              media.representsSameModel(as: live) else { return models }
-        if let selected, models.contains(selected) { return [selected] }
-        return !hasLocalModelKey(media.usesMediaKey) && hasLocalModelKey(live.usesMediaKey) ? [live] : [media]
+        var models: [MediaLocalServiceModel] = []
+        for candidate in localServiceModels {
+            guard let index = models.firstIndex(where: { $0.representsSameModel(as: candidate) }) else {
+                models.append(candidate)
+                continue
+            }
+            let current = models[index]
+            if candidate == selected || (current != selected && !hasKey(for: current) && hasKey(for: candidate)) {
+                models[index] = candidate
+            }
+        }
+        return models
+    }
+
+    private func hasKey(for model: MediaLocalServiceModel) -> Bool {
+        model.configuration.keyScope.map(hasLocalModelKey) ?? false
+    }
+
+    private func selectedLocalModel(for use: MediaLocalModelUse) -> MediaLocalServiceModel? {
+        switch use {
+        case .translation:
+            if case let .localServer(local) = translator { return local }
+        case .review:
+            if case let .localServer(local) = advancedReviewer { return local }
+        }
+        return nil
+    }
+
+    func localCredentialScope(for draft: LocalTranslationConfiguration, use: MediaLocalModelUse) -> LocalTranslationAPIKeyStore.Scope? {
+        guard let endpoint = draft.normalizedLocalEndpoint else { return nil }
+        let candidates = localServiceModels.filter { $0.configuration.normalizedLocalEndpoint == endpoint }
+        let selected = selectedLocalModel(for: use).flatMap { candidates.contains($0) ? $0 : nil }
+        if let selected, selected.modelID == draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return selected.configuration.keyScope
+        }
+        if candidates.contains(where: { $0.usesMediaEndpointKey == true }) { return .mediaEndpoint(endpoint) }
+        if let selected, hasKey(for: selected) {
+            return selected.configuration.keyScope
+        }
+        return candidates.first(where: hasKey(for:))?.configuration.keyScope ?? .mediaEndpoint(endpoint)
+    }
+
+    func localModelToApply(_ draft: LocalTranslationConfiguration, for use: MediaLocalModelUse,
+                           reuseExistingCredential: Bool) throws -> MediaLocalServiceModel {
+        var configuration = draft
+        configuration.usesMediaEndpointKey = true
+        _ = try configuration.validatedBaseURL()
+        guard let newModel = MediaLocalServiceModel(configuration: configuration, usesMediaKey: true) else {
+            throw LocalTranslationError.modelRequired
+        }
+        let selected = selectedLocalModel(for: use)
+        if reuseExistingCredential, let selected, selected.representsSameModel(as: newModel),
+           localServiceModels.contains(selected) {
+            return selected
+        }
+        if let registered = registeredLocalModels.first(where: { $0.representsSameModel(as: newModel) }) {
+            return registered
+        }
+        guard reuseExistingCredential else { return newModel }
+        guard let existing = menuLocalModels(keeping: selected).first(where: { $0.representsSameModel(as: newModel) }) else {
+            return newModel
+        }
+        if let scope = localCredentialScope(for: draft, use: use),
+           existing.configuration.keyScope != scope, hasLocalModelKey(scope) {
+            return newModel
+        }
+        return existing
+    }
+
+    func applyLocalModel(_ model: MediaLocalServiceModel, for use: MediaLocalModelUse) {
+        if model.usesMediaEndpointKey == true && !registeredLocalModels.contains(model) {
+            registeredLocalModels.append(model)
+        }
+        switch use {
+        case .translation: translator = .localServer(model)
+        case .review: selectedReviewModel = .localServer(model)
+        }
     }
 
     var availableTranslators: [VideoSubtitleTranslator] {
@@ -540,8 +628,9 @@ final class VideoSubtitlePreloadStore {
         document?.reviewCheckpoint(for: .advanced, reviewerID: reviewIdentity(for: .advanced))
     }
 
-    var configuredLocalReviewer: LocalTranslationConfiguration {
-        var configuration = localReviewerConfiguration ?? captionSession?.localTranslation ?? LocalTranslationConfiguration()
+    func configuredLocalModel(for use: MediaLocalModelUse) -> LocalTranslationConfiguration {
+        var configuration = selectedLocalModel(for: use)?.configuration ?? registeredLocalModels.last?.configuration
+            ?? localReviewerConfiguration ?? captionSession?.localTranslation ?? LocalTranslationConfiguration()
         configuration.onlineIndex = nil
         configuration.cloudflare = nil
         configuration.managedHyMT3 = nil

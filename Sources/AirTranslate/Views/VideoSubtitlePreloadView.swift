@@ -11,11 +11,11 @@ struct VideoSubtitlePreloadView: View {
     @State private var modelConfiguration: ModelConfiguration?
 
     private enum ModelConfiguration: Identifiable {
-        case local, online(CredentialProvider)
+        case local(MediaLocalModelUse), online(CredentialProvider)
 
         var id: String {
             switch self {
-            case .local: "local"
+            case let .local(use): "local:" + use.rawValue
             case let .online(provider): provider.rawValue
             }
         }
@@ -104,8 +104,8 @@ struct VideoSubtitlePreloadView: View {
         }
         .sheet(item: $modelConfiguration) { configuration in
             switch configuration {
-            case .local:
-                LocalTranslationConfigurationSheet(session: session, reviewStore: model)
+            case let .local(use):
+                LocalTranslationConfigurationSheet(session: session, media: (model, use))
             case let .online(provider):
                 modelSettingsSheet(title: provider.title) {
                     ScrollView { APIKeySettingsView(session: session, onlyProvider: provider) }
@@ -194,14 +194,14 @@ struct VideoSubtitlePreloadView: View {
                 }.pickerStyle(.menu).labelsHidden()
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 0)
-                modelConfigurationMenu.accessibilityIdentifier("mediaConfigureTranslationModels")
+                modelConfigurationMenu(for: .translation).accessibilityIdentifier("mediaConfigureTranslationModels")
             }
         }.disabled(model.isConfigurationLocked)
     }
 
-    private var modelConfigurationMenu: some View {
+    private func modelConfigurationMenu(for use: MediaLocalModelUse) -> some View {
         Menu(AppText.ui("配置", "Configure", "設定")) {
-            Button(AppText.ui("本地模型…", "Local models…", "ローカルモデル…")) { modelConfiguration = .local }
+            Button(AppText.ui("本地模型…", "Local models…", "ローカルモデル…")) { modelConfiguration = .local(use) }
             Divider()
             ForEach([CredentialProvider.openAI, .cloudflare, .indexOnline]) { provider in
                 Button(provider.title + "…") { modelConfiguration = .online(provider) }
@@ -313,7 +313,7 @@ struct VideoSubtitlePreloadView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("mediaAdvancedReviewModel")
                 Spacer(minLength: 0)
-                modelConfigurationMenu.accessibilityIdentifier("mediaConfigureReviewModels")
+                modelConfigurationMenu(for: .review).accessibilityIdentifier("mediaConfigureReviewModels")
             }.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
             if let reviewer = model.selectedReviewModel { advancedReviewNotes(for: reviewer) }
         }
