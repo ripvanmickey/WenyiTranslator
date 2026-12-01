@@ -51,7 +51,7 @@ struct LocalTranslationConfiguration: Codable, Equatable, Sendable {
 enum LocalTranslationError: LocalizedError {
     case invalidURL, modelRequired, invalidResponse, emptyTranslation, truncated, interrupted, http(Int), server(Int, String)
     case untranslatedJapanese
-    case indexHTTP(Int), indexInterrupted, indexTruncated, indexWrongLanguage, indexEmpty
+    case indexHTTP(Int), indexInterrupted, indexTruncated, indexWrongLanguage, indexEmpty, indexInvalidCaption
     var httpStatus: Int? {
         switch self {
         case let .http(code), let .server(code, _): code
@@ -71,6 +71,7 @@ enum LocalTranslationError: LocalizedError {
         case .indexTruncated: InterfaceLocalization.ui("Index 在线翻译达到输出上限，这段译文未完成。", "Index reached its output limit. This translation is incomplete.", "Index の出力上限に達しました。この翻訳は未完了です。")
         case .indexWrongLanguage: InterfaceLocalization.ui("Index 在线翻译重试后仍返回日语，这段译文未完成。", "Index still returned Japanese after retrying. This translation is incomplete.", "再試行後も Index から日本語が返されました。この翻訳は未完了です。")
         case .indexEmpty: InterfaceLocalization.ui("Index 在线翻译未返回译文。", "Index returned no translation.", "Index から訳文が返されませんでした。")
+        case .indexInvalidCaption: InterfaceLocalization.ui("Index 在线翻译返回了异常格式或视频资料，这段译文未完成。", "Index returned unexpected formatting or video details. This caption is incomplete.", "Index から不正な形式や動画情報が返されました。この字幕は未完了です。")
         case .indexHTTP(429): InterfaceLocalization.ui("Index 在线翻译请求过多，请稍后再试。", "Index received too many requests. Try again later.", "Index へのリクエストが多すぎます。しばらくしてから再試行してください。")
         case let .indexHTTP(code): InterfaceLocalization.ui("Index 在线翻译返回 HTTP \(code)。", "Index returned HTTP \(code).", "Index から HTTP \(code) が返されました。")
         case let .server(code, message): code >= 400 ? InterfaceLocalization.ui("本地服务 HTTP \(code)：\(message)", "Local server HTTP \(code): \(message)", "ローカルサーバー HTTP \(code)：\(message)") : InterfaceLocalization.ui("本地流式服务错误：\(message)", "Local stream error: \(message)", "ローカル配信エラー：\(message)")
@@ -180,6 +181,7 @@ actor LocalTranslationService {
             case .truncated: "output_limit"
             case .untranslatedJapanese: "wrong_language"
             case .emptyTranslation: "empty_translation"
+            case .indexInvalidCaption: "invalid_caption"
             default: "invalid_response"
             }
         }
@@ -459,9 +461,8 @@ actor LocalTranslationService {
                 relay = { @MainActor partial in progress((completed + [partial]).joined(separator: "\n")) }
             } else { relay = nil }
             if configuration.usesOnlineIndex {
-                let input = try VideoCaptionTranslationInput(chunk, videoContext: videoContext)
                 results.append(try await translateOnlineIndexWithRecovery(chunk, source: source, target: target,
-                    configuration: configuration, input: input, diagnosticID: diagnosticID, progress: relay))
+                    configuration: configuration, videoContext: videoContext, diagnosticID: diagnosticID, progress: relay))
             } else {
                 results.append(try await translateWithRecovery(chunk, source: source, target: target,
                     configuration: configuration, apiKey: apiKey, depth: 0, context: context, progress: relay))
@@ -507,7 +508,7 @@ actor LocalTranslationService {
 
     private func translateOnlineIndexWithRecovery(_ text: String, source: String, target: String,
                                                  configuration: LocalTranslationConfiguration,
-                                                 input: VideoCaptionTranslationInput,
+                                                 videoContext: VideoTranscriptionContext?,
                                                  diagnosticID: UUID?,
                                                  progress: Progress?) async throws -> String {
         let requiresChinese = Self.isJapaneseToChinese(source: source, target: target)
@@ -517,7 +518,8 @@ actor LocalTranslationService {
                 let trace = IndexAttemptTrace(parentID: diagnosticID, attempt: attempt + 1)
                 do {
                     let result = try await translateOnlineIndex(text, target: target, configuration: configuration,
-                        input: input, requiresChinese: requiresChinese, isRetry: attempt > 0, trace: trace, progress: attempt == 0 ? progress : nil)
+                        videoContext: videoContext, requiresChinese: requiresChinese, isRetry: attempt > 0,
+                        trace: trace, progress: attempt == 0 ? progress : nil)
                     trace.finish()
                     return result
                 } catch {
@@ -530,6 +532,8 @@ actor LocalTranslationService {
                 if attempt > 0 { throw LocalTranslationError.indexTruncated }
             } catch LocalTranslationError.emptyTranslation {
                 if attempt > 0 { throw LocalTranslationError.indexEmpty }
+            } catch LocalTranslationError.indexInvalidCaption {
+                if attempt > 0 { throw LocalTranslationError.indexInvalidCaption }
             } catch LocalTranslationError.interrupted {
                 // A broken stream can be retried once. Keep the partial subtitle visible.
                 if attempt > 0 { throw LocalTranslationError.indexInterrupted }
@@ -542,7 +546,7 @@ actor LocalTranslationService {
     }
 
     private func translateOnlineIndex(_ text: String, target: String, configuration: LocalTranslationConfiguration,
-                                      input: VideoCaptionTranslationInput, requiresChinese: Bool, isRetry: Bool,
+                                      videoContext: VideoTranscriptionContext?, requiresChinese: Bool, isRetry: Bool,
                                       trace: IndexAttemptTrace, progress: Progress?) async throws -> String {
         var request = try request("chat/completions", configuration: configuration, apiKey: nil)
         request.httpMethod = "POST"
@@ -555,8 +559,9 @@ actor LocalTranslationService {
         default: Locale(identifier: "zh-Hans").localizedString(forIdentifier: target.replacingOccurrences(of: "-", with: "_")) ?? target
         }
         let instruction = isRetry
-            ? "请把下面的文本完整翻译成\(targetName)。只输出译文，不得复述原文，不要省略末尾。"
+            ? "请把下面的字幕完整翻译成\(targetName)。仅输出纯文本译文，不得输出 JSON、字段名、代码块、原文或解释。"
             : "请将以下文本完整翻译为\(targetName)，直接输出译文，不要复述原文或解释。"
+        let input = try VideoCaptionTranslationInput(text, videoContext: isRetry ? nil : videoContext)
         let body: [String: Any] = [
             "model": configuration.activeModelID, "stream": true, "temperature": 0,
             "max_tokens": isRetry ? 1_024 : min(768, max(96, text.count * 4)),
@@ -564,11 +569,15 @@ actor LocalTranslationService {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let translated = try await streamTranslation(request, native: false, indexTrace: trace) { output in
+            guard let progress, !VideoCaptionTranslationInput.isSuspiciousIndexTranslation(output, source: text, videoContext: videoContext)
+            else { return }
             let visible = Self.captionLineBreaks(output, streaming: true)
-            if !visible.isEmpty && (!requiresChinese || !Self.containsKana(visible)) { progress?(visible) }
+            if !visible.isEmpty && (!requiresChinese || !Self.containsKana(visible)) { progress(visible) }
         }
-        let result = try Self.cleanTranslation(Self.captionLineBreaks(translated))
+        let caption = try VideoCaptionTranslationInput.validatedIndexTranslation(translated, source: text, videoContext: videoContext)
+        let result = try Self.cleanTranslation(Self.captionLineBreaks(caption))
         guard !requiresChinese || !Self.containsKana(result) else { throw LocalTranslationError.untranslatedJapanese }
+        if let progress, result != Self.captionLineBreaks(translated) { await progress(result) }
         return result
     }
 

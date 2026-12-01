@@ -218,7 +218,8 @@ actor TranscriptAIService {
     """
 
     func translateReviewedSubtitle(_ context: VideoSubtitleTranslationContext, sourceLanguage: String,
-                                  targetLanguage: String, model: TranscriptAIModel, apiKey: String?) async throws -> String {
+                                  targetLanguage: String, model: TranscriptAIModel, apiKey: String?,
+                                  videoContext: VideoTranscriptionContext?) async throws -> String {
         var prompt = """
         Translate only the source field from \(sourceLanguage) to \(targetLanguage). Use videoTitle and the
         preceding and following captions to choose names, technical terms and the intended reading. Where an
@@ -236,7 +237,10 @@ actor TranscriptAIService {
             """
         }
         let input = String(decoding: try JSONEncoder().encode(context), as: UTF8.self)
-        return try await complete(input, instructions: prompt, tokenLimit: 2_048, model: model, apiKey: apiKey)
+        let translation = try await complete(input, instructions: prompt, tokenLimit: 2_048, model: model, apiKey: apiKey)
+        guard model == .index else { return translation }
+        return try VideoCaptionTranslationInput.validatedIndexTranslation(translation, source: context.source,
+                                                                         videoContext: videoContext, field: "source")
     }
 
     nonisolated static func request(_ text: String, instructions: String, tokenLimit: Int,

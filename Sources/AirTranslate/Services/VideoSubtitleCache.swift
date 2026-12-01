@@ -48,7 +48,7 @@ actor VideoSubtitleCache {
         guard let result = try read(file),
               result.videoID == videoID, result.sourceLanguage == source, result.targetLanguage == target,
               result.provider == provider, result.input == input else { return nil }
-        return result
+        return repairingLegacyIndexTranslations(in: result)
     }
 
     /// List previously cached videos without depending on the current browser or model selection.
@@ -110,7 +110,27 @@ actor VideoSubtitleCache {
     private func readHistoryDocument(_ file: URL) throws -> VideoSubtitleDocument? {
         guard let document = try read(file), !document.cues.isEmpty,
               file.lastPathComponent == url(for: document).lastPathComponent else { return nil }
-        return document
+        return repairingLegacyIndexTranslations(in: document)
+    }
+
+    private func repairingLegacyIndexTranslations(in document: VideoSubtitleDocument) -> VideoSubtitleDocument {
+        guard document.provider == "index", document.sourceLanguage != document.targetLanguage else { return document }
+        let context = document.input.hasPrefix("import:") ? nil : document.videoContext
+            ?? .init(title: document.title == document.videoID ? nil : document.title)
+        var repaired = document
+        var requiresTranslation = false
+        for (index, cue) in document.cues.enumerated() where !cue.translation.isEmpty {
+            if VideoCaptionTranslationInput.isSuspiciousIndexTranslation(cue.translation, source: cue.source,
+                                                                        videoContext: context) {
+                repaired.cues[index].translation = ""
+                requiresTranslation = true
+            }
+        }
+        if requiresTranslation {
+            repaired.completed = false
+            repaired.reviewProgress = nil
+        }
+        return repaired
     }
 
     private func read(_ file: URL) throws -> VideoSubtitleDocument? {

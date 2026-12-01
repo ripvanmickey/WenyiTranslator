@@ -2,6 +2,11 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## Unreleased
+
+- Media captions and advanced review validate Index translations before saving. A caption reply with a JSON wrapper is read as text, and obvious title or summary echoes are rejected. Media preparation retries without the metadata when the reply is invalid.
+- Cached Index captions with detectable format or metadata errors are queued for translation again. A single unusable reply leaves that caption pending while preparation continues for the rest of the video.
+
 ## 1.16.24 - 2026-11-30
 
 - Build 1298 retires local WhisperKit Tiny, Base, and Small and Qwen3-ASR 1.7B. Wenyi migrates those selections to Nemotron 3.5 0.6B on upgrade.

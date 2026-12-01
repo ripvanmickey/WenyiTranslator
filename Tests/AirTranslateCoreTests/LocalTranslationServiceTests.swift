@@ -30,6 +30,27 @@ struct LocalTranslationServiceTests {
         LocalTranslationConfiguration(enabled: true, baseURL: "http://localhost:1235/v1", modelID: "local/test")
     }
 
+    private func requestBody(_ request: URLRequest) throws -> [String: Any] {
+        var body = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream, body.isEmpty {
+            stream.open()
+            defer { stream.close() }
+            var bytes = [UInt8](repeating: 0, count: 4_096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                guard count > 0 else { break }
+                body.append(contentsOf: bytes.prefix(count))
+            }
+        }
+        return try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    }
+
+    private func indexReply(_ content: String) throws -> (Int, Data) {
+        let event = ["choices": [["delta": ["content": content], "finish_reason": "stop"]]]
+        let payload = try JSONSerialization.data(withJSONObject: event)
+        return (200, Data("data: \(String(decoding: payload, as: UTF8.self))\n\n".utf8))
+    }
+
     @Test func acceptsOnlyLocalV1Addresses() throws {
         for address in ["http://localhost:1235/v1", "http://127.0.0.1:1235/v1/", "http://[::1]:1235/v1"] {
             var config = config(); config.baseURL = address
@@ -71,18 +92,7 @@ struct LocalTranslationServiceTests {
         LocalTranslationMockProtocol.handler = { request in
             #expect(request.url?.host == "index-translate.bilibili.com")
             #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
-            var body = request.httpBody ?? Data()
-            if let stream = request.httpBodyStream, body.isEmpty {
-                stream.open()
-                defer { stream.close() }
-                var bytes = [UInt8](repeating: 0, count: 4_096)
-                while stream.hasBytesAvailable {
-                    let count = stream.read(&bytes, maxLength: bytes.count)
-                    guard count > 0 else { break }
-                    body.append(contentsOf: bytes.prefix(count))
-                }
-            }
-            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let json = try requestBody(request)
             #expect(json["model"] as? String == LocalTranslationConfiguration.indexModelID)
             #expect(json["audio"] == nil)
             let messages = try #require(json["messages"] as? [[String: String]])
@@ -103,6 +113,76 @@ struct LocalTranslationServiceTests {
         let result = try await client().translate(caption, source: "ja-JP", target: "zh-CN",
             configuration: configuration, videoContext: context, asSingleCaption: true)
         #expect(result == "这辆 iX3 很安静。")
+    }
+
+    @Test func onlineIndexUnwrapsCaptionJSONBeforeDisplayingOrSavingIt() async throws {
+        var configuration = config()
+        configuration.onlineIndex = true
+        let context = VideoTranscriptionContext(title: "GRMNカローラ試乗")
+        for (reply, expected) in [
+            (#"{"caption":"快乐"}"#, "快乐"),
+            ("```json\n" + #"{"caption":"真开心。\n太好了。"}"# + "\n```", "真开心。\n太好了。")
+        ] {
+            LocalTranslationMockProtocol.handler = { _ in try indexReply(reply) }
+            let result = try await client().translate("楽しい", source: "ja-JP", target: "zh-CN",
+                configuration: configuration, videoContext: context, asSingleCaption: true)
+            #expect(result == expected)
+        }
+    }
+
+    @Test func onlineIndexRetriesCaptionFailuresWithoutVideoContext() async throws {
+        let caption = "走りが"
+        let context = VideoTranscriptionContext(title: "【走りは全く別物！】トヨタ GRMNカローラを試乗！",
+            summary: "サーキットで通常モデルと比較します。", keywords: ["GRMNカローラ"])
+        var configuration = config()
+        configuration.onlineIndex = true
+        for reply in [
+            #"{"caption":"#,
+            #"译文：{"caption":"驾驶感"}"#,
+            #"{"caption":"驾驶感", "videoTitle":"试驾丰田 GRMN 卡罗拉"}"#,
+            #"{"caption":"【驾驶体验截然不同！】试驾丰田GRMN卡罗拉！与常规车型对比后，发现其驾驶感让人瞬间心动！"}"#,
+            caption
+        ] {
+            var requestCount = 0
+            LocalTranslationMockProtocol.handler = { request in
+                requestCount += 1
+                let json = try requestBody(request)
+                let messages = try #require(json["messages"] as? [[String: String]])
+                let prompt = try #require(messages.first?["content"])
+                let separator = try #require(prompt.range(of: "\n\n"))
+                let payload = prompt[separator.upperBound...]
+                if requestCount == 1 {
+                    #expect(payload.contains("videoTitle"))
+                    return try indexReply(reply)
+                }
+                #expect(payload == caption)
+                #expect(!prompt.contains("GRMN"))
+                return try indexReply("驾驶感")
+            }
+            let translated = try await client().translate(caption, source: "ja-JP", target: "zh-CN",
+                configuration: configuration, videoContext: context, asSingleCaption: true)
+            #expect(translated == "驾驶感")
+            #expect(requestCount == 2)
+        }
+    }
+
+    @Test func onlineIndexRejectsRecurringVideoMetadataEvenAfterCaptionOnlyRetry() async throws {
+        let title = "今天来试驾丰田卡罗拉"
+        let context = VideoTranscriptionContext(title: title)
+        var configuration = config()
+        configuration.onlineIndex = true
+        LocalTranslationMockProtocol.handler = { _ in try indexReply(title) }
+        do {
+            _ = try await client().translate("走りが", source: "ja-JP", target: "zh-CN",
+                configuration: configuration, videoContext: context, asSingleCaption: true)
+            Issue.record("Expected a recurring metadata echo to be rejected")
+        } catch LocalTranslationError.indexInvalidCaption {}
+    }
+
+    @Test func indexMetadataLengthCheckLeavesValidTextInOtherLanguagesAlone() {
+        let translation = "Thank you so much for all your hard work today."
+        #expect(!VideoCaptionTranslationInput.isSuspiciousIndexTranslation(translation, source: "お疲れ様",
+            videoContext: VideoTranscriptionContext(title: "試乗レポート")))
     }
 
     @Test func rejectsHTTPFailureMalformedEmptyAndTruncatedOutput() async {

@@ -39,6 +39,10 @@ struct TranscriptAIServiceTests {
     private func completion(_ text: String, reason: String = "stop") throws -> Data {
         try json(["choices": [["message": ["content": text], "finish_reason": reason]]])
     }
+    private func streamCompletion(_ text: String) throws -> Data {
+        let event = try json(["choices": [["delta": ["content": text], "finish_reason": "stop"]]])
+        return Data("data: ".utf8) + event + Data("\n\n".utf8)
+    }
     private func openAICompletion(_ text: String) throws -> Data {
         try json(["status": "completed", "output": [["type": "message",
             "content": [["type": "output_text", "text": text]]]]])
@@ -246,6 +250,66 @@ struct TranscriptAIServiceTests {
         }
     }
 
+    @Test @MainActor func mediaPreparationRepairsCachedIndexCaptionsAndContinuesPastRejectedReplies() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "M7lc1UVf-VE"
+        let initial = VideoSubtitleDocument(videoID: videoID, title: "車の試乗レビュー", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: [
+                .init(id: 0, start: 0, end: 2, source: "雨ですね。", translation: "下雨了。"),
+                .init(id: 1, start: 2, end: 4, source: "とても楽しいです。", translation: #"{"caption":"快乐"}"#),
+                .init(id: 2, start: 4, end: 6, source: "逆にリアは二ミリ少なくした。"),
+                .init(id: 3, start: 6, end: 8, source: "こちらが前方です。")
+            ])
+        try await cache.save(initial)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TranscriptAIMock.self]
+        let translator = LocalTranslationService(session: URLSession(configuration: configuration))
+        let model = VideoSubtitlePreloadStore(cache: cache, indexTranslation: translator)
+        model.input = .youtube
+        model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+        TranscriptAIMock.calls = 0
+        TranscriptAIMock.handler = { request in
+            let body = try requestBody(request)
+            let messages = try #require(body["messages"] as? [[String: String]])
+            let prompt = messages.compactMap { $0["content"] }.joined(separator: "\n")
+            if prompt.contains(initial.cues[1].source) { return (200, try streamCompletion(#"{"caption":"开起来很有乐趣。"}"#)) }
+            if prompt.contains(initial.cues[2].source) { return (200, try streamCompletion(initial.cues[2].source)) }
+            #expect(prompt.contains(initial.cues[3].source))
+            return (200, try streamCompletion("这是前方。"))
+        }
+
+        await model.restoreCachedSelection()
+        #expect(model.document?.cues[1].translation == "")
+        model.prepare()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.isPreparing && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.document?.cues.map(\.translation) == ["下雨了。", "开起来很有乐趣。", "", "这是前方。"])
+        #expect(model.document?.completed == false)
+        #expect(model.error != nil)
+        #expect(TranscriptAIMock.calls == 4)
+
+        TranscriptAIMock.handler = { request in
+            let body = try requestBody(request)
+            let messages = try #require(body["messages"] as? [[String: String]])
+            #expect(messages.compactMap { $0["content"] }.joined().contains(initial.cues[2].source))
+            return (200, try streamCompletion("相反，后部少了两毫米。"))
+        }
+        model.prepare()
+        let retryDeadline = ContinuousClock.now + .seconds(5)
+        while model.isPreparing && ContinuousClock.now < retryDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.document?.completed == true)
+        #expect(model.error == nil)
+        #expect(TranscriptAIMock.calls == 5)
+        let updated = try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "youtube")
+        #expect(updated?.cues.map(\.translation) == ["下雨了。", "开起来很有乐趣。", "相反，后部少了两毫米。", "这是前方。"])
+    }
+
     @Test @MainActor func mediaAdvancedReviewUsesAstraAndRetranslatesWithTheSelectedModel() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -301,7 +365,7 @@ struct TranscriptAIServiceTests {
                 let corrections = try #require(payload["translationCorrections"] as? [[String: String]])
                 #expect(corrections.count == 1)
                 #expect(corrections.first?["previousTranslation"] == initial.cues[1].translation)
-                return (200, try completion("在破损路面上测试了悬架。"))
+                return (200, try completion(#"{"source":"在破损路面上测试了悬架。"}"#))
             }
             #expect(payload["source"] as? String == "BMWを試乗しました。 足が気になります。")
             #expect(payload["following"] as? [String] == [initial.cues[1].source])

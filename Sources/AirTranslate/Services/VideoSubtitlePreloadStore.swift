@@ -153,17 +153,20 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private let reviewAudioOverride: AudioReviewEvidence?
     @ObservationIgnored private let audio = VideoAudioTranscription()
     @ObservationIgnored private let openAI = OpenAITranslationService()
+    @ObservationIgnored private let indexTranslation: LocalTranslationService
     @ObservationIgnored private var overlay: VideoSubtitleOverlayController?
     @ObservationIgnored private var playbackPartsCache: [Int: (cue: VideoSubtitleCue, parts: [VideoSubtitleCue])] = [:]
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
          browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared,
+         indexTranslation: LocalTranslationService = .shared,
          advancedReviewKey: @escaping @Sendable () throws -> String? = { try OpenAIAPIKeyStore.readAPIKey() },
          reviewAudio: AudioReviewEvidence? = nil) {
         self.connection = connection
         self.cache = cache
         self.browserTabs = browserTabs
         self.reviewService = reviewService
+        self.indexTranslation = indexTranslation
         self.advancedReviewKey = advancedReviewKey
         reviewAudioOverride = reviewAudio
     }
@@ -553,10 +556,7 @@ final class VideoSubtitlePreloadStore {
                     guard self.document?.cues.isEmpty == false else {
                         throw VideoPreloadProblem(message: AppText.ui("音轨中未识别到可用语音。", "No usable speech was recognized in the audio.", "音声から認識できる発話が見つかりませんでした。"))
                     }
-                    document?.completed = true
-                    if let document { try await cache.save(document) }
-                    statusText = MediaLocalizedText("字幕已准备完成，重播时可直接使用本机缓存。", "Captions are ready. Replay using the local cache.", "字幕の準備が完了しました。次回はキャッシュを利用できます。"); progress = 1
-                    finishedNewPreparation = true
+                    finishedNewPreparation = try await finishCaptionPreparation()
                     return
                 }
                 if document == nil {
@@ -586,10 +586,7 @@ final class VideoSubtitlePreloadStore {
                 }
                 guard document?.cues.isEmpty == false else { throw VideoSubtitleError.noSubtitles }
                 try await translatePending(source: source, target: target, provider: provider, token: token)
-                document?.completed = true
-                if let document { try await cache.save(document) }
-                statusText = MediaLocalizedText("字幕已准备完成，重播时可直接使用本机缓存。", "Captions are ready. Replay using the local cache.", "字幕の準備が完了しました。次回はキャッシュを利用できます。"); progress = 1
-                finishedNewPreparation = true
+                finishedNewPreparation = try await finishCaptionPreparation()
             } catch {
                 if let document { try? await cache.save(document) }
                 guard generation == token else { return }
@@ -612,6 +609,7 @@ final class VideoSubtitlePreloadStore {
         let savedTitle = original.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if savedTitle.isEmpty || savedTitle == original.videoID,
            let title = browserVideoTitle(for: original.videoID) { original.title = title }
+        let videoContext = original.videoContext ?? .init(title: original.title == original.videoID ? nil : original.title)
         let source = sourceLanguage, target = targetLanguage, provider = translator
         let model = provider.textModel(cloudflare: cloudflareConfiguration)
         let mode = sourceReviewMode
@@ -684,7 +682,8 @@ final class VideoSubtitlePreloadStore {
                     try checkSelection()
                     if source == target { return context.source }
                     return try await self.reviewService.translateReviewedSubtitle(
-                        context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: textKey)
+                        context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: textKey,
+                        videoContext: videoContext)
                 } commit: { corrected in
                     try checkSelection()
                     try await self.cache.save(corrected)
@@ -721,12 +720,41 @@ final class VideoSubtitlePreloadStore {
         }
     }
 
+    private func finishCaptionPreparation() async throws -> Bool {
+        guard let current = document else { return false }
+        let pending = current.cues.count - translatedCount
+        document?.completed = pending == 0
+        if let document { try await cache.save(document) }
+        refreshCue()
+        if pending > 0 {
+            error = AppText.ui("Index 有 \(pending) 段未取得可用译文。已完成的字幕可继续播放，下次准备时只处理缺失段落。",
+                "Index could not translate \(pending) captions. The ready captions remain playable. Resume preparation to retry the missing captions.",
+                "Index で \(pending) 件の訳文を取得できませんでした。準備済みの字幕は再生できます。準備を再開すると未完了の字幕だけを再試行します。")
+            statusText = MediaLocalizedText("已准备 \(translatedCount) 段字幕。", "\(translatedCount) captions are ready.", "\(translatedCount) 件の字幕を準備しました。")
+            progress = Double(translatedCount) / Double(current.cues.count)
+            return false
+        }
+        statusText = MediaLocalizedText("字幕已准备完成，重播时可直接使用本机缓存。", "Captions are ready. Replay using the local cache.", "字幕の準備が完了しました。次回はキャッシュを利用できます。")
+        progress = 1
+        return true
+    }
+
     private func translateCue(at index: Int, source: LanguageOption, target: LanguageOption,
                               provider: VideoSubtitleTranslator, token: UUID) async throws {
         try Task.checkCancellation()
         guard generation == token else { throw CancellationError() }
         guard let cue = document?.cues[index], cue.translation.isEmpty else { return }
-        let translated = try await translatedText(cue.source, source: source, target: target, provider: provider)
+        let translated: String
+        do {
+            translated = try await translatedText(cue.source, source: source, target: target, provider: provider)
+        } catch let error as LocalTranslationError where provider == .index {
+            switch error {
+            case .indexWrongLanguage, .indexInvalidCaption, .indexEmpty, .indexTruncated:
+                // Leave this cue pending for the next preparation, and keep processing other cues.
+                return
+            default: throw error
+            }
+        }
         try Task.checkCancellation()
         guard generation == token else { throw CancellationError() }
         document?.cues[index].translation = translated
@@ -755,7 +783,7 @@ final class VideoSubtitlePreloadStore {
         case .index:
             var configuration = LocalTranslationConfiguration()
             configuration.enabled = true; configuration.onlineIndex = true
-            return try await LocalTranslationService.shared.translate(text, source: source.id,
+            return try await indexTranslation.translate(text, source: source.id,
                 target: target.id, configuration: configuration, videoContext: videoContext, asSingleCaption: true)
         }
     }
