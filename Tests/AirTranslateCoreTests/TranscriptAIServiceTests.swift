@@ -341,6 +341,9 @@ struct TranscriptAIServiceTests {
     @Test @MainActor func manualAdvancedReviewCanBeAppendedWhileSyncedWithoutChangingAutomaticReview() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let defaultsName = "ManualAdvancedReview-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
         let cache = VideoSubtitleCache(root: folder)
         let videoID = "M7lc1UVf-VE"
         let url = "https://www.youtube.com/watch?v=\(videoID)"
@@ -351,7 +354,7 @@ struct TranscriptAIServiceTests {
         try await cache.save(document)
         let reader = ReviewPlaybackReader(snapshot: .init(url: url, time: 2, paused: false, rate: 1, ad: false, unsupported: false))
         let model = VideoSubtitlePreloadStore(connection: reader, cache: cache, reviewService: service(),
-            advancedReviewKey: { "test-astra-key" })
+            advancedReviewKey: { "test-astra-key" }, settingsDefaults: defaults)
         model.input = .nemotron
         model.setVideoURLManually(url)
         await model.restoreCachedSelection()
@@ -447,6 +450,9 @@ struct TranscriptAIServiceTests {
     @Test @MainActor func mediaAdvancedReviewUsesAstraAndRetranslatesWithTheSelectedModel() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let defaultsName = "AstraAdvancedReview-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
         let cache = VideoSubtitleCache(root: folder)
         let videoID = "M7lc1UVf-VE"
         let title = "BMW iX3 の試乗レビュー"
@@ -457,7 +463,8 @@ struct TranscriptAIServiceTests {
             ], completed: true, reviewProgress: .init(nextCue: 2, correctedCues: 0))
         try await cache.save(initial)
         var clips: [VideoAudioRange] = []
-        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" }) { range in
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" },
+                                              settingsDefaults: defaults) { range in
             clips.append(range)
             return .init(text: "BMWを試乗しました。 足が気になります。", clipRange: range)
         }
@@ -533,6 +540,9 @@ struct TranscriptAIServiceTests {
     @MainActor func mediaAdvancedReviewRetranslatesOnlyAudioConfirmedEditsWithIndex(audioFails: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let defaultsName = "AudioConfirmedReview-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
         let cache = VideoSubtitleCache(root: folder)
         let videoID = "M7lc1UVf-VE"
         let initial = VideoSubtitleDocument(videoID: videoID, title: "BMWの試乗レビュー", sourceLanguage: "ja-JP",
@@ -546,7 +556,8 @@ struct TranscriptAIServiceTests {
         var clips: [VideoAudioRange] = []
         let firstClip = VideoAudioRange(start: 30, end: 32)
         let secondClip = VideoAudioRange(start: 45, end: 47)
-        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" }) { range in
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" },
+                                              settingsDefaults: defaults) { range in
             clips.append(range)
             if range == firstClip {
                 return .init(text: "BMW", clipRange: range)
@@ -655,6 +666,9 @@ struct TranscriptAIServiceTests {
     @Test @MainActor func completedAdvancedReviewRerunsWithoutDiscardingSavedCaptions() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let defaultsName = "RerunAdvancedReview-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
         let cache = VideoSubtitleCache(root: folder)
         let videoID = "M7lc1UVf-VE"
         let cue = VideoSubtitleCue(id: 1, start: 1, end: 3,
@@ -664,7 +678,8 @@ struct TranscriptAIServiceTests {
             sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
             cues: [cue], completed: true, reviewProgress: oldProgress)
         try await cache.save(document)
-        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" })
+        let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(), advancedReviewKey: { "test-astra-key" },
+                                              settingsDefaults: defaults)
         model.input = .nemotron
         model.sourceReviewMode = .advanced
         model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")

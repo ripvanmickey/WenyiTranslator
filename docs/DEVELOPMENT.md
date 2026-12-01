@@ -47,7 +47,9 @@ swift build -c release
 
 ### Nemotron media recognition
 
-The media caption source menu offers both Nemotron 3.5 Streaming 0.6B and Nemotron 3.5 Transcribe 30B-A4B NVFP4. Their Model buttons open the same manager, where each model can be downloaded or imported independently. The 30B model uses about 21.6 GB of storage. Selecting it for media also uses it for on-device audio verification during advanced review.
+The media caption source menu offers Nemotron 3.5 Streaming 0.6B and Nemotron 3.5 Transcribe 30B-A4B NVFP4. The 30B worker acquires an exclusive lock and checks for other local inference processes before loading the model. It keeps checking while it runs. If a conflict is detected, it exits and the app retains the recognition checkpoint. Wenyi's managed translation server holds a shared lock until its process exits.
+
+When 30B is used for media recognition with local translation, translation starts after the recognition worker exits. Advanced review uses the 0.6B worker for local audio verification when its review or retranslation also uses a local text model. External inference apps are detected through their process information and are not controlled by Wenyi.
 
 `script/build_local_dmg.sh` prepares the separate Transcribe Python profile after the bundled CPython runtime is in place. Model weights are managed in the user's application support folder and are downloaded on demand.
 

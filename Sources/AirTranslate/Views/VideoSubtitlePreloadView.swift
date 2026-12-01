@@ -175,6 +175,15 @@ struct VideoSubtitlePreloadView: View {
                 }
             }
         }.disabled(model.isConfigurationLocked)
+        if model.input == .nemotronTranscribe {
+            note(AppText.ui("检测到其他本地大模型时，30B 会暂停并保留已识别的字幕。",
+                "30B pauses if another local large model is detected and keeps recognized captions.",
+                "他のローカル大規模モデルを検出すると、30B を一時停止し、認識済みの字幕を保存します。"))
+            if model.defersLocalTranslationUntilRecognitionEnds {
+                note(AppText.ui("先完成语音识别，再加载本地翻译模型。", "Local translation starts after audio recognition finishes.",
+                    "音声認識が完了してからローカル翻訳を開始します。"))
+            }
+        }
         note(model.input.audioEngine.managedNemotronModel != nil
             ? AppText.ui("Nemotron 在本机识别音轨，需先下载模型。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。", "Nemotron recognizes audio on this Mac after its model is downloaded. Caption text and available video title, description, and keywords go to your translation service.", "モデルをダウンロードすると、Nemotron がこの Mac で音声を認識します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。")
             : model.input == .gemini

@@ -86,6 +86,7 @@ actor VideoAudioTranscription {
         } consume: { cue, done, total in
             try await progress(cue, done, total)
         }
+        if engine == .nemotronTranscribe { try await worker?.stopAndWait() }
     }
 
     func reviewEvidence(from file: URL, range: VideoAudioRange, language: LanguageOption,

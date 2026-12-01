@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import Observation
 
@@ -28,6 +29,7 @@ enum ManagedHyMT3 {
 
 enum ManagedTranslationError: LocalizedError {
     case downloadRequired, runtimeUnavailable, launchFailed
+    case nemotronTranscribeActive, modelLockUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -37,8 +39,50 @@ enum ManagedTranslationError: LocalizedError {
             AppText.ui("应用缺少模型下载组件。", "The app is missing its model download component.", "モデルのダウンロード用コンポーネントがありません。")
         case .launchFailed:
             AppText.ui("Hy-MT3-7B 无法启动。请检查可用内存。", "Hy-MT3-7B could not start. Check available memory.", "Hy-MT3-7B を起動できませんでした。空きメモリを確認してください。")
+        case .nemotronTranscribeActive:
+            AppText.ui("Nemotron 30B 正在运行。请停止识别或复听，再重试本地翻译。", "Nemotron 30B is running. Stop transcription or audio review, then retry local translation.", "Nemotron 30B を実行中です。文字起こしまたは聞き直しを停止してからローカル翻訳を再試行してください。")
+        case .modelLockUnavailable:
+            AppText.ui("无法检查本地模型是否可以同时运行。请检查闻译模型目录的权限后重试。", "The local model lock is unavailable. Check permissions on the Wenyi model directory and try again.", "ローカルモデルのロックを利用できません。聞訳のモデルフォルダのアクセス権を確認してから再試行してください。")
         }
     }
+}
+
+/// Keep a shared lock until the managed worker exits. The 30B bridge uses an
+/// exclusive lock on this same path, including across app instances.
+private final class ManagedTranslationModelLock: @unchecked Sendable {
+    private let mutex = NSLock()
+    private var descriptor: Int32
+
+    init() throws {
+        let directory = ManagedASRRuntime.data
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            throw ManagedTranslationError.modelLockUnavailable
+        }
+        let file = directory.appendingPathComponent(".nemotron-30b.lock")
+        let fd = file.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+        }
+        guard fd >= 0 else { throw ManagedTranslationError.modelLockUnavailable }
+        guard flock(fd, LOCK_SH | LOCK_NB) == 0 else {
+            let failure = errno
+            _ = Darwin.close(fd)
+            throw failure == EWOULDBLOCK ? ManagedTranslationError.nemotronTranscribeActive : .modelLockUnavailable
+        }
+        descriptor = fd
+    }
+
+    func release() {
+        mutex.withLock {
+            guard descriptor >= 0 else { return }
+            _ = Darwin.close(descriptor)
+            descriptor = -1
+        }
+    }
+
+    deinit { release() }
 }
 
 @MainActor @Observable
@@ -165,7 +209,14 @@ actor ManagedTranslationRuntime {
                 "-m", ManagedHyMT3.weight(in: directory).path, "-a", ManagedHyMT3.modelID,
                 "-c", "8192", "-np", "1", "-t", "8", "--fit", "off", "--no-webui"] +
                 (gpu ? ["-ngl", "all"] : ["--device", "none", "-ngl", "0", "--no-kv-offload", "--no-op-offload"])
-            try process.run()
+            let modelLock = try ManagedTranslationModelLock()
+            process.terminationHandler = { _ in modelLock.release() }
+            do {
+                try process.run()
+            } catch {
+                modelLock.release()
+                throw error
+            }
             let observer = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                                   object: nil, queue: nil) { _ in
                 if process.isRunning { process.terminate() }

@@ -111,6 +111,12 @@ enum VideoSubtitleTranslator: RawRepresentable, CaseIterable, Hashable, Identifi
     case localServer(MediaLocalServiceModel)
 
     static let allCases: [Self] = [.index, .openAI, .cloudflare, .hyMT3]
+    var usesLocalModel: Bool {
+        switch self {
+        case .hyMT3, .localServer: true
+        case .index, .openAI, .cloudflare: false
+        }
+    }
     init?(rawValue: String) {
         if let builtIn = Self.allCases.first(where: { $0.rawValue == rawValue }) { self = builtIn }
         else if let local = MediaLocalServiceModel(reference: rawValue) { self = .localServer(local) }
@@ -152,6 +158,13 @@ enum VideoSubtitleTranslator: RawRepresentable, CaseIterable, Hashable, Identifi
 enum VideoAdvancedReviewer: RawRepresentable, Hashable, Identifiable {
     case astra, index, cloudflare, hyMT3, localServerPending
     case localServer(MediaLocalServiceModel)
+
+    var usesLocalModel: Bool {
+        switch self {
+        case .hyMT3, .localServerPending, .localServer: true
+        case .astra, .index, .cloudflare: false
+        }
+    }
 
     init?(rawValue: String) {
         switch rawValue {
@@ -881,6 +894,7 @@ final class VideoSubtitlePreloadStore {
         error = nil; isPreparing = true
         if !hasMatchingDocument { progress = 0; activeCue = nil; document = nil }
         let source = sourceLanguage, target = targetLanguage, provider = translator, selectedInput = input
+        let deferTranslation = defersLocalTranslationUntilRecognitionEnds
         let inputKey = selectedInput == .imported ? "import:" + importedHash : selectedInput.rawValue
         let providerKey = translationCacheProvider
         let importedCues = imported
@@ -934,8 +948,10 @@ final class VideoSubtitlePreloadStore {
                         throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 Gemini。", "Configure Gemini in Settings → API Keys first.", "先に「設定 → API キー」で Gemini を設定してください。"))
                     }
                     // Finish a cached phrase whose recognition succeeded but translation was interrupted.
-                    try await translatePending(source: source, target: target, provider: provider, token: token,
-                                               retryingSavedCaptions: saved != nil)
+                    if !deferTranslation {
+                        try await translatePending(source: source, target: target, provider: provider, token: token,
+                                                   retryingSavedCaptions: saved != nil)
+                    }
                     statusText = MediaLocalizedText("正在获取视频音轨…已有字幕可先播放。", "Fetching video audio… Ready captions can already be played.", "動画の音声を取得中…準備済みの字幕は再生できます。")
                     let result = try await VideoMediaTools.shared.audio(for: video, directory: folder)
                     preparedAudio = result.url
@@ -963,16 +979,24 @@ final class VideoSubtitlePreloadStore {
                         self.document?.updatedAt = Date()
                         // Persist recognition before translating: a failed translation must not resend audio.
                         if let document = self.document { try await self.cache.save(document) }
-                        self.statusText = MediaLocalizedText("识别音轨 \(done) / \(total)，正在准备本段译文…", "Audio recognition \(done) / \(total). Translating this phrase…", "音声認識 \(done) / \(total)。この区間を翻訳中…")
-                        if cue != nil, let index = self.document?.cues.indices.last {
-                            try await self.translateCue(at: index, source: source, target: target, provider: provider, token: token)
-                        }
                         self.progress = Double(done) / Double(max(1, total))
-                        self.statusText = MediaLocalizedText("正在准备后续字幕（\(done) / \(total)），已有字幕可先播放。", "Preparing remaining captions (\(done) / \(total)). Ready captions can already be played.", "残りの字幕を準備中（\(done) / \(total)）。準備済みの字幕は再生できます。")
+                        if deferTranslation {
+                            self.statusText = MediaLocalizedText("正在识别音轨（\(done) / \(total)）。识别结束后开始本地翻译。", "Recognizing audio (\(done) / \(total)). Local translation will follow.", "音声を認識中（\(done) / \(total)）。認識完了後にローカル翻訳を開始します。")
+                        } else {
+                            self.statusText = MediaLocalizedText("识别音轨 \(done) / \(total)，正在准备本段译文…", "Audio recognition \(done) / \(total). Translating this phrase…", "音声認識 \(done) / \(total)。この区間を翻訳中…")
+                            if cue != nil, let index = self.document?.cues.indices.last {
+                                try await self.translateCue(at: index, source: source, target: target, provider: provider, token: token)
+                            }
+                            self.statusText = MediaLocalizedText("正在准备后续字幕（\(done) / \(total)），已有字幕可先播放。", "Preparing remaining captions (\(done) / \(total)). Ready captions can already be played.", "残りの字幕を準備中（\(done) / \(total)）。準備済みの字幕は再生できます。")
+                        }
                         self.refreshCue()
                     }
                     guard self.document?.cues.isEmpty == false else {
                         throw VideoPreloadProblem(message: AppText.ui("音轨中未识别到可用语音。", "No usable speech was recognized in the audio.", "音声から認識できる発話が見つかりませんでした。"))
+                    }
+                    if deferTranslation {
+                        try await translatePending(source: source, target: target, provider: provider, token: token,
+                                                   retryingSavedCaptions: saved != nil)
                     }
                     finishedNewPreparation = try await finishCaptionPreparation()
                     return
@@ -1010,6 +1034,10 @@ final class VideoSubtitlePreloadStore {
                 if let document { try? await cache.save(document) }
                 guard generation == token else { return }
                 if Task.isCancelled || error is CancellationError { statusText = MediaLocalizedText("已停止准备，已完成的字幕保留在本机。", "Preparation stopped. Completed captions remain cached.", "準備を停止しました。完了した字幕はキャッシュに保存されています。") }
+                else if let pause = error as? NemotronModelPause {
+                    self.error = pause.localizedDescription
+                    statusText = MediaLocalizedText("本地识别已暂停，已保存进度。", "Local recognition paused. Progress is saved.", "ローカル音声認識を一時停止しました。進捗を保存しました。")
+                }
                 else {
                     self.error = Self.message(for: error)
                     statusText = MediaLocalizedText("准备未完成；可重试，已完成的译文会复用。", "Preparation is incomplete. Retry to reuse completed translations.", "準備は未完了です。再試行時には完了済みの翻訳を再利用します。")
@@ -1301,8 +1329,14 @@ final class VideoSubtitlePreloadStore {
         }
     }
 
+    var defersLocalTranslationUntilRecognitionEnds: Bool {
+        input == .nemotronTranscribe && sourceLanguage != targetLanguage && translator.usesLocalModel
+    }
+
     var localReviewModel: ManagedNemotronModel {
-        input.audioEngine.managedNemotronModel ?? .streaming
+        guard input == .nemotronTranscribe, !advancedReviewer.usesLocalModel,
+              !defersLocalTranslationUntilRecognitionEnds else { return .streaming }
+        return .transcribe
     }
 
     var localReviewAudioAvailable: Bool {

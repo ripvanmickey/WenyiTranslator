@@ -10,12 +10,15 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 
 OUTPUT = sys.stdout
+OUTPUT_LOCK = threading.Lock()
 
 def emit(value):
-    OUTPUT.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + '\n')
-    OUTPUT.flush()
+    with OUTPUT_LOCK:
+        OUTPUT.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + '\n')
+        OUTPUT.flush()
 
 def recognize_transcribe(model, audio, language, word_timestamps):
     if audio.size < model.config.processor_config.hop_length:
@@ -51,6 +54,27 @@ def main():
     parser.add_argument('--engine', choices=('nemotron', 'nemotronTranscribe'), default='nemotron')
     args = parser.parse_args()
     root = Path(args.runtime).resolve()
+    if args.engine == 'nemotronTranscribe':
+        from NemotronModelGuard import LocalModelCheckFailed, LocalModelConflict, error_reply, exclusive_30b
+
+        def stop_for_conflict(error):
+            try:
+                emit(error_reply(error))
+            finally:
+                # This worker can be inside a native inference call. Stop
+                # its own process to release MLX memory and the lock.
+                os._exit(1)
+
+        try:
+            with exclusive_30b(root, stop_for_conflict) as check:
+                run_worker(args, root, check)
+        except (LocalModelConflict, LocalModelCheckFailed) as error:
+            emit(error_reply(error))
+            sys.exit(1)
+    else:
+        run_worker(args, root)
+
+def run_worker(args, root, check=None):
     scratch = Path(args.scratch_root).resolve(strict=True)
     # Never download models or inherit authentication in this local-only worker.
     os.environ['HF_HUB_OFFLINE'] = '1'
@@ -74,8 +98,12 @@ def main():
             language = normalize_asr_language(args.language, known if known else None)
             if known and language not in known:
                 raise RuntimeError('This language is not supported by the Nemotron model')
+    if check is not None:
+        check()
     emit({'type': 'ready'})
     for line in sys.stdin:
+        if check is not None:
+            check()
         if len(line) > 16384:
             raise RuntimeError('Request is too large')
         request = json.loads(line)
@@ -101,6 +129,8 @@ def main():
                     for sentence in getattr(result, 'sentences', ())
                     for token in sentence.tokens
                 ] if word_timestamps else []
+        if check is not None:
+            check()
         emit({'type': 'text', 'id': request['id'], 'text': text, 'words': words})
 
 if __name__ == '__main__':

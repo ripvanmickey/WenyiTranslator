@@ -4,6 +4,24 @@ import Darwin
 import Foundation
 import AirTranslateCore
 
+enum NemotronModelPause: LocalizedError {
+    case conflict(String)
+    case inspectionUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case let .conflict(model):
+            AppText.ui("Nemotron 30B 已暂停。检测到 \(model) 正在运行。请卸载该模型后继续。",
+                       "Nemotron 30B paused because \(model) is running. Unload it to continue.",
+                       "\(model) の実行を検出したため、Nemotron 30B を一時停止しました。モデルをアンロードしてから再開してください。")
+        case .inspectionUnavailable:
+            AppText.ui("Nemotron 30B 已暂停，无法确认本机大模型运行状态。请重试。",
+                       "Nemotron 30B paused because local model activity could not be checked. Try again.",
+                       "ローカルモデルの実行状態を確認できないため、Nemotron 30B を一時停止しました。再試行してください。")
+        }
+    }
+}
+
 /// A private local worker per preload job: no microphone capture, live queue
 /// dropping, credentials, or network requests. Load weights once, then await each
 /// phrase and its consumer before advancing the original media timeline.
@@ -19,6 +37,7 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
         let text: String?
         let words: [VideoSubtitleWord]?
         let message: String?
+        let code: String?
     }
 
     static func validate(resources: URL = ManagedASRRuntime.resources, modelData: URL = ManagedASRRuntime.data,
@@ -59,6 +78,20 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
         try? input.fileHandleForWriting.close()
         try? output.fileHandleForReading.close()
     }
+
+    func stopAndWait() async throws {
+        stop()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while process.isRunning {
+            guard ContinuousClock.now < deadline else {
+                throw VideoPreloadProblem(message: AppText.ui(
+                    "Nemotron 30B 尚未退出，已暂停本地翻译。请稍后继续。",
+                    "Nemotron 30B is still exiting. Local translation is paused. Resume once it has stopped.",
+                    "Nemotron 30B の終了を待っています。ローカル翻訳は一時停止中です。終了後に再開してください。"))
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
     deinit { stop() }
 
     func transcribe(_ asset: AVAsset, range: VideoAudioRange, index: Int, directory: URL,
@@ -71,7 +104,16 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         var request = try JSONSerialization.data(withJSONObject: ["id": index, "file": file.path, "word_timestamps": wordTimestamps])
         request.append(0x0A)
-        try input.fileHandleForWriting.write(contentsOf: request)
+        do {
+            try input.fileHandleForWriting.write(contentsOf: request)
+        } catch {
+            if model == .transcribe {
+                do { _ = try await readReply(timeout: 0.2) }
+                catch let pause as NemotronModelPause { throw pause }
+                catch { /* The pipe's write error still applies. */ }
+            }
+            throw error
+        }
         let reply = try await readReply(timeout: 120)
         guard reply.type == "text", reply.id == index, let text = reply.text else { throw VideoSubtitleError.invalidAudio }
         return .init(text: text, words: reply.words ?? [])
@@ -86,6 +128,12 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
                 buffer.removeSubrange(...newline)
                 let reply = try JSONDecoder().decode(Reply.self, from: line)
                 if reply.type == "error" {
+                    if reply.code == "local_model_conflict", let modelName = reply.message {
+                        throw NemotronModelPause.conflict(modelName)
+                    }
+                    if reply.code == "local_model_check_failed" {
+                        throw NemotronModelPause.inspectionUnavailable
+                    }
                     throw VideoPreloadProblem(message: AppText.ui("Nemotron 本地识别失败：", "Nemotron local recognition failed: ", "Nemotron ローカル認識に失敗しました：") + (reply.message ?? ""))
                 }
                 return reply

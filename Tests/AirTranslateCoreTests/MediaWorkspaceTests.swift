@@ -738,10 +738,55 @@ struct MediaWorkspaceTests {
         #expect(model.input.requiresAudioRecognition)
         #expect(model.input.supportsReview(.advanced))
         #expect(model.input.audioEngine.managedNemotronModel == .transcribe)
+        #expect(model.canPrepare)
+        #expect(!model.defersLocalTranslationUntilRecognitionEnds)
+        model.selectedReviewModel = .index
         #expect(model.localReviewModel == .transcribe)
+        model.selectedReviewModel = .hyMT3
+        #expect(model.localReviewModel == .streaming)
+        model.selectedReviewModel = .index
+        model.translator = .hyMT3
+        #expect(model.defersLocalTranslationUntilRecognitionEnds)
+        #expect(model.localReviewModel == .streaming)
         #expect(!model.showsOpenAIConfiguration)
         model.translator = .openAI
         #expect(model.showsOpenAIConfiguration)
+    }
+
+    @Test func nemotronTranscribePresentsWorkerConflictAsPaused() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let resources = folder.appendingPathComponent("Resources")
+        let data = folder.appendingPathComponent("Data")
+        let python = resources.appendingPathComponent("ASRRuntime/bin/python3.12")
+        for file in [
+            python,
+            resources.appendingPathComponent("ASRRuntime/packages/transcribe/.requirements"),
+            resources.appendingPathComponent("NemotronFileBridge.py"),
+            data.appendingPathComponent("models/nemotronTranscribe/ready.json"),
+            data.appendingPathComponent("models/nemotronTranscribe/files/config.json"),
+            data.appendingPathComponent("models/vad/ready.json"),
+            data.appendingPathComponent("models/vad/files/config.json")
+        ] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        let stub = """
+        #!/bin/sh
+        printf '%s\n' '{"type":"error","code":"local_model_conflict","message":"llama-server"}'
+        exit 1
+        """
+        try stub.write(to: python, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: python.path)
+        let worker = try NemotronVideoRecognizer(resources: resources, modelData: data, language: .english,
+                                                  directory: folder, model: .transcribe)
+        defer { worker.stop() }
+        do {
+            try await worker.start()
+            Issue.record("The worker started despite the model conflict")
+        } catch NemotronModelPause.conflict(let modelName) {
+            #expect(modelName == "llama-server")
+        }
     }
 
     @Test func mediaModelMenusShowOnlyConfiguredOnlineAndInstalledManagedModels() throws {
