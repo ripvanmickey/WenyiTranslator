@@ -285,6 +285,7 @@ final class VideoSubtitlePreloadStore {
     private(set) var runningSourceReviewMode: VideoSubtitleReviewMode?
     var isReviewingSource: Bool { runningSourceReviewMode != nil }
     private var reviewRestartPending = false
+    private var sourceReviewScanCount: Int?
     private var sourceReviewTimer: SourceReviewTimer?
 
     private struct SourceReviewTimer {
@@ -662,6 +663,11 @@ final class VideoSubtitlePreloadStore {
         let checkpoint = document.reviewCheckpoint(for: mode, reviewerID: reviewIdentity(for: mode))
         let reviewed = reviewRestartPending ? 0 : (checkpoint?.nextCue ?? 0)
         if isReviewingSource {
+            if let scanned = sourceReviewScanCount {
+                return AppText.ui("正在初筛全片字幕（\(scanned) / \(count) 段）…",
+                    "Screening the full video (\(scanned) / \(count) captions)…",
+                    "全編を一次確認中（字幕 \(scanned) / \(count) 件）…")
+            }
             if mode == .advanced {
                 return AppText.ui("正在审查原文和译文（\(reviewed) / \(count) 段）…",
                     "Reviewing source and translation (\(reviewed) / \(count) captions)…",
@@ -1029,6 +1035,14 @@ final class VideoSubtitlePreloadStore {
         case let .localServer(local): localServiceModels.contains(local) ? .local(local.configuration) : .unavailable(local.title)
         case .localServerPending: .unavailable(selectedReviewer.title)
         }
+        let useScreening: Bool
+        if mode == .advanced, source.id != target.id,
+           case let .local(localReviewer) = reviewer, localReviewer.isQwenChatModel,
+           case let .local(localTranslator) = model, localTranslator.activeModelID.localizedCaseInsensitiveContains("hy-mt3") {
+            useScreening = true
+        } else {
+            useScreening = false
+        }
         if mode == .advanced && selectedReviewer != .astra { ASRModelManager.shared.refresh() }
         let useLocalAudio = mode == .advanced && selectedReviewer != .astra && localReviewAudioAvailable
         let readAdvancedReviewKey = advancedReviewKey
@@ -1036,6 +1050,8 @@ final class VideoSubtitlePreloadStore {
         let token = UUID(); generation = token
         error = nil; runningSourceReviewMode = mode
         reviewRestartPending = restarting
+        let alreadyScreened = original.reviewCheckpoint(for: mode, reviewerID: identity)?.screenedCueIndices != nil
+        sourceReviewScanCount = useScreening && !alreadyScreened ? 0 : nil
         let timer = SourceReviewTimer(previousSeconds: previouslyElapsed)
         sourceReviewTimer = timer
         preparation = Task {
@@ -1049,6 +1065,7 @@ final class VideoSubtitlePreloadStore {
                 if generation == token {
                     reviewRestartPending = false
                     runningSourceReviewMode = nil
+                    sourceReviewScanCount = nil
                     sourceReviewTimer = nil
                     preparation = nil
                 }
@@ -1113,6 +1130,16 @@ final class VideoSubtitlePreloadStore {
                 }
                 try await VideoSubtitleReviewPipeline.run(document: original, mode: mode, recordDiagnostics: mode == .advanced,
                     reviewerID: identity,
+                    screen: useScreening ? { batch in
+                        try checkSelection()
+                        defer {
+                            if self.generation == token, let last = batch.cues.last {
+                                self.sourceReviewScanCount = last.index + 1
+                            }
+                        }
+                        return try await self.reviewService.screenVideoSubtitles(batch, sourceLanguage: source.id,
+                            targetLanguage: target.id, model: model, apiKey: textKey)
+                    } : nil,
                     review: { batch in
                         try checkSelection()
                         if mode == .advanced {
@@ -1139,6 +1166,7 @@ final class VideoSubtitlePreloadStore {
                         guard self.generation == token, self.cacheSelectionKey == selection else { throw CancellationError() }
                         self.document = timed
                         self.reviewRestartPending = false
+                        self.sourceReviewScanCount = nil
                         self.refreshCue()
                     })
             } catch {

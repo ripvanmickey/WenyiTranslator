@@ -11,17 +11,19 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     public let unconfirmedEdits: Int?
     public let diagnostics: [VideoSubtitleReviewDiagnostic]?
     public let reviewerID: String?
+    public let screenedCueIndices: [Int]?
     private(set) var revision: Int?
 
     public init(nextCue: Int, correctedCues: Int, mode: VideoSubtitleReviewMode = .standard,
                 unconfirmedEdits: Int? = nil, diagnostics: [VideoSubtitleReviewDiagnostic]? = nil,
-                reviewerID: String? = nil) {
+                reviewerID: String? = nil, screenedCueIndices: [Int]? = nil) {
         self.nextCue = nextCue
         self.correctedCues = correctedCues
         self.mode = mode
         self.unconfirmedEdits = unconfirmedEdits
         self.diagnostics = diagnostics
         self.reviewerID = reviewerID
+        self.screenedCueIndices = screenedCueIndices
         revision = Self.revision(for: mode)
     }
 
@@ -86,6 +88,34 @@ public struct VideoSubtitleTranslationContext: Encodable, Sendable {
     let following: [String]
     let interpretations: [Interpretation]
     let translationCorrections: [TranslationCorrection]?
+}
+
+public struct VideoSubtitleScreeningBatch: Encodable, Sendable {
+    public struct Cue: Encodable, Sendable {
+        public let index: Int
+        public let source: String
+        public let translation: String
+    }
+
+    public let videoTitle: String
+    public let cues: [Cue]
+    fileprivate let range: Range<Int>
+
+    private enum CodingKeys: String, CodingKey { case videoTitle, cues }
+
+    fileprivate init(cues: [VideoSubtitleCue], at start: Int, title: String) {
+        videoTitle = title
+        var entries: [Cue] = []
+        var textBytes = title.utf8.count
+        for index in start..<min(start + 12, cues.count) {
+            let cue = cues[index]
+            textBytes += cue.source.utf8.count + cue.translation.utf8.count
+            if !entries.isEmpty, textBytes > 3_200 { break }
+            entries.append(.init(index: index, source: cue.source, translation: cue.translation))
+        }
+        self.cues = entries
+        range = start..<(start + entries.count)
+    }
 }
 
 public struct VideoSubtitleReviewBatch: Encodable, Sendable {
@@ -157,7 +187,8 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
     fileprivate let targets: Range<Int>
     private static let maximumTranslationContext = 1_200
 
-    fileprivate init(cues: [VideoSubtitleCue], at start: Int, title: String, mode: VideoSubtitleReviewMode) {
+    fileprivate init(cues: [VideoSubtitleCue], at start: Int, title: String, mode: VideoSubtitleReviewMode,
+                     selectedCues: Set<Int>? = nil) {
         self.mode = mode
         videoTitle = title
         relistening = nil
@@ -173,9 +204,10 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
             let reviewTranslation = !translation.isEmpty && translation.count <= Self.maximumTranslationContext ? translation : nil
             let span = source.startIndex..<source.prefix(600).endIndex
             let ranges = mode == .advanced ? VideoSubtitleTimeline.sentenceRanges(in: source) : [span]
+            let editable = targets.contains(cueIndex) && selectedCues?.contains(cueIndex) != false
             for (offset, range) in ranges.enumerated() {
                 lines.append(Line(index: mode == .advanced ? lines.count : cueIndex,
-                                  text: String(source[range]), editable: targets.contains(cueIndex),
+                                  text: String(source[range]), editable: editable,
                                   bilingualCueIndex: mode == .advanced ? cueIndex : nil,
                                   translation: mode == .advanced && offset == 0 ? reviewTranslation : nil,
                                   cueIndex: cueIndex, range: range))
@@ -486,23 +518,45 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
 
     private func likelyMissedTerm(in cues: [VideoSubtitleCue], excluding: Set<Int>) -> Line? {
         lines.first { line in
-            guard line.editable, !excluding.contains(line.cueIndex) else { return false }
-            let cue = cues[line.cueIndex]
-            guard cue.speechWords?.isEmpty != false, cue.end - cue.start <= 15 else { return false }
-            let subject = VideoSubtitleTimeline.timingLexical(line.text)
-            // A list with several dense chunks in an unaligned cue can conceal a legitimate homophone.
-            if subject.count >= 32, line.text.filter({ ",，、".contains($0) }).count >= 4 { return true }
-            guard (10...55).contains(subject.count), cue.end - cue.start <= 6,
-                  cues.indices.contains(line.cueIndex + 1) else { return false }
-            let next = cues[line.cueIndex + 1]
-            guard next.start >= cue.end - 0.05, next.start - cue.end <= 1.5 else { return false }
-            let echo = VideoSubtitleTimeline.timingLexical(next.source)
-            guard subject != echo else { return false }
-            let chars = Array(subject)
-            let anchors = (0...(chars.count - 3)).filter { echo.contains(String(chars[$0..<($0 + 3)])) }
-            guard let first = anchors.first, let last = anchors.last, last - first >= 5 else { return false }
-            return String(chars[first..<(first + 3)]) != String(chars[last..<(last + 3)])
+            line.editable && !excluding.contains(line.cueIndex)
+                && Self.isLikelyMissedTerm(line.text, cueIndex: line.cueIndex, cues: cues)
         }
+    }
+
+    fileprivate static func screeningSuspicions(in cues: [VideoSubtitleCue], title: String) -> Set<Int> {
+        let mentionsBMW = title.localizedCaseInsensitiveContains("BMW")
+        return Set(cues.indices.filter { index in
+            let cue = cues[index]
+            if cue.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+            let sourceNumbers = numbers(in: cue.source.precomposedStringWithCompatibilityMapping)
+            let targetNumbers = numbers(in: cue.translation.precomposedStringWithCompatibilityMapping)
+            if sourceNumbers != targetNumbers { return true }
+            if mentionsBMW {
+                let source = cue.source.uppercased()
+                if !termMatches("BM", in: source).isEmpty || !termMatches("BF", in: source).isEmpty { return true }
+            }
+            return VideoSubtitleTimeline.sentenceRanges(in: cue.source).contains { range in
+                isLikelyMissedTerm(String(cue.source[range]), cueIndex: index, cues: cues)
+            }
+        })
+    }
+
+    private static func isLikelyMissedTerm(_ text: String, cueIndex: Int, cues: [VideoSubtitleCue]) -> Bool {
+        let cue = cues[cueIndex]
+        guard cue.speechWords?.isEmpty != false, cue.end - cue.start <= 15 else { return false }
+        let subject = VideoSubtitleTimeline.timingLexical(text)
+        // A list with several dense chunks in an unaligned cue can conceal a legitimate homophone.
+        if subject.count >= 32, text.filter({ ",，、".contains($0) }).count >= 4 { return true }
+        guard (10...55).contains(subject.count), cue.end - cue.start <= 6,
+              cues.indices.contains(cueIndex + 1) else { return false }
+        let next = cues[cueIndex + 1]
+        guard next.start >= cue.end - 0.05, next.start - cue.end <= 1.5 else { return false }
+        let echo = VideoSubtitleTimeline.timingLexical(next.source)
+        guard subject != echo else { return false }
+        let chars = Array(subject)
+        let anchors = (0...(chars.count - 3)).filter { echo.contains(String(chars[$0..<($0 + 3)])) }
+        guard let first = anchors.first, let last = anchors.last, last - first >= 5 else { return false }
+        return String(chars[first..<(first + 3)]) != String(chars[last..<(last + 3)])
     }
 
     private func audioRefinedPatch(_ proposal: Response.Edit, line: Line, cue: VideoSubtitleCue,
@@ -744,6 +798,7 @@ public enum VideoSubtitleReviewPipeline {
         isolation: isolated (any Actor)? = #isolation,
         recordDiagnostics: Bool = false,
         reviewerID: String? = nil,
+        screen: ((VideoSubtitleScreeningBatch) async throws -> [Int])? = nil,
         review: (VideoSubtitleReviewBatch) async throws -> String,
         retryMalformedReview: ((VideoSubtitleReviewBatch) async throws -> String)? = nil,
         audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)? = nil,
@@ -759,6 +814,7 @@ public enum VideoSubtitleReviewPipeline {
         var start = checkpoint?.nextCue ?? 0
         var corrected = checkpoint?.correctedCues ?? 0
         var unconfirmed = checkpoint?.unconfirmedEdits ?? 0
+        var screenedCueIndices = checkpoint?.screenedCueIndices
         let report = mode == .advanced ? diagnostic : nil
         var savedDiagnostics: [VideoSubtitleReviewDiagnostic]? = mode == .advanced && recordDiagnostics
             ? checkpoint?.diagnostics ?? [] : nil
@@ -768,9 +824,51 @@ public enum VideoSubtitleReviewPipeline {
             throw VideoSubtitleReviewError.invalidResult
         }
 
+        func saveCheckpoint() async throws {
+            document.reviewProgress = .init(nextCue: start, correctedCues: corrected, mode: mode,
+                unconfirmedEdits: unconfirmed > 0 ? unconfirmed : nil, diagnostics: savedDiagnostics,
+                reviewerID: reviewerID, screenedCueIndices: screenedCueIndices)
+            document.updatedAt = Date()
+            try await commit(document)
+        }
+
+        if mode == .advanced, let screen, screenedCueIndices == nil, start < document.cues.count {
+            var selected = VideoSubtitleReviewBatch.screeningSuspicions(in: document.cues, title: title)
+            var cursor = 0
+            while cursor < document.cues.count {
+                try Task.checkCancellation()
+                let batch = VideoSubtitleScreeningBatch(cues: document.cues, at: cursor, title: title)
+                do {
+                    let indices = try await screen(batch)
+                    try Task.checkCancellation()
+                    guard indices.allSatisfy(batch.range.contains) else { throw VideoSubtitleReviewError.invalidReviewResponse }
+                    selected.formUnion(indices)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    // An unusable scan leaves this range eligible for deep review.
+                    selected.formUnion(batch.range)
+                }
+                cursor = batch.range.upperBound
+            }
+            screenedCueIndices = selected.sorted()
+            try await saveCheckpoint()
+        }
+
+        let selectedCues = mode == .advanced ? screenedCueIndices.map(Set.init) : nil
         while start < document.cues.count {
             try Task.checkCancellation()
-            let batch = VideoSubtitleReviewBatch(cues: document.cues, at: start, title: title, mode: mode)
+            if let selectedCues {
+                guard let next = (start..<document.cues.count).first(where: selectedCues.contains) else {
+                    start = document.cues.count
+                    try await saveCheckpoint()
+                    break
+                }
+                start = next
+            }
+            let batch = VideoSubtitleReviewBatch(cues: document.cues, at: start, title: title, mode: mode,
+                                                selectedCues: selectedCues)
             let response = try await review(batch)
             try Task.checkCancellation()
             var batchDiagnostics: [VideoSubtitleReviewDiagnostic] = []
@@ -815,10 +913,7 @@ public enum VideoSubtitleReviewPipeline {
             savedDiagnostics?.append(contentsOf: batchDiagnostics)
             savedDiagnostics?.append(contentsOf: committed)
             start = batch.targets.upperBound
-            document.reviewProgress = .init(nextCue: start, correctedCues: corrected, mode: mode,
-                unconfirmedEdits: unconfirmed > 0 ? unconfirmed : nil, diagnostics: savedDiagnostics, reviewerID: reviewerID)
-            document.updatedAt = Date()
-            try await commit(document)
+            try await saveCheckpoint()
             if let report { committed.forEach(report) }
         }
     }

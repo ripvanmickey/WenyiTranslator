@@ -903,6 +903,59 @@ struct TranscriptAIServiceTests {
         }
     }
 
+    @Test func subtitleScreeningUsesShortLocalRequestWithIndexedBilingualCues() async throws {
+        let client = service()
+        let cues = [
+            VideoSubtitleCue(id: 10, start: 0, end: 1, source: "今日は試乗です。", translation: "今天来试驾。"),
+            VideoSubtitleCue(id: 20, start: 1, end: 2, source: "少し硬いですね。", translation: "有点软呢。")
+        ]
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "local-test", input: "nemotron", cues: cues, completed: true)
+        let model = TranscriptAIModel.local(.init(baseURL: "http://127.0.0.1:1235/v1", modelID: "hy-mt3-30b-a3b"))
+        let key = "test-local-screening-key"
+        TranscriptAIMock.handler = { request in
+            #expect(request.url?.absoluteString == "http://127.0.0.1:1235/v1/chat/completions")
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)")
+            let body = try requestBody(request)
+            #expect(body["model"] as? String == "hy-mt3-30b-a3b")
+            #expect(body["max_tokens"] as? Int == 256)
+            #expect(body["stream"] as? Bool == false)
+            #expect(body["reasoning_effort"] == nil)
+            #expect(body["chat_template_kwargs"] == nil)
+            let messages = try #require(body["messages"] as? [[String: String]])
+            let prompt = try #require(messages.first?["content"])
+            #expect(prompt.contains("ja-JP"))
+            #expect(prompt.contains("zh-CN"))
+            #expect(prompt.contains("suspectCueIndices"))
+            let content = try #require(messages.last?["content"])
+            let payload = try #require(try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+            #expect(payload["videoTitle"] as? String == "試乗")
+            let pairs = try #require(payload["cues"] as? [[String: Any]])
+            #expect(pairs.compactMap { $0["index"] as? Int } == [0, 1])
+            #expect(pairs.compactMap { $0["source"] as? String } == cues.map(\.source))
+            #expect(pairs.compactMap { $0["translation"] as? String } == cues.map(\.translation))
+            return (200, try completion(#"{"suspectCueIndices":[1]}"#))
+        }
+
+        try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced, screen: { batch in
+            let suspects = try await client.screenVideoSubtitles(batch, sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
+                                                                model: model, apiKey: key)
+            #expect(suspects == [1])
+            await #expect(throws: TranscriptAIError.self) {
+                try await client.screenVideoSubtitles(batch, sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
+                                                      model: .index, apiKey: key)
+            }
+            return suspects
+        }) { _ in
+            #"{"corrections":[]}"#
+        } translate: { _ in
+            Issue.record("Screening candidates alone must not retranslate any captions")
+            return ""
+        } commit: { #expect($0.cues == cues) }
+        #expect(TranscriptAIMock.calls == 1)
+    }
+
     @Test(arguments: [("local-reviewer", false), ("qwen/qwen3.6-35b-a3b", false),
                       ("qwen/qwen3.8-27b", false), ("qwen/qwen3.8-27b", true)])
     func advancedReviewCanUseConfiguredLoopbackWithoutOpenAIKey(modelID: String, rejectsEffort: Bool) async throws {
