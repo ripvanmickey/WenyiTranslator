@@ -740,6 +740,7 @@ struct TranscriptAIServiceTests {
             cues: [cue], completed: true)
         for evidence in ["明太両端 視認性から言って大切です", "他の部品の両端です"] {
             var reviews = 0
+            var clips: [VideoAudioRange] = []
             var corrected: VideoSubtitleDocument?
             var translated: [String] = []
             let accepted = evidence.hasPrefix("明太")
@@ -757,13 +758,16 @@ struct TranscriptAIServiceTests {
                     "evidenceIndex":null,"evidence":"\(evidence)","scope":"term"}]}
                 """
             } audioEvidence: { clip in
-                #expect(clip == .init(start: 5, end: 8))
+                clips.append(clip)
                 return .init(text: evidence, clipRange: clip)
             } translate: { context in
                 translated.append(context.source)
                 return "仪表两端和视野很重要。"
             } commit: { corrected = $0 }
-            #expect(reviews == 2)
+            let original = VideoAudioRange(start: 5, end: 8)
+            let widened = VideoAudioRange(start: 4.75, end: 8.25)
+            #expect(clips == (accepted ? [original] : [original, widened]))
+            #expect(reviews == (accepted ? 2 : 3))
             #expect(corrected?.cues.first?.source == (accepted ? "メーター両端、視認性から言って大切です。" : cue.source))
             #expect(translated.count == (accepted ? 1 : 0))
             #expect(corrected?.reviewCheckpoint(for: .advanced, reviewerID: "hyMT3") != nil)
@@ -818,6 +822,94 @@ struct TranscriptAIServiceTests {
             #expect(updated.cues.first?.end == cue.end)
         }
         #expect(reviews == 1)
+    }
+
+    @Test func automaticRelisteningRetriesWithinTheGapsOnlyWhenTheOriginalIsUnconfirmed() async throws {
+        let before = VideoSubtitleCue(id: 144, start: 663.808, end: 667.072,
+            source: "BMWの場合は、もう皆さんご存知のようにね。", translation: "至于宝马，相信大家都已经知道了。")
+        let target = VideoSubtitleCue(id: 145, start: 667.552, end: 670.112,
+            source: "ブドウのメインは後ろに持ってきますよ。", translation: "葡萄的主要部分放到后面来。")
+        let after = VideoSubtitleCue(id: 146, start: 671.136, end: 673.568,
+            source: "リアにメイン駆動を持っておいて、", translation: "后部保留主驱动，")
+        let correctedSource = "駆動のメインは後ろに持ってきますよ。"
+        let correctedTranslation = "驱动系统主要布置在后方。"
+        let misheard = "久導のメインは後ろに持ってきますよ。"
+        let cases: [(firstHearing: String, secondHearing: String?, tightGaps: Bool, acceptsEdit: Bool)] = [
+            (misheard, correctedSource, false, true),
+            (correctedSource, nil, false, true),
+            (misheard, correctedSource, true, true),
+            (misheard, correctedSource + "駆動。", false, false),
+            (misheard, nil, false, false)
+        ]
+
+        for sample in cases {
+            var preceding = before
+            var following = after
+            if sample.tightGaps {
+                preceding.end = 667.502
+                following.start = 670.162
+            }
+            let original = VideoAudioRange(start: target.start, end: target.end)
+            let widened = sample.tightGaps ? VideoAudioRange(start: preceding.end, end: following.start)
+                : VideoAudioRange(start: 667.302, end: 670.362)
+            let document = VideoSubtitleDocument(videoID: "PiDho-wy0Ls", title: "BMW iX3 試乗レビュー",
+                sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+                cues: [preceding, target, following], completed: true)
+            var clips: [VideoAudioRange] = []
+            var retranslations: [String] = []
+            var updated: VideoSubtitleDocument?
+
+            try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced, recordDiagnostics: true) { _ in
+                #"{"corrections":[]}"#
+            } audioEvidence: { range in
+                clips.append(range)
+                #expect(range.start >= preceding.end)
+                #expect(range.end <= following.start)
+                if range == original { return .init(text: sample.firstHearing, clipRange: range) }
+                guard let heard = sample.secondHearing else { throw URLError(.timedOut) }
+                return .init(text: heard, clipRange: range)
+            } translate: { context in
+                retranslations.append(context.source)
+                return correctedTranslation
+            } commit: { updated = $0 }
+
+            #expect(clips == (sample.firstHearing == correctedSource ? [original] : [original, widened]))
+            #expect(retranslations == (sample.acceptsEdit ? [correctedSource] : []))
+            var expected = target
+            if sample.acceptsEdit {
+                expected.source = correctedSource
+                expected.translation = correctedTranslation
+            }
+            let result = try #require(updated)
+            #expect(result.cues == [preceding, expected, following])
+            #expect(result.reviewProgress?.correctedCues == (sample.acceptsEdit ? 1 : 0))
+            #expect(result.reviewProgress?.unconfirmedEdits == (sample.acceptsEdit ? nil : 1))
+        }
+    }
+
+    @Test func automaticRelisteningDoesNotWidenAWindowPastFifteenSeconds() async throws {
+        let cue = VideoSubtitleCue(id: 12, start: 67.296, end: 82.080,
+            source: "実はこれ、フェンダーのコーナー、メーター上端、視認性から言って、ステアリングの平面化っていうのは大切です。",
+            translation: "翼子板的边角、仪表盘上缘以及可见性都很重要。")
+        let document = VideoSubtitleDocument(videoID: "PiDho-wy0Ls", title: "計器の設計",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron",
+            cues: [cue], completed: true)
+        let original = VideoAudioRange(start: cue.start, end: cue.end)
+        var clips: [VideoAudioRange] = []
+        var updated: VideoSubtitleDocument?
+        try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced) { _ in
+            #"{"corrections":[]}"#
+        } audioEvidence: { range in
+            clips.append(range)
+            return .init(text: "メーカー両端被任性からやって", clipRange: range)
+        } translate: { _ in
+            Issue.record("An unconfirmed term must not be retranslated")
+            return ""
+        } commit: { updated = $0 }
+
+        #expect(clips == [original])
+        #expect(updated?.cues == [cue])
+        #expect(updated?.reviewProgress?.unconfirmedEdits == 1)
     }
 
     @Test func advancedReviewRetriesAContextSupportedTermWithinNeighboringGaps() async throws {

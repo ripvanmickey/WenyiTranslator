@@ -2,7 +2,10 @@
 
 All notable changes to AirTranslate are documented in this file.
 
-## Unreleased
+## 1.16.26 - 2026-12-01
+
+- Advanced media review can retry an unconfirmed automatic audio check once, adding up to 0.25 seconds on either side within the gaps between captions. The existing confirmation checks and the original subtitle timings are preserved.
+- Hy-MT3-7B is available for on-device translation with an on-demand model download. Media review can select Astra, Hy-MT3-7B, or a configured local model independently of the translation model.
 
 - The media caption window can be closed while it waits for a caption. It shows the original when the translation is pending and keeps the previous caption visible through short gaps in speech.
 - Confirming subtitle cache removal during media preparation or review now stops that task before removing its cached data.

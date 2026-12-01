@@ -26,7 +26,7 @@ public struct VideoSubtitleReviewProgress: Codable, Equatable, Sendable {
     }
 
     fileprivate static func revision(for mode: VideoSubtitleReviewMode) -> Int {
-        mode == .advanced ? 8 : 1
+        mode == .advanced ? 9 : 1
     }
 }
 
@@ -311,32 +311,47 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
                 let clip = Self.wordRange(for: suspectRange, source: cue.source, words: Self.alignedWordPositions(for: cue))
                     ?? VideoAudioRange(start: cue.start, end: cue.end)
                 if clip.end - clip.start > 15 { continue }
-                diagnostic?(.init(cueID: cue.id, outcome: .audioRefinementRequested, audioRange: clip))
-                let evidence = try await listen(clip, cueID: cue.id, using: audioEvidence)
-                guard !evidence.text.isEmpty, evidence.text.count <= 4_096 else {
-                    diagnostic?(.init(cueID: cue.id, outcome: .audioUnavailable, audioRange: clip))
-                    break
-                }
-                let audioPatch = { (edit: Response.Edit) in
-                    self.audioRefinedPatch(edit, line: line, cue: cue, suspectRange: suspectRange,
-                                           clip: clip, evidence: evidence)
-                }
                 let neighbor = cues.indices.contains(line.cueIndex + 1) ? cues[line.cueIndex + 1].source : ""
-                let pairedPatch = Self.pairedAudioTerms(line: line, heard: evidence.text, next: neighbor).compactMap(audioPatch).only
-                let verified: Patch?
-                if let pairedPatch {
-                    verified = pairedPatch
-                } else {
-                    let followup = try await review(.init(batch: self, line: line, suspect: suspect, evidence: evidence))
-                    try Task.checkCancellation()
-                    verified = decode(followup)?.corrections.compactMap(audioPatch).only
+                func refine(_ window: VideoAudioRange) async throws -> (patch: Patch?, heard: Bool) {
+                    diagnostic?(.init(cueID: cue.id, outcome: .audioRefinementRequested, audioRange: window))
+                    let evidence = try await listen(window, cueID: cue.id, using: audioEvidence)
+                    guard !evidence.text.isEmpty, evidence.text.count <= 4_096 else {
+                        diagnostic?(.init(cueID: cue.id, outcome: .audioUnavailable, audioRange: window))
+                        return (nil, false)
+                    }
+                    let audioPatch = { (edit: Response.Edit) in
+                        self.audioRefinedPatch(edit, line: line, cue: cue, suspectRange: suspectRange,
+                                               clip: window, evidence: evidence)
+                    }
+                    let verified: Patch?
+                    if let paired = Self.pairedAudioTerms(line: line, heard: evidence.text, next: neighbor).compactMap(audioPatch).only {
+                        verified = paired
+                    } else {
+                        let followup = try await review(.init(batch: self, line: line, suspect: suspect, evidence: evidence))
+                        try Task.checkCancellation()
+                        verified = decode(followup)?.corrections.compactMap(audioPatch).only
+                    }
+                    diagnostic?(.init(cueID: cue.id, outcome: verified == nil ? .audioRejected : .audioAccepted, audioRange: window))
+                    return (verified, true)
+                }
+                var (verified, heard) = try await refine(clip)
+                if verified == nil, clip.start == cue.start, clip.end == cue.end, cue.speechWords?.isEmpty != false,
+                   let widened = Self.gapPaddedClip(cueIndex: line.cueIndex, cues: cues) {
+                    do {
+                        let retry = try await refine(widened)
+                        verified = retry.patch
+                        heard = heard || retry.heard
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // An optional retry failure leaves the original cue and other confirmed edits intact.
+                        try Task.checkCancellation()
+                    }
                 }
                 if let patch = verified {
                     accepted.append(patch)
-                    diagnostic?(.init(cueID: cue.id, outcome: .audioAccepted, audioRange: clip))
-                } else {
+                } else if heard {
                     changes.unconfirmedEdits += 1
-                    diagnostic?(.init(cueID: cue.id, outcome: .audioRejected, audioRange: clip))
                 }
                 break
             }
@@ -600,16 +615,21 @@ public struct VideoSubtitleReviewBatch: Encodable, Sendable {
               candidate.start == cue.start, candidate.end == cue.end,
               cue.speechWords?.isEmpty != false else { return nil }
 
-        // Preserve a little of the phrase boundary when media transcodes have different priming or timing.
-        // Keep the extra audio inside the gaps so an occurrence in the adjacent subtitle never confirms this edit.
+        guard let padded = gapPaddedClip(cueIndex: patch.cueIndex, cues: cues) else { return nil }
+        return .init(original: candidate.original, replacement: candidate.replacement, start: padded.start, end: padded.end)
+    }
+
+    private static func gapPaddedClip(cueIndex: Int, cues: [VideoSubtitleCue]) -> VideoAudioRange? {
+        let cue = cues[cueIndex]
+        // Keep the extra audio inside the gaps before and after the cue.
         let maximumPadding = 0.25
-        let previousEnd = patch.cueIndex > 0 ? cues[patch.cueIndex - 1].end : 0
-        let nextStart = patch.cueIndex + 1 < cues.count ? cues[patch.cueIndex + 1].start : cue.end + maximumPadding
+        let previousEnd = cueIndex > 0 ? cues[cueIndex - 1].end : 0
+        let nextStart = cueIndex + 1 < cues.count ? cues[cueIndex + 1].start : cue.end + maximumPadding
         guard previousEnd.isFinite, nextStart.isFinite else { return nil }
         let start = min(cue.start, max(0, previousEnd, cue.start - maximumPadding))
         let end = max(cue.end, min(nextStart, cue.end + maximumPadding))
         guard (start < cue.start || end > cue.end), end - start <= 15 else { return nil }
-        return .init(original: candidate.original, replacement: candidate.replacement, start: start, end: end)
+        return .init(start: start, end: end)
     }
 
     private static func alignedWordPositions(for cue: VideoSubtitleCue) -> [(offsets: Range<Int>, word: VideoSubtitleWord)] {
