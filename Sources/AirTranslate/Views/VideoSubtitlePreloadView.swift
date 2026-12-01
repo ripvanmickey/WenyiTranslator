@@ -11,12 +11,11 @@ struct VideoSubtitlePreloadView: View {
     @State private var modelConfiguration: ModelConfiguration?
 
     private enum ModelConfiguration: Identifiable {
-        case local, managed, online(CredentialProvider)
+        case local, online(CredentialProvider)
 
         var id: String {
             switch self {
             case .local: "local"
-            case .managed: "managed"
             case let .online(provider): provider.rawValue
             }
         }
@@ -107,8 +106,6 @@ struct VideoSubtitlePreloadView: View {
             switch configuration {
             case .local:
                 LocalTranslationConfigurationSheet(session: session, reviewStore: model)
-            case .managed:
-                modelSettingsSheet(title: ManagedHyMT3.name) { ManagedHyMT3Controls() }
             case let .online(provider):
                 modelSettingsSheet(title: provider.title) {
                     ScrollView { APIKeySettingsView(session: session, onlyProvider: provider) }
@@ -204,8 +201,7 @@ struct VideoSubtitlePreloadView: View {
 
     private var modelConfigurationMenu: some View {
         Menu(AppText.ui("配置", "Configure", "設定")) {
-            Button(AppText.ui("本地服务…", "Local server…", "ローカルサーバー…")) { modelConfiguration = .local }
-            Button(ManagedHyMT3.name + "…") { modelConfiguration = .managed }
+            Button(AppText.ui("本地模型…", "Local models…", "ローカルモデル…")) { modelConfiguration = .local }
             Divider()
             ForEach([CredentialProvider.openAI, .cloudflare, .indexOnline]) { provider in
                 Button(provider.title + "…") { modelConfiguration = .online(provider) }

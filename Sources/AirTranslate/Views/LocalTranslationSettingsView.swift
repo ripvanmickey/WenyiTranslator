@@ -279,10 +279,10 @@ struct LocalTranslationConfigurationSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(reviewStore == nil
                      ? AppText.ui("配置本地模型翻译", "Configure Local Model Translation", "ローカルモデル翻訳の設定")
-                     : AppText.ui("配置本地服务", "Configure Local Server", "ローカルサーバーの設定")).font(.title2.bold())
+                     : AppText.ui("配置本地模型", "Configure Local Models", "ローカルモデルの設定")).font(.title2.bold())
                 Text(reviewStore == nil
                      ? AppText.ui("选定的本地引擎识别语音，本机服务负责翻译。配置和密钥更改在点击「保存配置」后生效。", "The selected engine recognizes speech, and the local server translates it. Save the configuration to apply your changes.", "選択したエンジンで音声を認識し、ローカルサービスで翻訳します。「設定を保存」で変更を適用します。")
-                     : AppText.ui("保存的模型可用于媒体翻译和高级审查。", "Saved models are available for media translation and advanced review.", "保存したモデルはメディア翻訳と詳細確認で選択できます。"))
+                     : AppText.ui("已配置的服务模型和已下载的模型可用于媒体翻译和高级审查。", "Configured server models and downloaded models are available for media translation and advanced review.", "設定したサーバーモデルとダウンロード済みのモデルは、メディア翻訳と詳細確認で選択できます。"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if reviewStore == nil {
@@ -341,11 +341,22 @@ struct LocalTranslationConfigurationSheet: View {
             }.disabled(locked)
             }
             if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            if reviewStore != nil {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(AppText.ui("可下载模型", "Downloadable Models", "ダウンロード可能なモデル")).font(.headline)
+                    ManagedHyMT3Controls()
+                }
+            }
             Divider()
             HStack {
                 Button(AppText.ui("取消", "Cancel", "キャンセル")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(AppText.ui("保存配置", "Save Configuration", "設定を保存"), action: save).keyboardShortcut(.defaultAction).disabled(locked)
+                Button(reviewStore == nil
+                       ? AppText.ui("保存配置", "Save Configuration", "設定を保存")
+                       : AppText.ui("保存服务配置", "Save Server Configuration", "サーバー設定を保存"),
+                       action: save)
+                    .keyboardShortcut(.defaultAction).disabled(locked)
             }
         }
         .padding(24).frame(width: 560)
