@@ -95,14 +95,16 @@ final class NemotronVideoRecognizer: @unchecked Sendable {
     deinit { stop() }
 
     func transcribe(_ asset: AVAsset, range: VideoAudioRange, index: Int, directory: URL,
-                    wordTimestamps: Bool = true) async throws -> VideoAudioRecognition {
+                    wordTimestamps: Bool = true, prompt: String? = nil) async throws -> VideoAudioRecognition {
         let file = directory.appendingPathComponent("nemotron-\(UUID().uuidString).f32")
         defer { try? FileManager.default.removeItem(at: file) }
         let pcm = try await Self.readPCM(asset, range: range)
         guard !pcm.isEmpty else { return .init(text: "") }
         try pcm.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        var request = try JSONSerialization.data(withJSONObject: ["id": index, "file": file.path, "word_timestamps": wordTimestamps])
+        var fields: [String: Any] = ["id": index, "file": file.path, "word_timestamps": wordTimestamps]
+        if let prompt { fields["prompt"] = prompt }
+        var request = try JSONSerialization.data(withJSONObject: fields)
         request.append(0x0A)
         do {
             try input.fileHandleForWriting.write(contentsOf: request)

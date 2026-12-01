@@ -20,10 +20,12 @@ def emit(value):
         OUTPUT.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + '\n')
         OUTPUT.flush()
 
-def recognize_transcribe(model, audio, language, word_timestamps):
+def recognize_transcribe(model, audio, language, word_timestamps, prompt=None):
     if audio.size < model.config.processor_config.hop_length:
         return '', []
     options = dict(task='asr', language=language, max_tokens=512, verbose=False)
+    if prompt:
+        options['prompt'] = prompt
     try:
         result = model.generate(audio, word_timestamps=word_timestamps, **options)
     except ValueError as error:
@@ -120,7 +122,8 @@ def run_worker(args, root, check=None):
             audio = mx.array(samples)
             word_timestamps = request.get('word_timestamps', True)
             if transcribe:
-                text, words = recognize_transcribe(model, audio, language, word_timestamps)
+                text, words = recognize_transcribe(model, audio, language, word_timestamps,
+                                                   prompt=request.get('prompt'))
             else:
                 result = model.generate(audio, language=language, verbose=False)
                 text = result.text.strip()

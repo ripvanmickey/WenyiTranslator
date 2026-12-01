@@ -49,6 +49,8 @@ swift build -c release
 
 The media caption source menu offers Nemotron 3.5 Streaming 0.6B and Nemotron 3.5 Transcribe 30B-A4B NVFP4. The 30B worker acquires an exclusive lock and checks for other local inference processes before loading the model. It keeps checking while it runs. If a conflict is detected, it exits and the app retains the recognition checkpoint. Wenyi's managed translation server holds a shared lock until its process exits.
 
+During initial 30B transcription, the prompt includes the selected source language and the available video title for topic and spelling reference. Audio verification during advanced review omits the video title.
+
 When 30B is used for media recognition with local translation, translation starts after the recognition worker exits. Advanced review uses the 0.6B worker for local audio verification when its review or retranslation also uses a local text model. External inference apps are detected through their process information and are not controlled by Wenyi.
 
 `script/build_local_dmg.sh` prepares the separate Transcribe Python profile after the bundled CPython runtime is in place. Model weights are managed in the user's application support folder and are downloaded on demand.
