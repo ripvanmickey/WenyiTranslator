@@ -22,6 +22,19 @@ private final class TranscriptAIMock: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+private struct ReviewPlaybackReader: VideoPlaybackReading {
+    let snapshot: VideoPlaybackSnapshot
+
+    func read(_ browser: VideoPlaybackBrowser, initial: Bool, videoID: String?) async throws -> VideoPlaybackSnapshot {
+        snapshot
+    }
+
+    func setPaused(_ paused: Bool, browser: VideoPlaybackBrowser, videoID: String) async throws -> VideoPlaybackSnapshot {
+        Issue.record("An appended caption review must not control video playback")
+        return snapshot
+    }
+}
+
 @Suite(.serialized)
 struct TranscriptAIServiceTests {
     private var cloudflare: CloudflareConfiguration {
@@ -250,25 +263,27 @@ struct TranscriptAIServiceTests {
         }
     }
 
-    @Test @MainActor func mediaPreparationRepairsCachedIndexCaptionsAndContinuesPastRejectedReplies() async throws {
+    @Test @MainActor func mediaPreparationRetriesMissingIndexCaptionsWhileSynced() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = VideoSubtitleCache(root: folder)
         let videoID = "M7lc1UVf-VE"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
         let initial = VideoSubtitleDocument(videoID: videoID, title: "車の試乗レビュー", sourceLanguage: "ja-JP",
             targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: [
                 .init(id: 0, start: 0, end: 2, source: "雨ですね。", translation: "下雨了。"),
                 .init(id: 1, start: 2, end: 4, source: "とても楽しいです。", translation: #"{"caption":"快乐"}"#),
-                .init(id: 2, start: 4, end: 6, source: "逆にリアは二ミリ少なくした。"),
+                .init(id: 2, start: 4, end: 6, source: "逆にリアは二ミリ少なくしていうこと"),
                 .init(id: 3, start: 6, end: 8, source: "こちらが前方です。")
             ])
         try await cache.save(initial)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [TranscriptAIMock.self]
         let translator = LocalTranslationService(session: URLSession(configuration: configuration))
-        let model = VideoSubtitlePreloadStore(cache: cache, indexTranslation: translator)
+        let reader = ReviewPlaybackReader(snapshot: .init(url: url, time: 7, paused: false, rate: 1, ad: false, unsupported: false))
+        let model = VideoSubtitlePreloadStore(connection: reader, cache: cache, indexTranslation: translator)
         model.input = .youtube
-        model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+        model.setVideoURLManually(url)
         TranscriptAIMock.calls = 0
         TranscriptAIMock.handler = { request in
             let body = try requestBody(request)
@@ -282,6 +297,14 @@ struct TranscriptAIServiceTests {
 
         await model.restoreCachedSelection()
         #expect(model.document?.cues[1].translation == "")
+        model.connect()
+        defer { model.disconnect() }
+        let syncDeadline = ContinuousClock.now + .seconds(5)
+        while !model.isConnected {
+            try #require(ContinuousClock.now < syncDeadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.canPrepare && !model.isPaused)
         model.prepare()
         let deadline = ContinuousClock.now + .seconds(5)
         while model.isPreparing && ContinuousClock.now < deadline {
@@ -290,13 +313,17 @@ struct TranscriptAIServiceTests {
         #expect(model.document?.cues.map(\.translation) == ["下雨了。", "开起来很有乐趣。", "", "这是前方。"])
         #expect(model.document?.completed == false)
         #expect(model.error != nil)
-        #expect(TranscriptAIMock.calls == 4)
+        #expect(model.preparedCaptionStatus == AppText.ui("最新译文至 00:08 · 1 段待补译", "Latest translation at 00:08 · 1 captions missing", "最新の訳文 00:08・1 件未翻訳"))
+        #expect(model.isConnected && model.canPrepare && !model.isPaused)
+        #expect(TranscriptAIMock.calls == 5)
 
         TranscriptAIMock.handler = { request in
             let body = try requestBody(request)
             let messages = try #require(body["messages"] as? [[String: String]])
-            #expect(messages.compactMap { $0["content"] }.joined().contains(initial.cues[2].source))
-            return (200, try streamCompletion("相反，后部少了两毫米。"))
+            let prompt = messages.compactMap { $0["content"] }.joined()
+            #expect(prompt.contains(initial.cues[2].source))
+            let result = prompt.contains("译文不要保留日语假名") ? "相反，后部少了两毫米。" : initial.cues[2].source
+            return (200, try streamCompletion(result))
         }
         model.prepare()
         let retryDeadline = ContinuousClock.now + .seconds(5)
@@ -305,9 +332,65 @@ struct TranscriptAIServiceTests {
         }
         #expect(model.document?.completed == true)
         #expect(model.error == nil)
-        #expect(TranscriptAIMock.calls == 5)
+        #expect(model.isConnected && !model.isPaused && !model.canPrepare)
+        #expect(TranscriptAIMock.calls == 8)
         let updated = try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "youtube")
         #expect(updated?.cues.map(\.translation) == ["下雨了。", "开起来很有乐趣。", "相反，后部少了两毫米。", "这是前方。"])
+    }
+
+    @Test @MainActor func manualAdvancedReviewCanBeAppendedWhileSyncedWithoutChangingAutomaticReview() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "M7lc1UVf-VE"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        let cue = VideoSubtitleCue(id: 1, start: 1, end: 3, source: "保存した字幕です。", translation: "这是已保存的字幕。")
+        let document = VideoSubtitleDocument(videoID: videoID, title: "Saved captions", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [cue], completed: true,
+            reviewProgress: .init(nextCue: 1, correctedCues: 0))
+        try await cache.save(document)
+        let reader = ReviewPlaybackReader(snapshot: .init(url: url, time: 2, paused: false, rate: 1, ad: false, unsupported: false))
+        let model = VideoSubtitlePreloadStore(connection: reader, cache: cache, reviewService: service(),
+            advancedReviewKey: { "test-astra-key" })
+        model.input = .nemotron
+        model.setVideoURLManually(url)
+        await model.restoreCachedSelection()
+        model.connect()
+        defer { model.cancel(); model.disconnect() }
+        let connectionDeadline = ContinuousClock.now + .seconds(5)
+        while !model.isConnected {
+            try #require(ContinuousClock.now < connectionDeadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(!model.automaticallyReviewsSource && model.sourceReviewMode == .standard)
+        #expect(!model.canReviewSource && model.canReviewSourceAdvanced)
+        #expect(model.activeCue?.id == cue.id)
+        #expect(TranscriptAIMock.calls == 0)
+
+        TranscriptAIMock.handler = { request in
+            let payload = try advancedReviewPayload(request)
+            let lines = try #require(payload["lines"] as? [[String: Any]])
+            #expect(lines.first?["text"] as? String == cue.source)
+            return (200, try openAICompletion(#"{"corrections":[]}"#))
+        }
+        model.reviewSourceAdvanced()
+        #expect(model.runningSourceReviewMode == .advanced)
+        #expect(model.isConnected && model.activeCue?.id == cue.id)
+        let reviewDeadline = ContinuousClock.now + .seconds(5)
+        while model.isReviewingSource {
+            try #require(ContinuousClock.now < reviewDeadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let saved = try #require(try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN", provider: "index", input: "nemotron"))
+        #expect(saved.cues == [cue])
+        #expect(saved.reviewProgress?.mode == .advanced)
+        #expect(saved.reviewProgress?.nextCue == 1)
+        #expect(model.isConnected && !model.isPaused)
+        #expect(!model.automaticallyReviewsSource && model.sourceReviewMode == .standard)
+        #expect(model.canRerunAdvancedReview && !model.canReviewSourceAdvanced)
+        #expect(model.error == nil && TranscriptAIMock.calls == 1)
     }
 
     @Test @MainActor func mediaAdvancedReviewUsesAstraAndRetranslatesWithTheSelectedModel() async throws {

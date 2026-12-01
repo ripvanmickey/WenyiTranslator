@@ -433,6 +433,7 @@ actor LocalTranslationService {
                    context: String = "",
                    videoContext: VideoTranscriptionContext? = nil,
                    asSingleCaption: Bool = false,
+                   recoverMissingMediaCaption: Bool = false,
                    diagnosticID: UUID? = nil,
                    progress: Progress? = nil) async throws -> String {
         try configuration.validateModel()
@@ -462,7 +463,8 @@ actor LocalTranslationService {
             } else { relay = nil }
             if configuration.usesOnlineIndex {
                 results.append(try await translateOnlineIndexWithRecovery(chunk, source: source, target: target,
-                    configuration: configuration, videoContext: videoContext, diagnosticID: diagnosticID, progress: relay))
+                    configuration: configuration, videoContext: videoContext, recoverMissingMediaCaption: recoverMissingMediaCaption,
+                    diagnosticID: diagnosticID, progress: relay))
             } else {
                 results.append(try await translateWithRecovery(chunk, source: source, target: target,
                     configuration: configuration, apiKey: apiKey, depth: 0, context: context, progress: relay))
@@ -506,47 +508,56 @@ actor LocalTranslationService {
         }
     }
 
+    private enum IndexTranslationAttempt {
+        case initial, captionOnly, recoverCaption
+    }
+
     private func translateOnlineIndexWithRecovery(_ text: String, source: String, target: String,
                                                  configuration: LocalTranslationConfiguration,
                                                  videoContext: VideoTranscriptionContext?,
+                                                 recoverMissingMediaCaption: Bool,
                                                  diagnosticID: UUID?,
                                                  progress: Progress?) async throws -> String {
         let requiresChinese = Self.isJapaneseToChinese(source: source, target: target)
-        for attempt in 0...1 {
+        let attempts: [IndexTranslationAttempt] = recoverMissingMediaCaption
+            ? [.initial, .captionOnly, .recoverCaption] : [.initial, .captionOnly]
+        for (index, attempt) in attempts.enumerated() {
             try Task.checkCancellation()
+            let trace = IndexAttemptTrace(parentID: diagnosticID, attempt: index + 1)
             do {
-                let trace = IndexAttemptTrace(parentID: diagnosticID, attempt: attempt + 1)
-                do {
-                    let result = try await translateOnlineIndex(text, target: target, configuration: configuration,
-                        videoContext: videoContext, requiresChinese: requiresChinese, isRetry: attempt > 0,
-                        trace: trace, progress: attempt == 0 ? progress : nil)
-                    trace.finish()
-                    return result
-                } catch {
-                    trace.finish(error: error)
-                    throw error
+                let result = try await translateOnlineIndex(text, target: target, configuration: configuration,
+                    videoContext: videoContext, requiresChinese: requiresChinese, attempt: attempt,
+                    trace: trace, progress: attempt == .initial ? progress : nil)
+                trace.finish()
+                return result
+            } catch {
+                trace.finish(error: error)
+                switch error {
+                case LocalTranslationError.interrupted:
+                    // A broken stream can still use the ordinary retry, but never the caption recovery.
+                    if attempt != .initial { throw LocalTranslationError.indexInterrupted }
+                case let urlError as URLError where urlError.code == .timedOut || urlError.code == .networkConnectionLost:
+                    try Task.checkCancellation()
+                    if urlError.code == .timedOut || attempt != .initial { throw LocalTranslationError.indexInterrupted }
+                default:
+                    let exhaustedError: LocalTranslationError
+                    switch error {
+                    case LocalTranslationError.untranslatedJapanese: exhaustedError = .indexWrongLanguage
+                    case LocalTranslationError.truncated: exhaustedError = .indexTruncated
+                    case LocalTranslationError.emptyTranslation: exhaustedError = .indexEmpty
+                    case LocalTranslationError.indexInvalidCaption: exhaustedError = .indexInvalidCaption
+                    default: throw error
+                    }
+                    if index == attempts.count - 1 { throw exhaustedError }
                 }
-            } catch LocalTranslationError.untranslatedJapanese {
-                if attempt > 0 { throw LocalTranslationError.indexWrongLanguage }
-            } catch LocalTranslationError.truncated {
-                if attempt > 0 { throw LocalTranslationError.indexTruncated }
-            } catch LocalTranslationError.emptyTranslation {
-                if attempt > 0 { throw LocalTranslationError.indexEmpty }
-            } catch LocalTranslationError.indexInvalidCaption {
-                if attempt > 0 { throw LocalTranslationError.indexInvalidCaption }
-            } catch LocalTranslationError.interrupted {
-                // A broken stream can be retried once. Keep the partial subtitle visible.
-                if attempt > 0 { throw LocalTranslationError.indexInterrupted }
-            } catch let error as URLError where error.code == .timedOut || error.code == .networkConnectionLost {
-                try Task.checkCancellation()
-                if error.code == .timedOut || attempt > 0 { throw LocalTranslationError.indexInterrupted }
             }
         }
         throw LocalTranslationError.indexInterrupted
     }
 
     private func translateOnlineIndex(_ text: String, target: String, configuration: LocalTranslationConfiguration,
-                                      videoContext: VideoTranscriptionContext?, requiresChinese: Bool, isRetry: Bool,
+                                      videoContext: VideoTranscriptionContext?, requiresChinese: Bool,
+                                      attempt: IndexTranslationAttempt,
                                       trace: IndexAttemptTrace, progress: Progress?) async throws -> String {
         var request = try request("chat/completions", configuration: configuration, apiKey: nil)
         request.httpMethod = "POST"
@@ -558,13 +569,20 @@ actor LocalTranslationService {
         case "zh-tw", "zh-hant": "繁體中文"
         default: Locale(identifier: "zh-Hans").localizedString(forIdentifier: target.replacingOccurrences(of: "-", with: "_")) ?? target
         }
-        let instruction = isRetry
-            ? "请把下面的字幕完整翻译成\(targetName)。仅输出纯文本译文，不得输出 JSON、字段名、代码块、原文或解释。"
-            : "请将以下文本完整翻译为\(targetName)，直接输出译文，不要复述原文或解释。"
-        let input = try VideoCaptionTranslationInput(text, videoContext: isRetry ? nil : videoContext)
+        let instruction = switch attempt {
+        case .initial:
+            "请将以下文本完整翻译为\(targetName)，直接输出译文，不要复述原文或解释。"
+        case .captionOnly:
+            "请把下面的字幕完整翻译成\(targetName)。仅输出纯文本译文，不得输出 JSON、字段名、代码块、原文或解释。"
+        case .recoverCaption:
+            "下面是一条语音识别得到的口语字幕，可能有省略。用自然的\(targetName)表达其中确定的意思，保留数字和单位，别补充原句未说完的内容。"
+                + (requiresChinese ? "把日语术语译成中文，将没有通用译名的词音译成汉字，译文不要保留日语假名。" : "")
+                + "只返回纯文本译文。"
+        }
+        let input = try VideoCaptionTranslationInput(text, videoContext: attempt == .initial ? videoContext : nil)
         let body: [String: Any] = [
             "model": configuration.activeModelID, "stream": true, "temperature": 0,
-            "max_tokens": isRetry ? 1_024 : min(768, max(96, text.count * 4)),
+            "max_tokens": attempt == .initial ? min(768, max(96, text.count * 4)) : 1_024,
             "messages": [["role": "user", "content": instruction + input.instruction + "\n\n" + input.text]]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)

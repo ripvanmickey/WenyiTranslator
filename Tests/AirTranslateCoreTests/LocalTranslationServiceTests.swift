@@ -179,6 +179,62 @@ struct LocalTranslationServiceTests {
         } catch LocalTranslationError.indexInvalidCaption {}
     }
 
+    @Test func onlineIndexUsesGuidedRecoveryOnlyForMissingMediaCaptions() async throws {
+        let caption = "逆にリアは二ミリ少なくしていうこと"
+        let expected = "反过来，后部要少两毫米。"
+        let context = VideoTranscriptionContext(title: "カローラ試乗")
+        var configuration = config()
+        configuration.onlineIndex = true
+        for repair in [false, true] {
+            var requestCount = 0
+            LocalTranslationMockProtocol.handler = { request in
+                requestCount += 1
+                let json = try requestBody(request)
+                let messages = try #require(json["messages"] as? [[String: String]])
+                let prompt = try #require(messages.first?["content"])
+                guard requestCount == 3 else { return try indexReply("反过来，リア要少两毫米。") }
+                #expect(repair)
+                #expect(json["model"] as? String == LocalTranslationConfiguration.indexModelID)
+                #expect(prompt.contains("不要保留日语假名"))
+                #expect(prompt.hasSuffix("\n\n" + caption))
+                #expect(!prompt.contains("カローラ試乗"))
+                return try indexReply(expected)
+            }
+            do {
+                let result = try await client().translate(caption, source: "ja-JP", target: "zh-CN",
+                    configuration: configuration, videoContext: context, asSingleCaption: true, recoverMissingMediaCaption: repair)
+                #expect(repair && result == expected)
+            } catch LocalTranslationError.indexWrongLanguage {
+                #expect(!repair)
+            }
+            #expect(requestCount == (repair ? 3 : 2))
+        }
+    }
+
+    @Test func onlineIndexMissingCaptionRecoveryDoesNotAcceptKanaOrRetryHTTPFailure() async throws {
+        let caption = "逆にリアは二ミリ少なくしていうこと"
+        var configuration = config()
+        configuration.onlineIndex = true
+        for rateLimited in [true, false] {
+            var requestCount = 0
+            LocalTranslationMockProtocol.handler = { _ in
+                requestCount += 1
+                if requestCount == 2 && rateLimited { return (429, Data()) }
+                return try indexReply(caption)
+            }
+            do {
+                _ = try await client().translate(caption, source: "ja-JP", target: "zh-CN",
+                    configuration: configuration, asSingleCaption: true, recoverMissingMediaCaption: true)
+                Issue.record("Expected an invalid reply or rate limit to be rejected")
+            } catch LocalTranslationError.indexHTTP(429) {
+                #expect(rateLimited)
+            } catch LocalTranslationError.indexWrongLanguage {
+                #expect(!rateLimited)
+            }
+            #expect(requestCount == (rateLimited ? 2 : 3))
+        }
+    }
+
     @Test func indexMetadataLengthCheckLeavesValidTextInOtherLanguagesAlone() {
         let translation = "Thank you so much for all your hard work today."
         #expect(!VideoCaptionTranslationInput.isSuspiciousIndexTranslation(translation, source: "お疲れ様",

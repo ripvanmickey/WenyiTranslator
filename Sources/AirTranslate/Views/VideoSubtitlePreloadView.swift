@@ -118,8 +118,8 @@ struct VideoSubtitlePreloadView: View {
                 cacheMenu
                 if model.isPreparing { ProgressView(value: model.progress) }
                 if model.isClearingCache { ProgressView().controlSize(.small) }
-                if model.readyThroughTime > 0 {
-                    Text(AppText.ui("字幕已准备至 \(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime))，可先播放。", "Ready through \(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime)). You can start playback.", "\(VideoSubtitlePreloadStore.timestamp(model.readyThroughTime)) まで準備済み。再生を開始できます。"))
+                if let preparedStatus = model.preparedCaptionStatus {
+                    Text(preparedStatus)
                         .font(.system(size: 12)).foregroundStyle(AirTranslateDesign.Palette.live)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -147,16 +147,22 @@ struct VideoSubtitlePreloadView: View {
             }
             Button(AppText.cancel, role: .cancel) {}
         } message: { scope in
-            switch scope {
+            let removalMessage = switch scope {
             case .video:
-                Text(AppText.ui("将清除当前视频在本机的所有字幕版本。下次使用时需要重新准备字幕。",
+                AppText.ui("将清除当前视频在本机的所有字幕版本。下次使用时需要重新准备字幕。",
                     "All locally cached caption versions for this video will be removed. Prepare the captions again before use.",
-                    "現在の動画の字幕キャッシュをすべて消去します。次に使うときは字幕を再度準備してください。"))
+                    "現在の動画の字幕キャッシュをすべて消去します。次に使うときは字幕を再度準備してください。")
             case .all:
-                Text(AppText.ui("将清除所有视频在本机的字幕缓存。下次使用时需要重新准备字幕。",
+                AppText.ui("将清除所有视频在本机的字幕缓存。下次使用时需要重新准备字幕。",
                     "Locally cached captions will be removed for all videos. Prepare the captions again before use.",
-                    "すべての動画の字幕キャッシュを消去します。次に使うときは字幕を再度準備してください。"))
+                    "すべての動画の字幕キャッシュを消去します。次に使うときは字幕を再度準備してください。")
             }
+            let stopsActiveWork = (model.isPreparing || model.isReviewingSource)
+                && scope.includes(model.cacheVideoID ?? "")
+            Text(stopsActiveWork ? removalMessage + "\n\n" + AppText.ui(
+                "清除前会先停止正在进行的字幕准备或审查。",
+                "Any caption preparation or review in progress will stop before the cache is cleared.",
+                "処理中の字幕の準備や確認を停止してから、キャッシュを消去します。") : removalMessage)
         }
     }
 
@@ -217,43 +223,52 @@ struct VideoSubtitlePreloadView: View {
                 .disabled(model.isConfigurationLocked)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaReviewSourceAutomatically")
-            Toggle(AppText.ui("高级审查（逐句）", "Advanced review (sentence by sentence)", "詳細確認（文ごと）"),
+            Toggle(AppText.ui("自动使用高级审查（逐句）", "Use advanced review automatically", "文ごとに自動で詳細確認"),
                    isOn: Binding(get: { model.sourceReviewMode == .advanced },
                                  set: { model.sourceReviewMode = $0 ? .advanced : .standard }))
                 .toggleStyle(.checkbox)
-                .disabled(model.isPreparing || model.isReviewingSource)
+                .disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("mediaAdvancedReview")
-            if model.sourceReviewMode == .advanced {
-                note(AppText.ui("OpenAI GPT-6.2 Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，本机裁出可疑短音频并发送给 GPT-Transcribe。需要修改的段落用所选翻译模型重译。高级审查需要 OpenAI API 密钥，可能产生 API 费用。",
-                    "OpenAI GPT-6.2 Astra receives the original and translated text, video title, and nearby captions. When audio verification is needed, GPT-Transcribe receives a short excerpt cut on this Mac. The selected translation model retranslates affected captions. Advanced review requires an OpenAI API key and may incur API charges.",
-                    "OpenAI GPT-6.2 Astra に原文、訳文、動画タイトル、前後の字幕を送信して確認します。音声の確認が必要な箇所はこの Mac で短く切り出し、GPT-Transcribe に送信します。修正箇所は選択中の翻訳モデルで再翻訳します。OpenAI の API キーが必要で、API 利用料金が発生する場合があります。"))
-                if !session.hasOpenAIAPIKey && !model.showsOpenAIConfiguration {
-                    configureOpenAI.disabled(model.isConfigurationLocked)
-                }
-            } else {
+            if model.sourceReviewMode == .standard {
                 note(AppText.ui("所选翻译模型参考视频标题和前后字幕校对原文。校对和重译可能产生 API 用量。",
                     "The selected translation model reviews the original text using the video title and nearby captions. Review and retranslation may use API quota.",
                     "選択中の翻訳モデルが動画タイトルと前後の字幕を参照して原文を校正します。確認と再翻訳で API の利用枠を消費する場合があります。"))
             }
+            if model.sourceReviewMode == .advanced || model.runningSourceReviewMode == .advanced
+                || model.canReviewSourceAdvanced || model.canRerunAdvancedReview {
+                note(AppText.ui("OpenAI GPT-6.2 Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，本机裁出可疑短音频并发送给 GPT-Transcribe。需要修改的段落用所选翻译模型重译。高级审查需要 OpenAI API 密钥，可能产生 API 费用。",
+                    "OpenAI GPT-6.2 Astra receives the original and translated text, video title, and nearby captions. When audio verification is needed, GPT-Transcribe receives a short excerpt cut on this Mac. The selected translation model retranslates affected captions. Advanced review requires an OpenAI API key and may incur API charges.",
+                    "OpenAI GPT-6.2 Astra に原文、訳文、動画タイトル、前後の字幕を送信して確認します。音声の確認が必要な箇所はこの Mac で短く切り出し、GPT-Transcribe に送信します。修正箇所は選択中の翻訳モデルで再翻訳します。OpenAI の API キーが必要で、API 利用料金が発生する場合があります。"))
+                if !session.hasOpenAIAPIKey && (!model.showsOpenAIConfiguration || model.isConnected) {
+                    configureOpenAI.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
+                }
+            }
             if model.isReviewingSource {
                 Button(AppText.ui("停止校对", "Stop review", "校正を停止")) { model.cancel() }
-            } else if model.canReviewSource || model.canRerunAdvancedReview {
-                let canRerun = model.canRerunAdvancedReview
-                let title = if canRerun {
-                    AppText.ui("重新逐句审查", "Review Every Sentence Again", "文ごとに再確認")
-                } else if model.sourceReviewCheckpoint != nil {
-                    AppText.ui("继续校对", "Continue review", "校正を再開")
-                } else if model.sourceReviewMode == .advanced {
-                    AppText.ui("开始逐句审查", "Review sentence by sentence", "文ごとに確認")
-                } else {
-                    AppText.ui("校对原文", "Review original", "原文を校正")
+            } else {
+                if model.sourceReviewMode == .standard && model.canReviewSource {
+                    let title = model.sourceReviewCheckpoint == nil
+                        ? AppText.ui("校对原文", "Review original", "原文を校正")
+                        : AppText.ui("继续校对", "Continue review", "校正を再開")
+                    Button(title, systemImage: "sparkles") { model.reviewSource() }
+                        .accessibilityIdentifier("mediaReviewSource")
                 }
-                Button(title, systemImage: "sparkles") {
-                    if canRerun { model.rerunAdvancedReview() }
-                    else { model.reviewSource() }
+                if model.canReviewSourceAdvanced || model.canRerunAdvancedReview {
+                    let canRerun = model.canRerunAdvancedReview
+                    let title = if canRerun {
+                        AppText.ui("重新逐句审查", "Review every sentence again", "文ごとに再確認")
+                    } else if model.advancedReviewCheckpoint != nil {
+                        AppText.ui("继续高级审查", "Continue advanced review", "詳細確認を再開")
+                    } else {
+                        AppText.ui("开始高级审查", "Start advanced review", "詳細確認を開始")
+                    }
+                    Button(title, systemImage: "sparkles") {
+                        if canRerun { model.rerunAdvancedReview() }
+                        else { model.reviewSourceAdvanced() }
+                    }
+                    .accessibilityIdentifier("mediaReviewSourceAdvanced")
                 }
-                .accessibilityIdentifier("mediaReviewSource")
             }
             if let summary = model.sourceReviewSummary { note(summary) }
         }
@@ -333,7 +348,6 @@ struct MediaCaptionBoardView: View {
             .font(.system(size: 13)).lineLimit(1)
             .padding(.horizontal, 28).frame(height: 58)
 
-            let readyThroughTime = model.readyThroughTime
             HStack {
                 Label(AppText.ui("视频时间 · \(VideoSubtitlePreloadStore.timestamp(model.playbackTime))", "Video time · \(VideoSubtitlePreloadStore.timestamp(model.playbackTime))", "動画の時刻・\(VideoSubtitlePreloadStore.timestamp(model.playbackTime))"), systemImage: "play.circle")
                     .foregroundStyle(AirTranslateDesign.Palette.captionSource)
@@ -348,8 +362,8 @@ struct MediaCaptionBoardView: View {
                     .controlSize(.small)
                     .accessibilityIdentifier("mediaReturnToCurrentCaption")
                 }
-                if readyThroughTime > 0 {
-                    Text(AppText.ui("字幕已准备至 \(VideoSubtitlePreloadStore.timestamp(readyThroughTime))", "Ready through \(VideoSubtitlePreloadStore.timestamp(readyThroughTime))", "\(VideoSubtitlePreloadStore.timestamp(readyThroughTime)) まで準備済み")).foregroundStyle(.gray)
+                if let preparedStatus = model.preparedCaptionStatus {
+                    Text(preparedStatus).foregroundStyle(.gray)
                 }
             }
             .font(.system(size: 12)).monospacedDigit()
@@ -483,6 +497,7 @@ final class VideoSubtitleOverlayController {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 240),
             styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear
+        panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.minSize = NSSize(width: 420, height: 130)
@@ -501,15 +516,16 @@ private struct VideoSubtitleOverlayView: View {
     @State private var measuredCaptionHeight: CGFloat = 48
     private var preferredHeight: CGFloat { FloatingCaptionAppearance.compactWindowHeight(contentHeight: measuredCaptionHeight) }
     var body: some View {
-        let style = UnifiedFloatingCaptionStyle(session: model.captionSession)
-        let cue = model.activePlaybackPart?.cue
+        let cue = model.overlayPlaybackPart?.cue
+        let style = displayStyle(for: cue)
         let source = style.mode == .translation ? "" : cue?.source ?? ""
         let translation = model.showsTranslation && style.mode != .original ? cue?.translation ?? "" : ""
+        let hasCaptionText = !source.isEmpty || !translation.isEmpty
         UnifiedFloatingCaptionSurface(title: AppText.ui("视频字幕", "Video captions", "動画字幕"),
             style: style, close: { model.toggleOverlay() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if cue != nil {
+                    if hasCaptionText {
                         UnifiedFloatingCaptionBlock(source: source, translation: translation, style: style)
                     } else {
                         Text(model.isConnected ? (model.isAd ? AppText.ui("广告播放中", "Ad playing", "広告再生中") : AppText.ui("等待当前时间段的字幕…", "Waiting for captions at this position…", "現在の区間の字幕を待機中…")) : AppText.ui("请在闻译中连接浏览器", "Connect your browser in Wenyi.", "聞訳でブラウザに接続してください。"))
@@ -526,7 +542,16 @@ private struct VideoSubtitleOverlayView: View {
             preferredWindowWidth: model.captionSession?.floatingCaptionWindowWidth ?? FloatingCaptionAppearance.defaultWindowWidth,
             minimumWindowSize: FloatingCaptionWindowController.minimumWindowSize,
             keepsAboveOtherWindows: model.captionSession?.keepsFloatingCaptionAboveOtherWindows ?? true,
-            hasCaptionText: !source.isEmpty || !translation.isEmpty,
+            hasCaptionText: hasCaptionText,
+            allowsInteractionWithoutCaptionText: true,
             onWidthChanged: { model.captionSession?.floatingCaptionWindowWidth = $0 }))
+    }
+
+    private func displayStyle(for cue: VideoSubtitleCue?) -> UnifiedFloatingCaptionStyle {
+        var style = UnifiedFloatingCaptionStyle(session: model.captionSession)
+        if style.mode == .translation, !model.showsTranslation || cue?.translation.isEmpty == true {
+            style.mode = .original
+        }
+        return style
     }
 }

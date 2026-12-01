@@ -2,6 +2,13 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## Unreleased
+
+- The media caption window can be closed while it waits for a caption. It shows the original when the translation is pending and keeps the previous caption visible through short gaps in speech.
+- Confirming subtitle cache removal during media preparation or review now stops that task before removing its cached data.
+- Missing media translations can be retried while the video is synchronized. The progress label shows the latest prepared translation and how many cues are missing. Index can use a separate recovery prompt for a saved missing cue after repeated invalid results.
+- Completed audio-based captions can be sent to advanced review from a separate action, including during synchronized playback.
+
 ## 1.16.25 - 2026-12-01
 
 - Media captions and advanced review validate Index translations before saving. A caption reply with a JSON wrapper is read as text, and obvious title or summary echoes are rejected. Media preparation retries without the metadata when the reply is invalid.

@@ -7,6 +7,7 @@ struct FloatingWindowConfigurator: NSViewRepresentable {
     let minimumWindowSize: NSSize
     let keepsAboveOtherWindows: Bool
     let hasCaptionText: Bool
+    var allowsInteractionWithoutCaptionText = false
     let onWidthChanged: (CGFloat) -> Void
 
     final class Coordinator {
@@ -44,7 +45,7 @@ struct FloatingWindowConfigurator: NSViewRepresentable {
             window.backgroundColor = .clear
             window.isOpaque = false
             window.hasShadow = false
-            window.ignoresMouseEvents = !hasCaptionText
+            window.ignoresMouseEvents = !hasCaptionText && !allowsInteractionWithoutCaptionText
 
             let widthChanged = coordinator.appliedWidth != preferredWindowWidth
             // Waiting captions keep their frame unless the user changes the width.

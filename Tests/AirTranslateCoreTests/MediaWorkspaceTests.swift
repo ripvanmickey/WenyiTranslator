@@ -124,6 +124,51 @@ struct MediaWorkspaceTests {
         #expect(model.document == nil)
     }
 
+    @Test func clearingTheCacheDuringPreparationStopsPendingTranslationAndRemovesItsCheckpoint() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let videoID = "PMGSdzyRZUw"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        let saved = VideoSubtitleDocument(videoID: videoID, title: "Current video", sourceLanguage: "ja-JP",
+            targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: [
+                .init(id: 0, start: 0, end: 3, source: "こんにちは。", translation: "你好。"),
+                .init(id: 1, start: 3, end: 5, source: "続きです。")])
+        try await cache.save(saved)
+        var other = saved
+        other.videoID = "M7lc1UVf-VE"
+        other.title = "Other video"
+        try await cache.save(other)
+
+        HeldCaptionTranslationProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeldCaptionTranslationProtocol.self]
+        configuration.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let reader = ScriptedPlaybackReader(steps: [.snapshot(.init(url: url, time: 2, paused: false, rate: 1, ad: false,
+            unsupported: false))])
+        let model = VideoSubtitlePreloadStore(connection: reader, cache: cache,
+            indexTranslation: LocalTranslationService(session: session))
+        model.input = .youtube
+        model.setVideoURLManually(url)
+        model.prepare()
+        model.connect()
+        defer { model.cancel(); model.disconnect() }
+        try await waitForPlayback { model.isConnected && HeldCaptionTranslationProtocol.hasStarted }
+        #expect(model.isPreparing && model.canClearSubtitleCache)
+
+        await model.clearSubtitleCache(.video(videoID))
+
+        #expect(!model.isPreparing && !model.isClearingCache)
+        #expect(model.document == nil && model.activeCue == nil)
+        #expect(model.canPrepare && model.error == nil)
+        #expect(await reader.controls.isEmpty)
+        #expect(try await cache.history().map(\.title) == [other.title])
+        await model.restoreCachedSelection()
+        #expect(model.document == nil)
+    }
+
     @Test func historySRTIncludesBilingualAndSourceOnlyCuesAtTheirOriginalTimes() throws {
         let subtitles: [VideoSubtitleCue] = [
             .init(id: 0, start: 1.25, end: 3.125, source: "初めまして。",
@@ -269,6 +314,49 @@ struct MediaWorkspaceTests {
         #expect(cues.map(\.end) == [122.95, 127.8])
         #expect(VideoSubtitleTimeline.activeCue(in: cues, at: 118) == nil)
         #expect(VideoSubtitleTimeline.activeCue(in: cues, at: 124) == nil)
+    }
+
+    @Test func mediaOverlayShowsPendingOriginalAndBridgesOnlyShortSpeechGaps() async throws {
+        let videoID = "PMGSdzyRZUw"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        let reader = ScriptedPlaybackReader(steps: [.snapshot(.init(url: url, time: 836.8,
+            paused: true, rate: 1, ad: false, unsupported: false))])
+        let model = VideoSubtitlePreloadStore(connection: reader)
+        let first = VideoSubtitleCue(id: 0, start: 836.176, end: 837.056, source: "バンプラパーのですね、")
+        let second = VideoSubtitleCue(id: 1, start: 838.016, end: 840.608, source: "フロントは四ミリ。", translation: "前部是四毫米。")
+        model.videoURL = url
+        model.input = .nemotron
+        model.document = .init(videoID: videoID, title: "Fixture", sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
+            provider: "index", input: "nemotron", cues: [first, second])
+        model.connect()
+        defer { model.disconnect() }
+        try await waitForPlayback { model.isConnected }
+
+        #expect(model.overlayPlaybackPart?.cue == first)
+        model.playbackTime = 837.9
+        model.refreshCue()
+        #expect(model.activePlaybackPart == nil)
+        #expect(model.overlayPlaybackPart?.cue == first)
+
+        model.playbackTime = 838.1
+        model.refreshCue()
+        #expect(model.overlayPlaybackPart?.cue == second)
+        model.playbackTime = 842
+        model.refreshCue()
+        #expect(model.mainCaptionPart?.cue == second)
+        #expect(model.overlayPlaybackPart == nil)
+
+        model.playbackTime = 836
+        model.refreshCue()
+        #expect(model.overlayPlaybackPart == nil)
+        model.playbackTime = 837.9
+        model.isAd = true
+        model.refreshCue()
+        #expect(model.overlayPlaybackPart == nil)
+        model.disconnect()
+        #expect(model.overlayPlaybackPart == nil)
+        let exported = try VideoSubtitleTimeline.parse(Data(VideoSubtitleTimeline.srt([first, second]).utf8))
+        #expect(exported.map(\.end) == [first.end, second.end])
     }
 
     @Test func oldAndMalformedMediaTimingStillDecodeAndExport() async throws {
@@ -985,6 +1073,21 @@ private func waitForPlayback(_ condition: () -> Bool) async throws {
         try await Task.sleep(for: .milliseconds(10))
     }
     #expect(condition(), "Playback state did not arrive")
+}
+
+private final class HeldCaptionTranslationProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var started = false
+    static var hasStarted: Bool { lock.withLock { started } }
+    static func reset() { lock.withLock { started = false } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lock.withLock { Self.started = true }
+        // Leave the request pending until cancellation.
+    }
+    override func stopLoading() {}
 }
 
 private actor ScriptedBrowserTabReader: VideoBrowserTabReading {
