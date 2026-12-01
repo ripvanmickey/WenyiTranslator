@@ -1,4 +1,4 @@
-**1.16.26 (build 1302)** adds one audio retry for unconfirmed cues in advanced media review and on-device Hy-MT3-7B translation. [Release notes](docs/releases/1.16.26.md)
+**1.16.27 (build 1303)** reorganizes media subtitle sources and shows configured local and online models in the translation and advanced review pickers. [Release notes](docs/releases/1.16.27.md)
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.26 (build 1302)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.27 (build 1303)
 </p>
 
 <p align="center">

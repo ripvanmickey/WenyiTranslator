@@ -2,6 +2,12 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.27 - 2026-12-01
+
+- Media subtitle sources appear in this order: Nemotron, OpenAI GPT-Transcribe, Gemini, YouTube captions, and SRT/VTT import.
+- The media translation and advanced review pickers show configured online providers, installed on-device Hy-MT3-7B, and configured local services by model name. Configure them with the existing settings dialogs.
+- Advanced review has a separate switch. Turn it on to choose a review model and review new audio-based subtitles after preparation. Completed subtitles can also be reviewed from the Media panel.
+
 ## 1.16.26 - 2026-12-01
 
 - Advanced media review can retry an unconfirmed automatic audio check once, adding up to 0.25 seconds on either side within the gaps between captions. The existing confirmation checks and the original subtitle timings are preserved.
