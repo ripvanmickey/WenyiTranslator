@@ -2,6 +2,13 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.28 - 2026-12-01
+
+- Media advanced review is controlled by the review model picker. It defaults to **None**. Selecting a model enables advanced review after preparation and lets you review completed subtitles.
+- Translation and review pickers show a local service model once per address and model ID. An existing selection keeps its credential settings.
+- Manage downloadable Hy-MT3-7B and local servers from the same configuration dialog.
+- Show the local server's error details when it rejects a review request, including errors when the request exceeds the loaded model's context window.
+
 ## 1.16.27 - 2026-12-01
 
 - Media subtitle sources appear in this order: Nemotron, OpenAI GPT-Transcribe, Gemini, YouTube captions, and SRT/VTT import.
