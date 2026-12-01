@@ -2,7 +2,7 @@
 
 All notable changes to AirTranslate are documented in this file.
 
-## Unreleased
+## 1.16.25 - 2026-12-01
 
 - Media captions and advanced review validate Index translations before saving. A caption reply with a JSON wrapper is read as text, and obvious title or summary echoes are rejected. Media preparation retries without the metadata when the reply is invalid.
 - Cached Index captions with detectable format or metadata errors are queued for translation again. A single unusable reply leaves that caption pending while preparation continues for the rest of the video.

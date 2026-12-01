@@ -1,4 +1,4 @@
-**1.16.24 (빌드 1298)**에서는 로컬 WhisperKit과 Qwen3-ASR 1.7B를 제거했습니다. 업데이트 시 해당 설정은 Nemotron 3.5 0.6B로 전환됩니다. [릴리스 노트](docs/releases/1.16.24.md)
+**1.16.25 (빌드 1300)**에서는 Index 미디어 자막 오류를 수정하고 캐시에서 영향을 받은 자막을 다시 번역할 수 있게 했습니다. [릴리스 노트](docs/releases/1.16.25.md)
 
 **1.16.6 / build 1268:** 로컬 음성 인식 및 미디어 자막의 텍스트 번역에 Cloudflare Workers AI를 추가했습니다. Account ID, Token, 모델을 별도로 설정하고 제공자 로고를 앱에 포함합니다. [설정 및 검증 범위](docs/cloudflare-workers-ai.md).
 

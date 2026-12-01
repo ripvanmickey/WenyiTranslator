@@ -1,4 +1,4 @@
-**1.16.24 (build 1298)** retires local WhisperKit and Qwen3-ASR 1.7B. On upgrade, Wenyi switches those selections to Nemotron 3.5 0.6B. [Release notes](docs/releases/1.16.24.md)
+**1.16.25 (build 1300)** fixes invalid Index media subtitle translations and retries affected cached captions. [Release notes](docs/releases/1.16.25.md)
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.24 (build 1298)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.25 (build 1300)
 </p>
 
 <p align="center">

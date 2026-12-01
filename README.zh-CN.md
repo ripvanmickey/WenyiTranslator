@@ -1,4 +1,4 @@
-**1.16.24（构建 1298）** 移除本地 WhisperKit 和 Qwen3-ASR 1.7B，旧设置会自动切换到 Nemotron 3.5 0.6B。[发布说明](docs/releases/1.16.24.md)
+**1.16.25（构建 1300）** 修复 Index 媒体字幕异常，并支持补译缓存中受影响的段落。[发布说明](docs/releases/1.16.25.md)
 
 **1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.24（构建 1298）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.25（构建 1300）
 </p>
 
 <p align="center">
