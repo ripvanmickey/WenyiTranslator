@@ -364,17 +364,24 @@ actor TranscriptAIService {
                 "max_tokens": tokenLimit,
                 "messages": [["role": "system", "content": instructions], ["role": "user", "content": text]],
             ])
-            return try await complete(request, usingOpenAI: false)
+            return try await complete(request, usingOpenAI: false, usingLocalServer: true)
         }
         let request = try Self.request(text, instructions: instructions, tokenLimit: tokenLimit, model: model, apiKey: apiKey)
         return try await complete(request, usingOpenAI: model == .openAI)
     }
 
-    private func complete(_ request: URLRequest, usingOpenAI: Bool) async throws -> String {
+    private func complete(_ request: URLRequest, usingOpenAI: Bool, usingLocalServer: Bool = false) async throws -> String {
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw TranscriptAIError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw TranscriptAIError.http(http.statusCode) }
+        guard (200..<300).contains(http.statusCode) else {
+            if usingLocalServer {
+                guard data.count <= 64_000 else { throw LocalTranslationError.http(http.statusCode) }
+                throw LocalTranslationError.httpFailure(status: http.statusCode, data: data,
+                    authorization: request.value(forHTTPHeaderField: "Authorization"))
+            }
+            throw TranscriptAIError.http(http.statusCode)
+        }
         guard data.count <= 2_000_000,
               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw TranscriptAIError.invalidResponse }
         let content: String

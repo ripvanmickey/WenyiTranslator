@@ -800,6 +800,36 @@ struct TranscriptAIServiceTests {
         #expect(TranscriptAIMock.calls == 1)
     }
 
+    @Test func advancedReviewReportsLocalContextErrorWithoutEchoingTheKey() async throws {
+        let client = service()
+        let cue = VideoSubtitleCue(id: 1, start: 0, end: 1, source: "自然な字幕です。", translation: "这是自然的字幕。")
+        let document = VideoSubtitleDocument(videoID: "M7lc1UVf-VE", title: "試乗",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "nemotron", cues: [cue], completed: true)
+        let local = LocalTranslationConfiguration(baseURL: "http://127.0.0.1:1235/v1", modelID: "local-reviewer")
+        let key = "test-local-review-key"
+        let detail = "request (2233 tokens) exceeds the available context size (2048 tokens), try increasing it"
+        TranscriptAIMock.handler = { request in
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)")
+            return (400, try json(["error": ["type": "exceed_context_size_error", "message": "\(detail) \(key)"]]))
+        }
+
+        do {
+            try await VideoSubtitleReviewPipeline.run(document: document, mode: .advanced) { batch in
+                try await client.reviewAdvancedVideoSubtitles(batch, sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
+                                                              model: .local(local), apiKey: key)
+            } translate: { _ in
+                Issue.record("A rejected review should not start retranslation")
+                return ""
+            } commit: { _ in Issue.record("A rejected review should not commit changes") }
+            Issue.record("Expected the local HTTP 400 error")
+        } catch let LocalTranslationError.server(status, message) {
+            #expect(status == 400)
+            #expect(message.contains(detail))
+            #expect(!message.contains(key))
+        }
+        #expect(TranscriptAIMock.calls == 1)
+    }
+
     @Test func missedCompoundCanBeRecoveredFromAnAnchoredIndependentTranscript() async throws {
         let source = "左のボタン、計器上端、視認性から言って、操作のしやすさ、見やすさが大切です。"
         let cue = VideoSubtitleCue(id: 1, start: 5, end: 11, source: source, translation: "原有译文")

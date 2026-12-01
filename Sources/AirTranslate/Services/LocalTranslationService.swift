@@ -67,6 +67,21 @@ enum LocalTranslationError: LocalizedError {
     case invalidURL, modelRequired, invalidResponse, emptyTranslation, truncated, interrupted, http(Int), server(Int, String)
     case untranslatedJapanese
     case indexHTTP(Int), indexInterrupted, indexTruncated, indexWrongLanguage, indexEmpty, indexInvalidCaption
+
+    static func httpFailure(status: Int, data: Data, authorization: String?) -> Self {
+        struct ServerError: Decodable {
+            struct Detail: Decodable { let message: String }
+            let error: Detail
+        }
+        guard let error = try? JSONDecoder().decode(ServerError.self, from: data) else { return .http(status) }
+        var message = error.error.message
+        if let authorization {
+            let token = authorization.replacingOccurrences(of: "Bearer ", with: "")
+            if !token.isEmpty { message = message.replacingOccurrences(of: token, with: "[已隐藏密钥]") }
+        }
+        return .server(status, String(message.prefix(600)))
+    }
+
     var httpStatus: Int? {
         switch self {
         case let .http(code), let .server(code, _): code
@@ -269,20 +284,8 @@ actor LocalTranslationService {
         guard let http = response as? HTTPURLResponse else { throw LocalTranslationError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             if online { throw LocalTranslationError.indexHTTP(http.statusCode) }
-            struct ServerError: Decodable {
-                struct Detail: Decodable { let message: String }
-                let error: Detail
-            }
-            if let error = try? JSONDecoder().decode(ServerError.self, from: data) {
-                var message = error.error.message
-                if let authorization = request.value(forHTTPHeaderField: "Authorization") {
-                    let token = authorization.replacingOccurrences(of: "Bearer ", with: "")
-                    if !token.isEmpty { message = message.replacingOccurrences(of: token, with: "[已隐藏密钥]") }
-                }
-                message = String(message.prefix(600))
-                throw LocalTranslationError.server(http.statusCode, message)
-            }
-            throw LocalTranslationError.http(http.statusCode)
+            throw LocalTranslationError.httpFailure(status: http.statusCode, data: data,
+                authorization: request.value(forHTTPHeaderField: "Authorization"))
         }
         guard data.count <= 4_000_000 else { throw LocalTranslationError.invalidResponse }
         return data
