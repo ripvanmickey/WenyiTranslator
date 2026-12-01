@@ -11,6 +11,9 @@ enum VideoSubtitleInput: String, CaseIterable, Identifiable {
     case gemini, youtube, imported
     var id: String { rawValue }
     var requiresAudioRecognition: Bool { self == .openAI || self == .gemini || self == .nemotron }
+    func supportsReview(_ mode: VideoSubtitleReviewMode) -> Bool {
+        requiresAudioRecognition || (self == .youtube && mode == .advanced)
+    }
     var audioEngine: VideoAudioRecognitionEngine { self == .nemotron ? .nemotron : self == .gemini ? .gemini : .openAI }
     var title: String {
         switch self {
@@ -518,7 +521,7 @@ final class VideoSubtitlePreloadStore {
     var canRerunAdvancedReview: Bool { canRunSourceReview(mode: .advanced, restarting: true) }
 
     private func canRunSourceReview(mode: VideoSubtitleReviewMode, restarting: Bool = false) -> Bool {
-        guard input.requiresAudioRecognition, !isPreparing, !isReviewingSource, !isClearingCache, hasMatchingDocument,
+        guard input.supportsReview(mode), !isPreparing, !isReviewingSource, !isClearingCache, hasMatchingDocument,
               let document, document.completed, document.audioProgress?.isRecognitionComplete != false,
               !document.cues.isEmpty else { return false }
         if captionSession != nil {
@@ -773,8 +776,9 @@ final class VideoSubtitlePreloadStore {
         let inputKey = selectedInput == .imported ? "import:" + importedHash : selectedInput.rawValue
         let providerKey = translationCacheProvider
         let importedCues = imported
-        let reviewAfterPreparation = selectedInput.requiresAudioRecognition
-            && (sourceReviewMode == .advanced || automaticallyReviewsSource)
+        let reviewMode = sourceReviewMode
+        let reviewAfterPreparation = selectedInput.supportsReview(reviewMode)
+            && (reviewMode == .advanced || automaticallyReviewsSource)
         let token = UUID(); generation = token
         preparation = Task {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wenyi-video-" + UUID().uuidString, isDirectory: true)
@@ -785,10 +789,10 @@ final class VideoSubtitlePreloadStore {
                 if generation == token {
                     isPreparing = false; preparation = nil
                     if reviewAfterPreparation && finishedNewPreparation && !Task.isCancelled {
-                        if sourceReviewMode == .advanced, let preparedAudio {
+                        if reviewMode == .advanced, let preparedAudio {
                             handedOff = startSourceReview(mode: .advanced, reusing: preparedAudio, directory: folder)
                         } else {
-                            reviewSource()
+                            _ = startSourceReview(mode: reviewMode)
                         }
                     }
                 }

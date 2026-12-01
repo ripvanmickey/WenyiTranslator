@@ -62,7 +62,7 @@ struct VideoSubtitlePreloadView: View {
                 captionSourceSection
                 translatorSection
 
-                if model.input.requiresAudioRecognition {
+                if model.input.supportsReview(.advanced) {
                     sourceReviewControls
                 }
 

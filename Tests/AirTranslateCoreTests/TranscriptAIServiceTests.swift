@@ -393,6 +393,57 @@ struct TranscriptAIServiceTests {
         #expect(model.error == nil && TranscriptAIMock.calls == 1)
     }
 
+    @Test @MainActor func youtubeCaptionsCanRunAdvancedReviewAfterPreparationOrFromCache() async throws {
+        for (wasPrepared, selectsReviewer) in [(true, true), (false, true), (false, false)] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let defaultsName = "YoutubeCaptionReview-\(UUID())"
+            let defaults = try #require(UserDefaults(suiteName: defaultsName))
+            defer { defaults.removePersistentDomain(forName: defaultsName) }
+            let cache = VideoSubtitleCache(root: folder)
+            let videoID = "M7lc1UVf-VE"
+            let cue = VideoSubtitleCue(id: 1, start: 1, end: 3, source: "字幕を読みました。", translation: "我看了字幕。")
+            try await cache.save(.init(videoID: videoID, title: "YouTube review fixture", sourceLanguage: "ja-JP",
+                targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: [cue], completed: wasPrepared))
+            let model = VideoSubtitlePreloadStore(cache: cache, reviewService: service(),
+                advancedReviewKey: { "test-astra-key" }, settingsDefaults: defaults, reviewAudio: { _ in
+                    Issue.record("A review without a proposed correction must not read audio")
+                    throw VideoSubtitleError.invalidAudio
+                })
+            model.input = .youtube
+            model.setVideoURLManually("https://www.youtube.com/watch?v=\(videoID)")
+            if selectsReviewer { model.selectedReviewModel = .astra }
+            await model.restoreCachedSelection()
+
+            #expect(!model.isReviewingSource && TranscriptAIMock.calls == 0)
+            if !selectsReviewer { #expect(!model.canReviewSource) }
+            TranscriptAIMock.handler = { request in
+                let payload = try advancedReviewPayload(request)
+                let lines = try #require(payload["lines"] as? [[String: Any]])
+                #expect(lines.first?["text"] as? String == cue.source)
+                return (200, try openAICompletion(#"{"corrections":[]}"#))
+            }
+            if wasPrepared {
+                #expect(model.canReviewSourceAdvanced)
+                model.reviewSourceAdvanced()
+            } else {
+                model.prepare()
+            }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while model.isPreparing || model.isReviewingSource {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let saved = try #require(try await cache.load(videoID: videoID, source: "ja-JP", target: "zh-CN",
+                                                          provider: "index", input: "youtube"))
+            #expect(saved.completed && saved.cues == [cue])
+            #expect(saved.reviewProgress?.mode == (selectsReviewer ? .advanced : nil))
+            #expect(saved.reviewProgress?.nextCue == (selectsReviewer ? 1 : nil))
+            #expect(model.canRerunAdvancedReview == selectsReviewer)
+            #expect(model.error == nil && TranscriptAIMock.calls == (selectsReviewer ? 1 : 0))
+        }
+    }
+
     @Test @MainActor func mediaAdvancedReviewUsesAstraAndRetranslatesWithTheSelectedModel() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
