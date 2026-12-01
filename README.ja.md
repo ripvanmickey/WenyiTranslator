@@ -1,4 +1,4 @@
-**1.16.28（ビルド 1304）** では、メディア字幕の確認設定を簡素化し、重複するローカルモデルをまとめ、ローカルサーバーのエラーの詳細を表示します。[リリースノート](docs/releases/1.16.28.md)
+**1.16.29（ビルド 1306）** では、対訳字幕の分割を修正し、確認時間の表示と YouTube 字幕の詳細確認に対応しました。ローカルモデルの設定を保存すると、設定を開いた選択欄に適用されます。[リリースノート](docs/releases/1.16.29.md)
 
 **1.16.6 / build 1268：** 端末内認識・メディア字幕の翻訳に Cloudflare Workers AI を追加しました。Account ID、Token、モデルを個別に設定し、サービスのロゴを同梱します。[設定と検証範囲](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.28（ビルド 1304）
+  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.29（ビルド 1306）
 </p>
 
 <p align="center">

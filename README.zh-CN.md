@@ -1,4 +1,4 @@
-**1.16.28（构建 1304）** 简化媒体审查设置，合并重复的本地模型项，并显示本地服务返回的具体错误。[发布说明](docs/releases/1.16.28.md)
+**1.16.29（构建 1306）** 修复双语字幕切分，新增审查计时和 YouTube 字幕高级审查，本地模型保存后应用到对应选择框。[发布说明](docs/releases/1.16.29.md)
 
 **1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.28（构建 1304）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.29（构建 1306）
 </p>
 
 <p align="center">

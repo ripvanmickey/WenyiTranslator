@@ -1,4 +1,4 @@
-**1.16.28 (build 1304)** simplifies media review, removes duplicate local models from pickers, and shows errors returned by local model servers. [Release notes](docs/releases/1.16.28.md)
+**1.16.29 (build 1306)** fixes bilingual caption pairing, adds review timing and YouTube caption review, and applies a saved local model to the picker that opened its settings. [Release notes](docs/releases/1.16.29.md)
 
 **1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.28 (build 1304)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.29 (build 1306)
 </p>
 
 <p align="center">

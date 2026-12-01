@@ -2,6 +2,14 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.29 - 2026-12-01
+
+- Keep source text and translation paired when splitting long media captions for playback and SRT export. The updated split applies to cached captions.
+- Show and save the elapsed time for caption review. Resuming a review adds to the previous duration, and reviewing every sentence again starts a new timer.
+- Retry malformed review JSON once with compatible models. Distinguish malformed review data, empty retranslations, and invalid saved progress.
+- YouTube captions support advanced review. Fetch audio only when a proposed edit needs verification.
+- Saving a local model applies it to the translation or review picker that opened the dialog. Keep the other picker's model and its caption cache selection.
+
 ## 1.16.28 - 2026-12-01
 
 - Media advanced review is controlled by the review model picker. It defaults to **None**. Selecting a model enables advanced review after preparation and lets you review completed subtitles.
