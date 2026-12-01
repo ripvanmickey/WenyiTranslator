@@ -274,17 +274,10 @@ struct VideoSubtitlePreloadView: View {
     }
     private var sourceReviewControls: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Toggle(AppText.ui("高级审查", "Advanced review", "詳細確認"),
-                   isOn: Binding(get: { model.sourceReviewMode == .advanced },
-                                 set: { model.sourceReviewMode = $0 ? .advanced : .standard }))
-                .toggleStyle(.switch)
-                .disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("mediaAdvancedReview")
-            if model.sourceReviewMode == .advanced { advancedReviewConfiguration }
+            reviewModelControls
             if model.isReviewingSource {
                 Button(AppText.ui("停止审查", "Stop review", "確認を停止")) { model.cancel() }
-            } else if model.sourceReviewMode == .advanced {
+            } else if model.selectedReviewModel != nil {
                 if model.canReviewSourceAdvanced || model.canRerunAdvancedReview { advancedReviewAction }
             } else if model.canReviewSource {
                 let title = model.sourceReviewCheckpoint == nil
@@ -297,16 +290,17 @@ struct VideoSubtitlePreloadView: View {
         }
     }
 
-    private var advancedReviewConfiguration: some View {
+    private var reviewModelControls: some View {
         let choices = model.availableReviewers
         return VStack(alignment: .leading, spacing: 8) {
             Text(AppText.ui("审查模型", "Review model", "確認モデル")).font(.system(size: 13, weight: .semibold))
             HStack(spacing: 8) {
-                Picker(AppText.ui("审查模型", "Review model", "確認モデル"), selection: $model.advancedReviewer) {
-                    if !choices.contains(model.advancedReviewer) {
-                        Text(unavailableModelTitle(model.advancedReviewer.title)).tag(model.advancedReviewer).disabled(true)
+                Picker(AppText.ui("审查模型", "Review model", "確認モデル"), selection: $model.selectedReviewModel) {
+                    Text(AppText.ui("无", "None", "なし")).tag(nil as VideoAdvancedReviewer?)
+                    if let selected = model.selectedReviewModel, !choices.contains(selected) {
+                        Text(unavailableModelTitle(selected.title)).tag(Optional(selected)).disabled(true)
                     }
-                    ForEach(choices) { Text($0.title).tag($0) }
+                    ForEach(choices) { Text($0.title).tag(Optional($0)) }
                 }
                 .pickerStyle(.menu).labelsHidden()
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -314,24 +308,28 @@ struct VideoSubtitlePreloadView: View {
                 Spacer(minLength: 0)
                 modelConfigurationMenu.accessibilityIdentifier("mediaConfigureReviewModels")
             }.disabled(model.isPreparing || model.isReviewingSource || model.isClearingCache)
-            if model.advancedReviewer == .astra {
-                note(AppText.ui("Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，短音频发送给 GPT-Transcribe。需要 OpenAI API 密钥。",
-                    "Astra receives captions, their translations, the video title, and context. GPT-Transcribe receives short excerpts when needed. An OpenAI API key is required.",
-                    "Astra に原文、訳文、タイトル、前後の字幕を送信します。確認が必要な短い音声は GPT-Transcribe に送信します。OpenAI の API キーが必要です。"))
-            } else {
-                if model.advancedReviewer == .index || model.advancedReviewer == .cloudflare {
-                    note(AppText.ui("所选审查服务会收到原文、译文、视频标题和前后字幕。",
-                        "The selected review service receives captions, their translations, the video title, and surrounding captions.",
-                        "選択した確認サービスに原文、訳文、動画タイトル、前後の字幕を送信します。"))
-                }
-                note(model.localReviewAudioAvailable
-                     ? AppText.ui("需要复听时，Nemotron 在本机识别短音频。", "Nemotron verifies short audio excerpts on this Mac when needed.", "必要に応じて、Nemotron がこの Mac で短い音声を再認識します。")
-                     : AppText.ui("下载 Nemotron 可在本机复听日语和英语。无法复听时会保留原文。",
-                        "Download Nemotron to verify Japanese and English audio on this Mac. The original text is kept when audio verification is unavailable.",
-                        "Nemotron をダウンロードすると、この Mac で日本語と英語の音声を確認できます。音声を確認できない場合は原文を保持します。"))
-            }
-            note(AppText.ui("需要修改的段落用所选翻译模型重译。", "The selected translation model retranslates affected captions.", "修正箇所は選択した翻訳モデルで再翻訳します。"))
+            if let reviewer = model.selectedReviewModel { advancedReviewNotes(for: reviewer) }
         }
+    }
+
+    @ViewBuilder private func advancedReviewNotes(for reviewer: VideoAdvancedReviewer) -> some View {
+        if reviewer == .astra {
+            note(AppText.ui("Astra 会收到原文、译文、视频标题和前后字幕。需要复听时，短音频发送给 GPT-Transcribe。需要 OpenAI API 密钥。",
+                "Astra receives captions, their translations, the video title, and context. GPT-Transcribe receives short excerpts when needed. An OpenAI API key is required.",
+                "Astra に原文、訳文、タイトル、前後の字幕を送信します。確認が必要な短い音声は GPT-Transcribe に送信します。OpenAI の API キーが必要です。"))
+        } else {
+            if reviewer == .index || reviewer == .cloudflare {
+                note(AppText.ui("所选审查服务会收到原文、译文、视频标题和前后字幕。",
+                    "The selected review service receives captions, their translations, the video title, and surrounding captions.",
+                    "選択した確認サービスに原文、訳文、動画タイトル、前後の字幕を送信します。"))
+            }
+            note(model.localReviewAudioAvailable
+                 ? AppText.ui("需要复听时，Nemotron 在本机识别短音频。", "Nemotron verifies short audio excerpts on this Mac when needed.", "必要に応じて、Nemotron がこの Mac で短い音声を再認識します。")
+                 : AppText.ui("下载 Nemotron 可在本机复听日语和英语。无法复听时会保留原文。",
+                    "Download Nemotron to verify Japanese and English audio on this Mac. The original text is kept when audio verification is unavailable.",
+                    "Nemotron をダウンロードすると、この Mac で日本語と英語の音声を確認できます。音声を確認できない場合は原文を保持します。"))
+        }
+        note(AppText.ui("需要修改的段落用所选翻译模型重译。", "The selected translation model retranslates affected captions.", "修正箇所は選択した翻訳モデルで再翻訳します。"))
     }
 
     private var advancedReviewAction: some View {

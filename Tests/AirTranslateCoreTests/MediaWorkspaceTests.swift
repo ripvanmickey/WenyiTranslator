@@ -783,6 +783,63 @@ struct MediaWorkspaceTests {
         #expect(model.cacheSelectionKey == indexKey)
     }
 
+    @Test func reviewModelStartsOffUntilExplicitlySelected() throws {
+        let suiteName = "MediaReviewSelection-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("astra", forKey: "mediaAdvancedReviewer")
+        let model = VideoSubtitlePreloadStore(settingsDefaults: defaults)
+
+        #expect(model.selectedReviewModel == nil)
+        #expect(model.sourceReviewMode == .standard)
+        model.selectedReviewModel = .index
+        #expect(model.selectedReviewModel == .index)
+        #expect(model.sourceReviewMode == .advanced)
+        model.selectedReviewModel = nil
+        #expect(model.selectedReviewModel == nil)
+        #expect(model.sourceReviewMode == .standard)
+        #expect(VideoSubtitlePreloadStore(settingsDefaults: defaults).selectedReviewModel == nil)
+    }
+
+    @Test func mediaModelMenusCollapseMatchingEndpointsAndKeepEachExistingSelection() throws {
+        let suiteName = "MediaDuplicateModels-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
+        var scopeWithKey: Bool?
+        let model = VideoSubtitlePreloadStore(hasLocalModelKey: { $0 == scopeWithKey }, settingsDefaults: defaults)
+        model.captionSession = session
+        session.localTranslation = .init(baseURL: "http://localhost:1235/v1", modelID: "hy-mt3-30b-a3b")
+        model.localReviewerConfiguration = .init(baseURL: "http://LOCALHOST:1235/v1/", modelID: "hy-mt3-30b-a3b")
+        let media = try #require(model.localServiceModels.first { $0.usesMediaKey })
+        let live = try #require(model.localServiceModels.first { !$0.usesMediaKey })
+
+        #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(media)))
+        #expect(!model.availableTranslators(managedModelInstalled: false).contains(.localServer(live)))
+        #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(media)))
+        #expect(!model.availableReviewers(managedModelInstalled: false).contains(.localServer(live)))
+
+        scopeWithKey = false
+        #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(live)))
+        #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(live)))
+
+        model.translator = .localServer(live)
+        model.selectedReviewModel = .localServer(live)
+        scopeWithKey = true
+        #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(live)))
+        #expect(!model.availableTranslators(managedModelInstalled: false).contains(.localServer(media)))
+        #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(live)))
+        #expect(!model.availableReviewers(managedModelInstalled: false).contains(.localServer(media)))
+        #expect(model.translationTextModel == .local(live.configuration))
+
+        session.localTranslation.baseURL = "https://localhost:1235/v1"
+        let separateEndpoint = try #require(model.localServiceModels.first { !$0.usesMediaKey })
+        #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(separateEndpoint)))
+        #expect(model.availableTranslators(managedModelInstalled: false).contains(.localServer(media)))
+        #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(separateEndpoint)))
+        #expect(model.availableReviewers(managedModelInstalled: false).contains(.localServer(media)))
+    }
+
     @Test func geminiMediaUsesItsOwnAudioEngineAndCheckpointKey() {
         let model = VideoSubtitlePreloadStore()
         model.videoURL = "https://www.youtube.com/watch?v=PMGSdzyRZUw"

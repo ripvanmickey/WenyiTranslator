@@ -61,6 +61,18 @@ struct MediaLocalServiceModel: Codable, Hashable, Sendable {
             : name
     }
 
+    func representsSameModel(as other: Self) -> Bool {
+        modelID == other.modelID && normalizedEndpoint == other.normalizedEndpoint
+    }
+
+    private var normalizedEndpoint: URLComponents? {
+        guard var components = URLComponents(string: baseURL) else { return nil }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        components.path = "/v1"
+        return components
+    }
+
     var reference: String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -216,7 +228,14 @@ final class VideoSubtitlePreloadStore {
     var translator = VideoSubtitleTranslator.index
     var automaticallyReviewsSource = false
     var sourceReviewMode = VideoSubtitleReviewMode.standard
-    private var advancedReviewerID = UserDefaults.standard.string(forKey: "mediaAdvancedReviewer") ?? "astra"
+    private var advancedReviewerID: String
+    var selectedReviewModel: VideoAdvancedReviewer? {
+        get { sourceReviewMode == .advanced ? advancedReviewer : nil }
+        set {
+            if let newValue { advancedReviewer = newValue }
+            sourceReviewMode = newValue == nil ? .standard : .advanced
+        }
+    }
     var advancedReviewer: VideoAdvancedReviewer {
         get {
             if advancedReviewerID == "localServer" {
@@ -226,16 +245,13 @@ final class VideoSubtitlePreloadStore {
         }
         set {
             advancedReviewerID = newValue.rawValue
-            UserDefaults.standard.set(advancedReviewerID, forKey: "mediaAdvancedReviewer")
+            settingsDefaults.set(advancedReviewerID, forKey: "mediaAdvancedReviewer")
         }
     }
-    var localReviewerConfiguration: LocalTranslationConfiguration? =
-        UserDefaults.standard.data(forKey: "mediaLocalReviewerConfiguration").flatMap {
-            try? JSONDecoder().decode(LocalTranslationConfiguration.self, from: $0)
-        } {
+    var localReviewerConfiguration: LocalTranslationConfiguration? {
         didSet {
             let data = localReviewerConfiguration.flatMap { try? JSONEncoder().encode($0) }
-            UserDefaults.standard.set(data, forKey: "mediaLocalReviewerConfiguration")
+            settingsDefaults.set(data, forKey: "mediaLocalReviewerConfiguration")
         }
     }
     var browser = VideoPlaybackBrowser.chrome
@@ -290,13 +306,17 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private let audio = VideoAudioTranscription()
     @ObservationIgnored private let openAI = OpenAITranslationService()
     @ObservationIgnored private let indexTranslation: LocalTranslationService
+    @ObservationIgnored private let settingsDefaults: UserDefaults
+    @ObservationIgnored private let hasLocalModelKey: (Bool) -> Bool
     @ObservationIgnored private var overlay: VideoSubtitleOverlayController?
     @ObservationIgnored private var playbackPartsCache: [Int: (cue: VideoSubtitleCue, parts: [VideoSubtitleCue])] = [:]
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
          browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared,
          indexTranslation: LocalTranslationService = .shared,
+         hasLocalModelKey: @escaping (Bool) -> Bool = LocalTranslationAPIKeyStore.hasAPIKey(forReview:),
          advancedReviewKey: @escaping @Sendable () throws -> String? = { try OpenAIAPIKeyStore.readAPIKey() },
+         settingsDefaults: UserDefaults = .standard,
          reviewAudio: AudioReviewEvidence? = nil) {
         self.connection = connection
         self.cache = cache
@@ -304,6 +324,12 @@ final class VideoSubtitlePreloadStore {
         self.reviewService = reviewService
         self.indexTranslation = indexTranslation
         self.advancedReviewKey = advancedReviewKey
+        self.settingsDefaults = settingsDefaults
+        self.hasLocalModelKey = hasLocalModelKey
+        advancedReviewerID = settingsDefaults.string(forKey: "mediaAdvancedReviewer") ?? "astra"
+        localReviewerConfiguration = settingsDefaults.data(forKey: "mediaLocalReviewerConfiguration").flatMap {
+            try? JSONDecoder().decode(LocalTranslationConfiguration.self, from: $0)
+        }
         reviewAudioOverride = reviewAudio
     }
 
@@ -399,6 +425,14 @@ final class VideoSubtitlePreloadStore {
         return [media, live].compactMap { $0 }
     }
 
+    private func menuLocalModels(keeping selected: MediaLocalServiceModel?) -> [MediaLocalServiceModel] {
+        let models = localServiceModels
+        guard let media = models.first, let live = models.dropFirst().first,
+              media.representsSameModel(as: live) else { return models }
+        if let selected, models.contains(selected) { return [selected] }
+        return !hasLocalModelKey(media.usesMediaKey) && hasLocalModelKey(live.usesMediaKey) ? [live] : [media]
+    }
+
     var availableTranslators: [VideoSubtitleTranslator] {
         availableTranslators(managedModelInstalled: ManagedTranslationModel.shared.installed)
     }
@@ -408,7 +442,8 @@ final class VideoSubtitlePreloadStore {
         if captionSession?.hasOpenAIAPIKey == true { models.append(.openAI) }
         if cloudflareAvailable { models.append(.cloudflare) }
         if managedModelInstalled { models.append(.hyMT3) }
-        return models + localServiceModels.map(VideoSubtitleTranslator.localServer)
+        let selected: MediaLocalServiceModel? = if case let .localServer(local) = translator { local } else { nil }
+        return models + menuLocalModels(keeping: selected).map(VideoSubtitleTranslator.localServer)
     }
 
     var availableReviewers: [VideoAdvancedReviewer] {
@@ -420,7 +455,9 @@ final class VideoSubtitlePreloadStore {
         if captionSession?.hasOpenAIAPIKey == true { models.append(.astra) }
         if cloudflareAvailable { models.append(.cloudflare) }
         if managedModelInstalled { models.append(.hyMT3) }
-        return models + localServiceModels.map(VideoAdvancedReviewer.localServer)
+        let selected: MediaLocalServiceModel? = if advancedReviewerID != "localServer",
+                                                   case let .localServer(local) = advancedReviewer { local } else { nil }
+        return models + menuLocalModels(keeping: selected).map(VideoAdvancedReviewer.localServer)
     }
 
     var translationTextModel: TranscriptAIModel {
