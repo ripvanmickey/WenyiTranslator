@@ -12,7 +12,7 @@
   <link rel="alternate" hreflang="ja" href="https://ripvanmickey.github.io/WenyiTranslator/ja/">
   <link rel="alternate" hreflang="x-default" href="https://ripvanmickey.github.io/WenyiTranslator/">
   <link rel="icon" href="../assets/wenyi-site-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../assets/wenyi-site.css?v=62414afe3bde">
+  <link rel="stylesheet" href="../assets/wenyi-site.css?v=191ee8a2a6fa">
 </head>
 <body>
   <header class="wrap masthead">
@@ -35,9 +35,22 @@
         <h1 id="hero-title">Mac で使える<span>リアルタイム二言語字幕</span></h1>
         <p class="lede">動画、ポッドキャスト、会議で聞こえる音声を、私が字幕にします。原文と訳文を並べて、内容の理解をお手伝いします。</p>
         <div class="actions">
-          <a class="button" href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest">DMG をダウンロード <span aria-hidden="true">↓</span></a>
+          <div class="stable-download">
+            <a class="button" href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest">正式版（DMG）をダウンロード <span aria-hidden="true">↓</span></a>
+            <p class="release-version">0.1.0 · ビルド 1320</p>
+          </div>
           <a href="https://github.com/ripvanmickey/WenyiTranslator">ソースコード</a>
         </div>
+        <a class="beta-preview" href="https://github.com/ripvanmickey/WenyiTranslator/releases/tag/v0.1.1-beta.1">
+          <span class="sound-wave" aria-hidden="true">
+            <span class="wave-ring"></span><span class="wave-ring"></span><span class="wave-ring"></span>
+            <span class="wave-bars"><span></span><span></span><span></span><span></span><span></span></span>
+          </span>
+          <span class="beta-copy">
+            <strong>日次ベータ版を試す <span aria-hidden="true">↗</span></strong>
+            <span class="release-version">0.1.1-beta.1 · ビルド 1321 · ZIP</span>
+          </span>
+        </a>
       </div>
       <div class="presenter">
         <p class="greeting">こんにちは、聞訳です。<span>言葉を、もっと近くに。</span></p>
@@ -47,14 +60,15 @@
     <section class="details" id="features" aria-labelledby="features-title">
       <h2 id="features-title">聞き取りから振り返りまで</h2>
       <div class="features">
-        <article><h3>YouTube 字幕の事前読み込み</h3><p>Chrome／Safari の動画時間に字幕を同期します。既定では端末内 Nemotron で音声を認識し、字幕テキストを Index オンライン翻訳に送信します。条件が一致するキャッシュを自動で読み込み、不足分から再開できます。</p></article>
+        <article><h3>YouTube 字幕の事前読み込み</h3><p>Chrome や Safari で開いている YouTube 動画を自動検出し、タイトルを表示します。字幕は再生位置に同期し、一致するキャッシュがあれば前回の続きから処理できます。</p></article>
         <article>
           <h3>フローティング字幕</h3>
           <p>原文、訳文、またはその両方を表示できます。動画を見ながら、字幕をプレーヤーの近くに配置できます。</p>
         </article>
         <article>
           <h3>端末内の音声認識</h3>
-          <p>アプリ内で Nemotron または英語の試用向け Qwen3-ASR 0.6B をダウンロードできます。翻訳には同じ Mac 上の LM Studio、または翻訳対象のテキストだけを送信する Index オンライン翻訳を使えます。</p>
+          <p>多言語には Nemotron 0.6B、英語には Qwen3-ASR 0.6B を選べます。Nemotron 30B の実行環境は必要に応じてダウンロードされます。最小構成の目安は、ユニファイドメモリ 64 GB と空き容量 35 GB です。</p>
+          <p>端末内で認識する場合、音声は Mac 内に留まります。オンライン翻訳を選ぶと、字幕と取得できた動画情報が翻訳サービスに送信される場合があります。</p>
         </article>
         <article>
           <h3>文字起こしの保存と管理</h3>
@@ -65,13 +79,13 @@
     <section class="workflow" id="setup" aria-labelledby="setup-title">
       <div>
         <h2 id="setup-title">Mac で使い始める</h2>
-        <p>聞訳 1.16.20（ビルド 1291）は Apple Silicon（M1 以降）と macOS 14.0 以降に対応します。macOS 27 にも対応し、表示言語は日本語、英語、簡体字中国語から選べます。</p>
+        <p>聞訳は Apple Silicon（M1 以降）と macOS 14.0 以降に対応します。macOS 27 にも対応し、表示言語は日本語、英語、簡体字中国語から選べます。</p>
         <p><a href="https://github.com/ripvanmickey/WenyiTranslator/blob/master/README.ja.md#インストールと設定">詳しいインストールガイド ↗</a></p>
       </div>
       <ol>
-        <li><strong>聞訳をインストールします。</strong> DMG を開き、「闻译.app」を「アプリケーション」にドラッグします。</li>
-        <li><strong>音声入力を選びます。</strong> Mac の音声、マイク、またはメディアモードで YouTube を選び、必要な権限を許可します。システム音声のみの取り込みには macOS 14.2 以降が必要です。</li>
-        <li><strong>音声認識と翻訳を設定します。</strong> ローカルモードで音声認識モデルをダウンロードし、必要に応じて LM Studio または Index オンライン翻訳を設定します。</li>
+        <li><strong>聞訳をインストールします。</strong> 正式版の DMG を開くか、ベータ版の ZIP を解凍し、「闻译.app」を「アプリケーション」にドラッグします。</li>
+        <li><strong>入力を選びます。</strong> Mac の音声かマイクを選びます。メディアモードでは Chrome または Safari を選び、「現在の動画を自動検出」をクリックします。必要な権限を許可します。システム音声のみの取り込みには macOS 14.2 以降が必要です。</li>
+        <li><strong>音声認識と翻訳を設定します。</strong> メディアモードの初期設定は OpenAI GPT-Transcribe で、OpenAI API キーが必要です。端末内の音声認識も選べます。翻訳には Index オンライン翻訳を使うか、LM Studio などのローカル翻訳サービスを設定します。</li>
         <li><strong>聞き取りを開始します。</strong> 原文と訳文の言語を選び、字幕に表示する内容を設定します。</li>
       </ol>
     </section>

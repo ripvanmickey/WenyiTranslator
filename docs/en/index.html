@@ -12,7 +12,7 @@
   <link rel="alternate" hreflang="ja" href="https://ripvanmickey.github.io/WenyiTranslator/ja/">
   <link rel="alternate" hreflang="x-default" href="https://ripvanmickey.github.io/WenyiTranslator/">
   <link rel="icon" href="../assets/wenyi-site-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../assets/wenyi-site.css?v=62414afe3bde">
+  <link rel="stylesheet" href="../assets/wenyi-site.css?v=191ee8a2a6fa">
 </head>
 <body>
   <header class="wrap masthead">
@@ -35,9 +35,22 @@
         <h1 id="hero-title">Live captions &amp; translation<span>for Mac</span></h1>
         <p class="lede">Watching videos, listening to podcasts, or joining a meeting? Let me turn the audio you hear into captions, with the original and translation side by side.</p>
         <div class="actions">
-          <a class="button" href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest">Download DMG <span aria-hidden="true">↓</span></a>
+          <div class="stable-download">
+            <a class="button" href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest">Download stable DMG <span aria-hidden="true">↓</span></a>
+            <p class="release-version">0.1.0 · build 1320</p>
+          </div>
           <a href="https://github.com/ripvanmickey/WenyiTranslator">View source</a>
         </div>
+        <a class="beta-preview" href="https://github.com/ripvanmickey/WenyiTranslator/releases/tag/v0.1.1-beta.1">
+          <span class="sound-wave" aria-hidden="true">
+            <span class="wave-ring"></span><span class="wave-ring"></span><span class="wave-ring"></span>
+            <span class="wave-bars"><span></span><span></span><span></span><span></span><span></span></span>
+          </span>
+          <span class="beta-copy">
+            <strong>Try the daily Beta <span aria-hidden="true">↗</span></strong>
+            <span class="release-version">0.1.1-beta.1 · build 1321 · ZIP</span>
+          </span>
+        </a>
       </div>
       <div class="presenter">
         <p class="greeting">Hi, I&#x27;m Wenyi.<span>Bringing languages closer.</span></p>
@@ -47,14 +60,15 @@
     <section class="details" id="features" aria-labelledby="features-title">
       <h2 id="features-title">From listening to reviewing</h2>
       <div class="features">
-        <article><h3>YouTube caption preloading</h3><p>Prepare captions while watching in Chrome or Safari. Media defaults to on-device Nemotron audio recognition and Index translation for the caption text. Matching caches load automatically, and unfinished subtitles can resume.</p></article>
+        <article><h3>YouTube caption preloading</h3><p>Automatically find an open YouTube video in Chrome or Safari, display its title, and sync captions with playback. Resume from where you left off when a matching local cache is available.</p></article>
         <article>
           <h3>Floating bilingual captions</h3>
           <p>Show the original text, the translation, or both. Keep the captions near the video as you watch.</p>
         </article>
         <article>
           <h3>On-device speech recognition</h3>
-          <p>Download Nemotron in the app, or try Qwen3-ASR 0.6B for English speech recognition. Translate through LM Studio on the same Mac, or use Index online translation, which receives only the text to translate.</p>
+          <p>Use Nemotron 0.6B for multiple languages or choose Qwen3-ASR 0.6B for English. The Nemotron 30B runtime downloads on demand. Its estimated minimum requirements are 64 GB of unified memory and 35 GB of free storage.</p>
+          <p>On-device recognition keeps audio on your Mac. If you choose online translation, the selected service may receive captions and available video metadata.</p>
         </article>
         <article>
           <h3>Save and manage transcripts</h3>
@@ -65,13 +79,13 @@
     <section class="workflow" id="setup" aria-labelledby="setup-title">
       <div>
         <h2 id="setup-title">Get started on Mac</h2>
-        <p>Wenyi 1.16.20 (build 1291) requires Apple Silicon (M1 or later) and macOS 14.0 or later, including macOS 27. The interface is available in English, Simplified Chinese, and Japanese.</p>
+        <p>Wenyi requires Apple Silicon (M1 or later) and macOS 14.0 or later, including macOS 27. The interface is available in English, Simplified Chinese, and Japanese.</p>
         <p><a href="https://github.com/ripvanmickey/WenyiTranslator/blob/master/README.md#installation-and-setup">Read the full installation guide ↗</a></p>
       </div>
       <ol>
-        <li><strong>Install Wenyi.</strong> Open the downloaded DMG and drag Wenyi into Applications.</li>
-        <li><strong>Choose an audio input.</strong> Select Mac Audio, Microphone, or Media to connect YouTube, and grant permission when prompted. Audio-only system capture requires macOS 14.2 or later.</li>
-        <li><strong>Set up recognition and translation.</strong> Download a speech model in local mode, then configure LM Studio or choose Index online translation.</li>
+        <li><strong>Install Wenyi.</strong> Open the stable DMG or extract the Beta ZIP, then drag Wenyi into Applications.</li>
+        <li><strong>Choose an input.</strong> Select Mac Audio or Microphone. In Media mode, select Chrome or Safari and click “Locate current video.” Grant permission when prompted. Audio-only system capture requires macOS 14.2 or later.</li>
+        <li><strong>Set up recognition and translation.</strong> Media initially selects OpenAI GPT-Transcribe, which requires an OpenAI API key. You can select on-device recognition instead. Use Index online translation or configure a local translation service such as LM Studio.</li>
         <li><strong>Start listening.</strong> Select the source and target languages and choose what to show in the captions.</li>
       </ol>
     </section>

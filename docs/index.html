@@ -12,7 +12,7 @@
   <link rel="alternate" hreflang="ja" href="https://ripvanmickey.github.io/WenyiTranslator/ja/">
   <link rel="alternate" hreflang="x-default" href="https://ripvanmickey.github.io/WenyiTranslator/">
   <link rel="icon" href="./assets/wenyi-site-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./assets/wenyi-site.css?v=62414afe3bde">
+  <link rel="stylesheet" href="./assets/wenyi-site.css?v=191ee8a2a6fa">
 </head>
 <body>
   <header class="wrap masthead">
@@ -35,9 +35,22 @@
         <h1 id="hero-title">Mac 实时<span>双语字幕</span></h1>
         <p class="lede">看外语视频、听播客或开会时，让我把你听到的声音变成字幕。原文与译文对照，陪你轻松看懂每一段内容。</p>
         <div class="actions">
-          <a class="button" href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest">下载 DMG <span aria-hidden="true">↓</span></a>
+          <div class="stable-download">
+            <a class="button" href="https://github.com/ripvanmickey/WenyiTranslator/releases/latest">下载正式版 DMG <span aria-hidden="true">↓</span></a>
+            <p class="release-version">0.1.0 · 构建 1320</p>
+          </div>
           <a href="https://github.com/ripvanmickey/WenyiTranslator">查看源码</a>
         </div>
+        <a class="beta-preview" href="https://github.com/ripvanmickey/WenyiTranslator/releases/tag/v0.1.1-beta.1">
+          <span class="sound-wave" aria-hidden="true">
+            <span class="wave-ring"></span><span class="wave-ring"></span><span class="wave-ring"></span>
+            <span class="wave-bars"><span></span><span></span><span></span><span></span><span></span></span>
+          </span>
+          <span class="beta-copy">
+            <strong>试用日更 Beta <span aria-hidden="true">↗</span></strong>
+            <span class="release-version">0.1.1-beta.1 · 构建 1321 · ZIP</span>
+          </span>
+        </a>
       </div>
       <div class="presenter">
         <p class="greeting">你好，我是闻译。<span>让语言，更靠近。</span></p>
@@ -47,14 +60,15 @@
     <section class="details" id="features" aria-labelledby="features-title">
       <h2 id="features-title">从观看到回顾</h2>
       <div class="features">
-        <article><h3>YouTube 字幕预加载</h3><p>在 Chrome／Safari 观看视频，提前准备整句字幕并按视频时间同步。默认在本机使用 Nemotron 识别音轨，字幕文字由 Index 在线翻译。匹配的本机缓存自动载入，未完成部分可继续处理。</p></article>
+        <article><h3>YouTube 字幕预加载</h3><p>自动定位 Chrome 或 Safari 中打开的 YouTube 视频，显示标题，并按播放时间同步字幕。本机有匹配的缓存时，可从上次进度继续。</p></article>
         <article>
           <h3>悬浮双语字幕</h3>
           <p>按需显示原文、译文或两者。播放视频时，可以把字幕放在播放器附近。</p>
         </article>
         <article>
-          <h3>本机识别，两种翻译方式</h3>
-          <p>在应用里下载 Nemotron，或下载 Qwen3-ASR 0.6B 试用英语识别。翻译可使用同一台 Mac 上的 LM Studio，也可选择仅发送字幕文字的 Index 在线翻译。</p>
+          <h3>本机语音识别</h3>
+          <p>多语言推荐 Nemotron 0.6B，英语可选 Qwen3-ASR 0.6B。Nemotron 30B 的运行组件按需下载，最低配置估算为 64 GB 统一内存和 35 GB 可用空间。</p>
+          <p>使用本机识别时，音轨留在 Mac。所选在线翻译服务可能收到字幕及可用的视频资料。</p>
         </article>
         <article>
           <h3>保存与管理记录</h3>
@@ -65,13 +79,13 @@
     <section class="workflow" id="setup" aria-labelledby="setup-title">
       <div>
         <h2 id="setup-title">在 Mac 上开始</h2>
-        <p>闻译 1.16.20（构建 1291）适用于 M1 及以上芯片，最低系统为 macOS 14.0，并支持 macOS 27。界面支持简体中文、英语和日语。</p>
+        <p>闻译适用于 M1 及以上芯片，要求 macOS 14.0 或以上，支持 macOS 27。界面支持简体中文、英语和日语。</p>
         <p><a href="https://github.com/ripvanmickey/WenyiTranslator/blob/master/README.zh-CN.md#安装与配置">打开完整安装指南 ↗</a></p>
       </div>
       <ol>
-        <li><strong>安装闻译。</strong> 打开下载的 DMG，将闻译拖到「应用程序」。</li>
-        <li><strong>选择输入。</strong> 使用 Mac 音频、麦克风，或选择媒体模式连接 YouTube，按提示授予权限。纯系统音频采集需要 macOS 14.2 或更新版本。</li>
-        <li><strong>准备识别和翻译。</strong> 在本体模型下载识别模型，按需配置 LM Studio 或选择 Index 在线翻译。</li>
+        <li><strong>安装闻译。</strong> 打开正式版 DMG 或解压 Beta ZIP，再把「闻译.app」拖到「应用程序」。</li>
+        <li><strong>选择输入。</strong> 选择 Mac 音频、麦克风，或在媒体模式选择 Chrome／Safari 后点击「自动定位当前视频」。按提示授予权限。纯系统音频采集需要 macOS 14.2 或以上。</li>
+        <li><strong>准备识别和翻译。</strong> 媒体默认选用 OpenAI GPT-Transcribe，需要 OpenAI API 密钥，也可选择本机识别。可使用 Index 在线翻译或配置 LM Studio 等本地翻译服务。</li>
         <li><strong>开始监听。</strong> 选择原文和译文语言，再打开需要的字幕输出。</li>
       </ol>
     </section>
