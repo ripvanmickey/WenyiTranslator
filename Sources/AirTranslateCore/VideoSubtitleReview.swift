@@ -799,6 +799,7 @@ public enum VideoSubtitleReviewPipeline {
         recordDiagnostics: Bool = false,
         reviewerID: String? = nil,
         screen: ((VideoSubtitleScreeningBatch) async throws -> [Int])? = nil,
+        shouldStopOnScreenError: (Error) -> Bool = { _ in false },
         review: (VideoSubtitleReviewBatch) async throws -> String,
         retryMalformedReview: ((VideoSubtitleReviewBatch) async throws -> String)? = nil,
         audioEvidence: ((VideoAudioRange) async throws -> VideoSubtitleAudioReviewEvidence)? = nil,
@@ -847,6 +848,7 @@ public enum VideoSubtitleReviewPipeline {
                     throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
+                    if shouldStopOnScreenError(error) { throw error }
                     // An unusable scan leaves this range eligible for deep review.
                     selected.formUnion(batch.range)
                 }

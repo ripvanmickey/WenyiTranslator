@@ -102,11 +102,22 @@ class DarwinProcesses:
 
 
 def find_conflict(processes, own_pid):
+    studio_parents = []
+    large_node_pids = set()
     for pid in processes.identifiers():
         if pid == own_pid:
             continue
         path = processes.path(pid)
         name = os.path.basename(path)
+        studio_bundle = any(f"/{bundle}/contents/" in path for bundle in ("bionic.app", "lm studio.app", "lmstudio.app"))
+        if studio_bundle:
+            studio_parents.append(pid)
+        if name == "node" and processes.memory_bytes(pid) >= LARGE_RUNTIME_BYTES:
+            # Some MLX backends run within a Node worker. Require corroboration
+            # from its installed runtime path or parent app bundle.
+            if studio_bundle or path.endswith(("/.lmstudio/.internal/utils/node", "/.lmstudio/apps/bionic/.internal/utils/node")):
+                return "Bionic / LM Studio model runner"
+            large_node_pids.add(pid)
         if name in {"llama-server", "llama-cli"} or name.startswith(("llama-server-", "llama-cli-")):
             return "llama-server / Bionic / LM Studio"
         if name.startswith(("lmstudio-llama", "lmstudio_llama", "lmstudio-mlx", "lmstudio_mlx")):
@@ -128,6 +139,8 @@ def find_conflict(processes, own_pid):
             # is a conservative signal without reading anyone's command line.
             if processes.memory_bytes(pid) >= LARGE_RUNTIME_BYTES:
                 return "Python / local model runtime"
+    if large_node_pids and any(large_node_pids.intersection(processes.children(pid)) for pid in studio_parents):
+        return "Bionic / LM Studio model runner"
     return None
 
 

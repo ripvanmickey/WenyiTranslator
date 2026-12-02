@@ -28,8 +28,8 @@ enum ManagedHyMT3 {
 }
 
 enum ManagedTranslationError: LocalizedError {
-    case downloadRequired, runtimeUnavailable, launchFailed
-    case nemotronTranscribeActive, modelLockUnavailable
+    case downloadRequired, runtimeUnavailable, launchFailed, shutdownFailed
+    case localModelActive, modelLockUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -39,22 +39,23 @@ enum ManagedTranslationError: LocalizedError {
             AppText.ui("应用缺少模型下载组件。", "The app is missing its model download component.", "モデルのダウンロード用コンポーネントがありません。")
         case .launchFailed:
             AppText.ui("Hy-MT3-7B 无法启动。请检查可用内存。", "Hy-MT3-7B could not start. Check available memory.", "Hy-MT3-7B を起動できませんでした。空きメモリを確認してください。")
-        case .nemotronTranscribeActive:
-            AppText.ui("Nemotron 30B 正在运行。请停止识别或复听，再重试本地翻译。", "Nemotron 30B is running. Stop transcription or audio review, then retry local translation.", "Nemotron 30B を実行中です。文字起こしまたは聞き直しを停止してからローカル翻訳を再試行してください。")
+        case .shutdownFailed:
+            AppText.ui("Hy-MT3-7B 尚未退出。请稍后再启动本地模型。", "Hy-MT3-7B has not exited. Try starting the local model again in a moment.", "Hy-MT3-7B が終了していません。しばらく待ってからローカルモデルを起動してください。")
+        case .localModelActive:
+            AppText.ui("另一个本地模型任务仍在运行。请等它退出后继续。", "Another local model is still running. Wait for it to exit before continuing.", "別のローカルモデルが実行中です。終了してから続行してください。")
         case .modelLockUnavailable:
             AppText.ui("无法检查本地模型是否可以同时运行。请检查闻译模型目录的权限后重试。", "The local model lock is unavailable. Check permissions on the Wenyi model directory and try again.", "ローカルモデルのロックを利用できません。聞訳のモデルフォルダのアクセス権を確認してから再試行してください。")
         }
     }
 }
 
-/// Keep a shared lock until the managed worker exits. The 30B bridge uses an
-/// exclusive lock on this same path, including across app instances.
-private final class ManagedTranslationModelLock: @unchecked Sendable {
+/// Local text work and the 30B bridge take turns holding the same lock,
+/// including across app instances.
+final class ManagedTranslationModelLock: @unchecked Sendable {
     private let mutex = NSLock()
     private var descriptor: Int32
 
-    init() throws {
-        let directory = ManagedASRRuntime.data
+    init(directory: URL = ManagedASRRuntime.data) throws {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {
@@ -66,10 +67,10 @@ private final class ManagedTranslationModelLock: @unchecked Sendable {
             return Darwin.open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
         }
         guard fd >= 0 else { throw ManagedTranslationError.modelLockUnavailable }
-        guard flock(fd, LOCK_SH | LOCK_NB) == 0 else {
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             let failure = errno
             _ = Darwin.close(fd)
-            throw failure == EWOULDBLOCK ? ManagedTranslationError.nemotronTranscribeActive : .modelLockUnavailable
+            throw failure == EWOULDBLOCK ? ManagedTranslationError.localModelActive : .modelLockUnavailable
         }
         descriptor = fd
     }
@@ -164,25 +165,88 @@ actor ManagedTranslationRuntime {
         let connection: Connection
         let process: Process
         let observer: NSObjectProtocol
+        let modelLock: ManagedTranslationModelLock
     }
     private var active: Launch?
+    private var retiring: Launch?
     private var starting: Task<Connection, Error>?
+    private var stopping: Task<Void, Error>?
     private let directory: URL
 
     init(directory: URL = ManagedHyMT3.directory) { self.directory = directory }
 
     func connection() async throws -> Connection {
+        while let stopping { try await stopping.value }
+        try Task.checkCancellation()
         guard ManagedHyMT3.isInstalled(in: directory) else { throw ManagedTranslationError.downloadRequired }
         if let active {
             if active.process.isRunning { return active.connection }
             NotificationCenter.default.removeObserver(active.observer)
+            active.modelLock.release()
             self.active = nil
         }
-        if let starting { return try await starting.value }
-        let task = Task { try await launch() }
-        starting = task
-        defer { starting = nil }
-        return try await task.value
+        if starting == nil, retiring != nil {
+            try await stopWhenIdle()
+            return try await connection()
+        }
+        let task: Task<Connection, Error>
+        if let starting {
+            task = starting
+        } else {
+            task = Task {
+                defer { starting = nil }
+                return try await launch()
+            }
+            starting = task
+        }
+        let connection = try await task.value
+        try Task.checkCancellation()
+        guard stopping == nil else { throw CancellationError() }
+        return connection
+    }
+
+    /// Call after the last operation using this model has released it.
+    func stopWhenIdle() async throws {
+        if let stopping { return try await stopping.value }
+        guard active != nil || starting != nil || retiring != nil else { return }
+        let task = Task {
+            defer { stopping = nil }
+            if let starting {
+                starting.cancel()
+                _ = await starting.result
+            }
+            if let active {
+                retiring = active
+                self.active = nil
+            }
+            try await finishRetiringWorker()
+        }
+        stopping = task
+        try await task.value
+    }
+
+    private func finishRetiringWorker() async throws {
+        guard let retiring else { return }
+        let process = retiring.process
+        let didExit = await Task {
+            if process.isRunning { process.terminate() }
+            let gracefulDeadline = ContinuousClock.now + .seconds(3)
+            while process.isRunning, ContinuousClock.now < gracefulDeadline {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            // Only signal the child this runtime launched. Keep its model lock
+            // until it actually exits, including when graceful shutdown stalls.
+            if process.isRunning { _ = Darwin.kill(process.processIdentifier, SIGKILL) }
+            let forceDeadline = ContinuousClock.now + .seconds(2)
+            while process.isRunning, ContinuousClock.now < forceDeadline {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            return !process.isRunning
+        }.value
+        guard didExit else { throw ManagedTranslationError.shutdownFailed }
+        NotificationCenter.default.removeObserver(retiring.observer)
+        retiring.modelLock.release()
+        self.retiring = nil
     }
 
     private func launch() async throws -> Connection {
@@ -192,6 +256,7 @@ actor ManagedTranslationRuntime {
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
         for gpu in [true, false] {
+            try Task.checkCancellation()
             let port = Int.random(in: 17_000...57_000)
             let root = URL(string: "http://127.0.0.1:\(port)")!
             let token = UUID().uuidString + UUID().uuidString
@@ -221,6 +286,8 @@ actor ManagedTranslationRuntime {
                                                                   object: nil, queue: nil) { _ in
                 if process.isRunning { process.terminate() }
             }
+            let connection = Connection(baseURL: root.appendingPathComponent("v1"), apiKey: token)
+            let worker = Launch(connection: connection, process: process, observer: observer, modelLock: modelLock)
             let deadline = ContinuousClock.now + .seconds(75)
             var request = URLRequest(url: root.appendingPathComponent("v1/models"))
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -228,15 +295,15 @@ actor ManagedTranslationRuntime {
                 if let (data, response) = try? await session.data(for: request),
                    (response as? HTTPURLResponse)?.statusCode == 200,
                    let records = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]],
-                   records.contains(where: { $0["id"] as? String == ManagedHyMT3.modelID }), process.isRunning {
-                    let connection = Connection(baseURL: root.appendingPathComponent("v1"), apiKey: token)
-                    active = .init(connection: connection, process: process, observer: observer)
+                   records.contains(where: { $0["id"] as? String == ManagedHyMT3.modelID }),
+                   process.isRunning, !Task.isCancelled {
+                    active = worker
                     return connection
                 }
                 try? await Task.sleep(for: .milliseconds(350))
             }
-            NotificationCenter.default.removeObserver(observer)
-            if process.isRunning { process.terminate() }
+            retiring = worker
+            try await finishRetiringWorker()
             try Task.checkCancellation()
         }
         throw ManagedTranslationError.launchFailed

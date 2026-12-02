@@ -88,12 +88,14 @@ actor TranscriptAIService {
     private let session: URLSession
     private let localQwenReviewSession: URLSession
     private let localService: LocalTranslationService
+    private let managesLocalModels: Bool
 
     init(session: URLSession? = nil) {
         self.session = session ?? Self.makeSession(requestTimeout: 90, resourceTimeout: 120)
         localQwenReviewSession = session ?? Self.makeSession(requestTimeout: Self.localQwenReviewTimeout,
                                                            resourceTimeout: Self.localQwenReviewTimeout)
         localService = LocalTranslationService(session: session)
+        managesLocalModels = session == nil
     }
 
     private static func makeSession(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
@@ -394,31 +396,33 @@ actor TranscriptAIService {
                           model: TranscriptAIModel, apiKey: String?, isLocalQwenReview: Bool = false) async throws -> String {
         if case let .local(configuration) = model {
             try model.validate()
-            let transport = try await configuration.transport(apiKey: apiKey)
-            var request = URLRequest(url: transport.baseURL.appendingPathComponent("chat/completions"))
-            request.httpMethod = "POST"
-            request.timeoutInterval = isLocalQwenReview ? Self.localQwenReviewTimeout : 90
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let key = transport.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-                guard !key.contains(where: \.isNewline) else { throw TranscriptAIError.missingKey }
-                request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            }
-            var body: [String: Any] = [
-                "model": configuration.activeModelID, "stream": false, "temperature": 0.1,
-                "max_tokens": tokenLimit,
-                "messages": [["role": "system", "content": instructions], ["role": "user", "content": text]],
-            ]
-            let usesLowReasoningEffort = isLocalQwenReview && configuration.activeModelID.lowercased().contains("qwen3.8")
-            if usesLowReasoningEffort { body["reasoning_effort"] = "low" }
-            let requestSession = isLocalQwenReview ? localQwenReviewSession : session
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-            do {
-                return try await complete(request, usingOpenAI: false, usingLocalServer: true, session: requestSession)
-            } catch let error as LocalTranslationError where usesLowReasoningEffort && Self.rejectsReasoningEffort(error) {
-                try Task.checkCancellation()
-                body.removeValue(forKey: "reasoning_effort")
+            return try await LocalModelCoordinator.shared.use(configuration, apiKey: apiKey, enabled: managesLocalModels) {
+                let transport = try await configuration.transport(apiKey: apiKey)
+                var request = URLRequest(url: transport.baseURL.appendingPathComponent("chat/completions"))
+                request.httpMethod = "POST"
+                request.timeoutInterval = isLocalQwenReview ? Self.localQwenReviewTimeout : 90
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                if let key = transport.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+                    guard !key.contains(where: \.isNewline) else { throw TranscriptAIError.missingKey }
+                    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                }
+                var body: [String: Any] = [
+                    "model": configuration.activeModelID, "stream": false, "temperature": 0.1,
+                    "max_tokens": tokenLimit,
+                    "messages": [["role": "system", "content": instructions], ["role": "user", "content": text]],
+                ]
+                let usesLowReasoningEffort = isLocalQwenReview && configuration.activeModelID.lowercased().contains("qwen3.8")
+                if usesLowReasoningEffort { body["reasoning_effort"] = "low" }
+                let requestSession = isLocalQwenReview ? localQwenReviewSession : session
                 request.httpBody = try JSONSerialization.data(withJSONObject: body)
-                return try await complete(request, usingOpenAI: false, usingLocalServer: true, session: requestSession)
+                do {
+                    return try await complete(request, usingOpenAI: false, usingLocalServer: true, session: requestSession)
+                } catch let error as LocalTranslationError where usesLowReasoningEffort && Self.rejectsReasoningEffort(error) {
+                    try Task.checkCancellation()
+                    body.removeValue(forKey: "reasoning_effort")
+                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                    return try await complete(request, usingOpenAI: false, usingLocalServer: true, session: requestSession)
+                }
             }
         }
         let request = try Self.request(text, instructions: instructions, tokenLimit: tokenLimit, model: model, apiKey: apiKey)

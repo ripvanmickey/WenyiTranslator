@@ -51,7 +51,9 @@ The media caption source menu offers Nemotron 3.5 Streaming 0.6B and Nemotron 3.
 
 During initial 30B transcription, the prompt includes the selected source language and the available video title for topic and spelling reference. Audio verification during advanced review omits the video title.
 
-When 30B is used for media recognition with local translation, translation starts after the recognition worker exits. Advanced review uses the 0.6B worker for local audio verification when its review or retranslation also uses a local text model. External inference apps are detected through their process information and are not controlled by Wenyi.
+Wenyi serializes local text model requests. At the end of a job or before a model switch, it waits for its built-in Hy-MT3 process to exit or verifies the unload through the Bionic or LM Studio native model API. A preloaded instance from another client is preserved. If it conflicts with the requested model, the job pauses. Other compatible servers manage their own model lifetime.
+
+When 30B is used for media recognition with local translation, translation starts after the recognition worker exits. Advanced review uses the 0.6B worker for local audio verification when its review or retranslation also uses a local text model. The 30B guard checks for external inference processes and pauses its own worker if it detects a conflict.
 
 `script/build_local_dmg.sh` prepares the separate Transcribe Python profile after the bundled CPython runtime is in place. Model weights are managed in the user's application support folder and are downloaded on demand.
 

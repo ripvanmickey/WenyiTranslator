@@ -921,116 +921,119 @@ final class VideoSubtitlePreloadStore {
                 if !handedOff { try? FileManager.default.removeItem(at: folder) }
             }
             do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let saved = try await cache.load(videoID: video.id, source: source.id, target: target.id,
-                                                 provider: providerKey, input: inputKey)
-                document = saved
-                refreshCue()
-                if let saved {
-                    if saved.completed { progress = 1; statusText = MediaLocalizedText("已读取本机缓存，可连接浏览器显示字幕。", "Cache loaded. Connect your browser to show captions.", "キャッシュを読み込みました。ブラウザに接続して字幕を表示できます。"); refreshCue(); return }
-                }
-                if provider == .cloudflare {
-                    _ = try cloudflareConfiguration.validated()
-                    guard captionSession?.hasCloudflareAPIKey == true else { throw CloudflareTranslationError.missingKey }
-                }
-                if selectedInput == .openAI || provider == .openAI {
-                    let key = try await Task.detached { try OpenAIAPIKeyStore.readAPIKey() }.value
-                    guard key?.isEmpty == false else { throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 OpenAI。", "Configure OpenAI in Settings → API Keys first.", "先に「設定 → API キー」で OpenAI を設定してください。")) }
-                }
-                try Task.checkCancellation()
-                if selectedInput.requiresAudioRecognition && (document == nil || document?.audioProgress?.isRecognitionComplete == false) {
-                    if let localModel = selectedInput.audioEngine.managedNemotronModel {
-                        try NemotronVideoRecognizer.validate(model: localModel)
+                try await LocalModelCoordinator.shared.withJob {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let saved = try await cache.load(videoID: video.id, source: source.id, target: target.id,
+                                                     provider: providerKey, input: inputKey)
+                    document = saved
+                    refreshCue()
+                    if let saved {
+                        if saved.completed { progress = 1; statusText = MediaLocalizedText("已读取本机缓存，可连接浏览器显示字幕。", "Cache loaded. Connect your browser to show captions.", "キャッシュを読み込みました。ブラウザに接続して字幕を表示できます。"); refreshCue(); return }
                     }
-                    let geminiKey = selectedInput == .gemini
-                        ? try await Task.detached { try GeminiAPIKeyStore.readAPIKey() }.value : nil
-                    if selectedInput == .gemini, geminiKey?.isEmpty != false {
-                        throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 Gemini。", "Configure Gemini in Settings → API Keys first.", "先に「設定 → API キー」で Gemini を設定してください。"))
+                    if provider == .cloudflare {
+                        _ = try cloudflareConfiguration.validated()
+                        guard captionSession?.hasCloudflareAPIKey == true else { throw CloudflareTranslationError.missingKey }
                     }
-                    // Finish a cached phrase whose recognition succeeded but translation was interrupted.
-                    if !deferTranslation {
-                        try await translatePending(source: source, target: target, provider: provider, token: token,
-                                                   retryingSavedCaptions: saved != nil)
+                    if selectedInput == .openAI || provider == .openAI {
+                        let key = try await Task.detached { try OpenAIAPIKeyStore.readAPIKey() }.value
+                        guard key?.isEmpty == false else { throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 OpenAI。", "Configure OpenAI in Settings → API Keys first.", "先に「設定 → API キー」で OpenAI を設定してください。")) }
                     }
-                    statusText = MediaLocalizedText("正在获取视频音轨…已有字幕可先播放。", "Fetching video audio… Ready captions can already be played.", "動画の音声を取得中…準備済みの字幕は再生できます。")
-                    let result = try await VideoMediaTools.shared.audio(for: video, directory: folder)
-                    preparedAudio = result.url
-                    let context = document?.videoContext ?? .init(
-                        title: result.context.title ?? browserVideoTitle(for: video.id),
-                        summary: result.context.summary, keywords: result.context.keywords)
-                    if document == nil {
-                        statusText = MediaLocalizedText("正在划分音轨片段，随后边识别边翻译…", "Segmenting audio, then recognizing and translating each phrase…", "音声を区切り、区間ごとに認識と翻訳を進めます…")
-                        let detection = try await audio.prepareRanges(result.url)
-                        document = .init(videoID: video.id, title: context.title ?? video.id, sourceLanguage: source.id,
-                            targetLanguage: target.id, provider: providerKey, input: inputKey, cues: [], videoContext: context,
-                            audioProgress: .init(ranges: detection.ranges, usedVoiceDetection: detection.usedVoiceDetection))
-                        if let document { try await cache.save(document) }
-                    } else if document?.videoContext == nil {
-                        document?.videoContext = context
-                    }
-                    guard let checkpoint = document?.audioProgress else { throw VideoSubtitleError.invalidAudio }
-                    try await audio.transcribe(result.url, language: source, ranges: checkpoint.ranges,
-                                               from: checkpoint.nextRange, engine: selectedInput.audioEngine, geminiAPIKey: geminiKey,
-                                               context: context) { [weak self] cue, done, total in
-                        guard let self, self.generation == token else { throw CancellationError() }
-                        try Task.checkCancellation()
-                        if let cue { self.document?.cues.append(cue) }
-                        self.document?.audioProgress?.nextRange = done
-                        self.document?.updatedAt = Date()
-                        // Persist recognition before translating: a failed translation must not resend audio.
-                        if let document = self.document { try await self.cache.save(document) }
-                        self.progress = Double(done) / Double(max(1, total))
-                        if deferTranslation {
-                            self.statusText = MediaLocalizedText("正在识别音轨（\(done) / \(total)）。识别结束后开始本地翻译。", "Recognizing audio (\(done) / \(total)). Local translation will follow.", "音声を認識中（\(done) / \(total)）。認識完了後にローカル翻訳を開始します。")
-                        } else {
-                            self.statusText = MediaLocalizedText("识别音轨 \(done) / \(total)，正在准备本段译文…", "Audio recognition \(done) / \(total). Translating this phrase…", "音声認識 \(done) / \(total)。この区間を翻訳中…")
-                            if cue != nil, let index = self.document?.cues.indices.last {
-                                try await self.translateCue(at: index, source: source, target: target, provider: provider, token: token)
-                            }
-                            self.statusText = MediaLocalizedText("正在准备后续字幕（\(done) / \(total)），已有字幕可先播放。", "Preparing remaining captions (\(done) / \(total)). Ready captions can already be played.", "残りの字幕を準備中（\(done) / \(total)）。準備済みの字幕は再生できます。")
+                    try Task.checkCancellation()
+                    if selectedInput.requiresAudioRecognition && (document == nil || document?.audioProgress?.isRecognitionComplete == false) {
+                        if let localModel = selectedInput.audioEngine.managedNemotronModel {
+                            try NemotronVideoRecognizer.validate(model: localModel)
                         }
-                        self.refreshCue()
+                        let geminiKey = selectedInput == .gemini
+                            ? try await Task.detached { try GeminiAPIKeyStore.readAPIKey() }.value : nil
+                        if selectedInput == .gemini, geminiKey?.isEmpty != false {
+                            throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 Gemini。", "Configure Gemini in Settings → API Keys first.", "先に「設定 → API キー」で Gemini を設定してください。"))
+                        }
+                        // Finish a cached phrase whose recognition succeeded but translation was interrupted.
+                        if !deferTranslation {
+                            try await translatePending(source: source, target: target, provider: provider, token: token,
+                                                       retryingSavedCaptions: saved != nil)
+                        }
+                        statusText = MediaLocalizedText("正在获取视频音轨…已有字幕可先播放。", "Fetching video audio… Ready captions can already be played.", "動画の音声を取得中…準備済みの字幕は再生できます。")
+                        let result = try await VideoMediaTools.shared.audio(for: video, directory: folder)
+                        preparedAudio = result.url
+                        let context = document?.videoContext ?? .init(
+                            title: result.context.title ?? browserVideoTitle(for: video.id),
+                            summary: result.context.summary, keywords: result.context.keywords)
+                        if document == nil {
+                            statusText = MediaLocalizedText("正在划分音轨片段，随后边识别边翻译…", "Segmenting audio, then recognizing and translating each phrase…", "音声を区切り、区間ごとに認識と翻訳を進めます…")
+                            let detection = try await audio.prepareRanges(result.url)
+                            document = .init(videoID: video.id, title: context.title ?? video.id, sourceLanguage: source.id,
+                                targetLanguage: target.id, provider: providerKey, input: inputKey, cues: [], videoContext: context,
+                                audioProgress: .init(ranges: detection.ranges, usedVoiceDetection: detection.usedVoiceDetection))
+                            if let document { try await cache.save(document) }
+                        } else if document?.videoContext == nil {
+                            document?.videoContext = context
+                        }
+                        guard let checkpoint = document?.audioProgress else { throw VideoSubtitleError.invalidAudio }
+                        try await audio.transcribe(result.url, language: source, ranges: checkpoint.ranges,
+                                                   from: checkpoint.nextRange, engine: selectedInput.audioEngine, geminiAPIKey: geminiKey,
+                                                   context: context) { [weak self] cue, done, total in
+                            guard let self, self.generation == token else { throw CancellationError() }
+                            try Task.checkCancellation()
+                            if let cue { self.document?.cues.append(cue) }
+                            self.document?.audioProgress?.nextRange = done
+                            self.document?.updatedAt = Date()
+                            // Persist recognition before translating: a failed translation must not resend audio.
+                            if let document = self.document { try await self.cache.save(document) }
+                            self.progress = Double(done) / Double(max(1, total))
+                            if deferTranslation {
+                                self.statusText = MediaLocalizedText("正在识别音轨（\(done) / \(total)）。识别结束后开始本地翻译。", "Recognizing audio (\(done) / \(total)). Local translation will follow.", "音声を認識中（\(done) / \(total)）。認識完了後にローカル翻訳を開始します。")
+                            } else {
+                                self.statusText = MediaLocalizedText("识别音轨 \(done) / \(total)，正在准备本段译文…", "Audio recognition \(done) / \(total). Translating this phrase…", "音声認識 \(done) / \(total)。この区間を翻訳中…")
+                                if cue != nil, let index = self.document?.cues.indices.last {
+                                    try await self.translateCue(at: index, source: source, target: target, provider: provider, token: token)
+                                }
+                                self.statusText = MediaLocalizedText("正在准备后续字幕（\(done) / \(total)），已有字幕可先播放。", "Preparing remaining captions (\(done) / \(total)). Ready captions can already be played.", "残りの字幕を準備中（\(done) / \(total)）。準備済みの字幕は再生できます。")
+                            }
+                            self.refreshCue()
+                        }
+                        guard self.document?.cues.isEmpty == false else {
+                            throw VideoPreloadProblem(message: AppText.ui("音轨中未识别到可用语音。", "No usable speech was recognized in the audio.", "音声から認識できる発話が見つかりませんでした。"))
+                        }
+                        if deferTranslation {
+                            try await translatePending(source: source, target: target, provider: provider, token: token,
+                                                       retryingSavedCaptions: saved != nil)
+                        }
+                        finishedNewPreparation = try await finishCaptionPreparation()
+                        return
                     }
-                    guard self.document?.cues.isEmpty == false else {
-                        throw VideoPreloadProblem(message: AppText.ui("音轨中未识别到可用语音。", "No usable speech was recognized in the audio.", "音声から認識できる発話が見つかりませんでした。"))
+                    if document == nil {
+                        let title: String, cues: [VideoSubtitleCue], videoContext: VideoTranscriptionContext?
+                        switch selectedInput {
+                        case .youtube:
+                            statusText = MediaLocalizedText("正在准备视频组件并获取原文字幕…首次需要下载组件。", "Preparing video tools and fetching source captions… Tools must be downloaded on first use.", "動画ツールを準備し、原文字幕を取得中…初回はツールのダウンロードが必要です。")
+                            let result = try await VideoMediaTools.shared.subtitles(for: video, language: String(source.id.prefix(2)), directory: folder)
+                            let referenceTitle = result.context.title ?? browserVideoTitle(for: video.id)
+                            videoContext = .init(title: referenceTitle, summary: result.context.summary, keywords: result.context.keywords)
+                            title = referenceTitle ?? video.id
+                            cues = result.cues
+                        case .imported:
+                            title = browserVideoTitle(for: video.id) ?? video.id
+                            cues = importedCues
+                            videoContext = nil
+                        case .openAI, .gemini, .nemotron, .nemotronTranscribe:
+                            throw VideoSubtitleError.invalidAudio
+                        }
+                        guard !cues.isEmpty, cues.count <= 30_000, (cues.last?.end ?? 0) <= 43_200 else {
+                            throw VideoPreloadProblem(message: AppText.ui("字幕为空或视频过长，暂无法预加载。", "Captions are empty or the video is too long to preload.", "字幕が空か、動画が長すぎるため準備できません。"))
+                        }
+                        document = .init(videoID: video.id, title: title, sourceLanguage: source.id,
+                            targetLanguage: target.id, provider: providerKey, input: inputKey, cues: Self.group(cues),
+                            videoContext: videoContext)
+                        if let document { try await cache.save(document) }
                     }
-                    if deferTranslation {
-                        try await translatePending(source: source, target: target, provider: provider, token: token,
-                                                   retryingSavedCaptions: saved != nil)
-                    }
+                    guard document?.cues.isEmpty == false else { throw VideoSubtitleError.noSubtitles }
+                    try await translatePending(source: source, target: target, provider: provider, token: token,
+                                               retryingSavedCaptions: saved != nil)
                     finishedNewPreparation = try await finishCaptionPreparation()
-                    return
                 }
-                if document == nil {
-                    let title: String, cues: [VideoSubtitleCue], videoContext: VideoTranscriptionContext?
-                    switch selectedInput {
-                    case .youtube:
-                        statusText = MediaLocalizedText("正在准备视频组件并获取原文字幕…首次需要下载组件。", "Preparing video tools and fetching source captions… Tools must be downloaded on first use.", "動画ツールを準備し、原文字幕を取得中…初回はツールのダウンロードが必要です。")
-                        let result = try await VideoMediaTools.shared.subtitles(for: video, language: String(source.id.prefix(2)), directory: folder)
-                        let referenceTitle = result.context.title ?? browserVideoTitle(for: video.id)
-                        videoContext = .init(title: referenceTitle, summary: result.context.summary, keywords: result.context.keywords)
-                        title = referenceTitle ?? video.id
-                        cues = result.cues
-                    case .imported:
-                        title = browserVideoTitle(for: video.id) ?? video.id
-                        cues = importedCues
-                        videoContext = nil
-                    case .openAI, .gemini, .nemotron, .nemotronTranscribe:
-                        throw VideoSubtitleError.invalidAudio
-                    }
-                    guard !cues.isEmpty, cues.count <= 30_000, (cues.last?.end ?? 0) <= 43_200 else {
-                        throw VideoPreloadProblem(message: AppText.ui("字幕为空或视频过长，暂无法预加载。", "Captions are empty or the video is too long to preload.", "字幕が空か、動画が長すぎるため準備できません。"))
-                    }
-                    document = .init(videoID: video.id, title: title, sourceLanguage: source.id,
-                        targetLanguage: target.id, provider: providerKey, input: inputKey, cues: Self.group(cues),
-                        videoContext: videoContext)
-                    if let document { try await cache.save(document) }
-                }
-                guard document?.cues.isEmpty == false else { throw VideoSubtitleError.noSubtitles }
-                try await translatePending(source: source, target: target, provider: provider, token: token,
-                                           retryingSavedCaptions: saved != nil)
-                finishedNewPreparation = try await finishCaptionPreparation()
             } catch {
+                finishedNewPreparation = false
                 if let document { try? await cache.save(document) }
                 guard generation == token else { return }
                 if Task.isCancelled || error is CancellationError { statusText = MediaLocalizedText("已停止准备，已完成的字幕保留在本机。", "Preparation stopped. Completed captions remain cached.", "準備を停止しました。完了した字幕はキャッシュに保存されています。") }
@@ -1173,47 +1176,50 @@ final class VideoSubtitlePreloadStore {
                     try checkSelection()
                     return evidence
                 }
-                try await VideoSubtitleReviewPipeline.run(document: original, mode: mode, recordDiagnostics: mode == .advanced,
-                    reviewerID: identity,
-                    screen: useScreening ? { batch in
-                        try checkSelection()
-                        defer {
-                            if self.generation == token, let last = batch.cues.last {
-                                self.sourceReviewScanCount = last.index + 1
+                try await LocalModelCoordinator.shared.withJob {
+                    try await VideoSubtitleReviewPipeline.run(document: original, mode: mode, recordDiagnostics: mode == .advanced,
+                        reviewerID: identity,
+                        screen: useScreening ? { batch in
+                            try checkSelection()
+                            defer {
+                                if self.generation == token, let last = batch.cues.last {
+                                    self.sourceReviewScanCount = last.index + 1
+                                }
                             }
-                        }
-                        return try await self.reviewService.screenVideoSubtitles(batch, sourceLanguage: source.id,
-                            targetLanguage: target.id, model: model, apiKey: textKey)
-                    } : nil,
-                    review: { batch in
-                        try checkSelection()
-                        if mode == .advanced {
+                            return try await self.reviewService.screenVideoSubtitles(batch, sourceLanguage: source.id,
+                                targetLanguage: target.id, model: model, apiKey: textKey)
+                        } : nil,
+                        shouldStopOnScreenError: { $0 is LocalModelLifecycleError || $0 is ManagedTranslationError },
+                        review: { batch in
+                            try checkSelection()
+                            if mode == .advanced {
+                                return try await self.reviewService.reviewAdvancedVideoSubtitles(batch, sourceLanguage: source.id,
+                                    targetLanguage: target.id, model: reviewer, apiKey: reviewKey)
+                            }
+                            return try await self.reviewService.reviewVideoSubtitles(batch, sourceLanguage: source.id,
+                                model: model, apiKey: textKey)
+                        }, retryMalformedReview: mode == .advanced && reviewer != .openAI ? { batch in
+                            try checkSelection()
                             return try await self.reviewService.reviewAdvancedVideoSubtitles(batch, sourceLanguage: source.id,
-                                targetLanguage: target.id, model: reviewer, apiKey: reviewKey)
-                        }
-                        return try await self.reviewService.reviewVideoSubtitles(batch, sourceLanguage: source.id,
-                            model: model, apiKey: textKey)
-                    }, retryMalformedReview: mode == .advanced && reviewer != .openAI ? { batch in
-                        try checkSelection()
-                        return try await self.reviewService.reviewAdvancedVideoSubtitles(batch, sourceLanguage: source.id,
-                            targetLanguage: target.id, model: reviewer, apiKey: reviewKey, retryingMalformedResponse: true)
-                    } : nil, audioEvidence: self.reviewAudioOverride != nil || astraKey != nil || useLocalAudio ? verify : nil,
-                    translate: { context in
-                        try checkSelection()
-                        if source == target { return context.source }
-                        return try await self.reviewService.translateReviewedSubtitle(
-                            context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: textKey,
-                            videoContext: videoContext)
-                    }, commit: { corrected in
-                        try checkSelection()
-                        let timed = withElapsedReviewTime(corrected)
-                        try await self.cache.save(timed)
-                        guard self.generation == token, self.cacheSelectionKey == selection else { throw CancellationError() }
-                        self.document = timed
-                        self.reviewRestartPending = false
-                        self.sourceReviewScanCount = nil
-                        self.refreshCue()
-                    })
+                                targetLanguage: target.id, model: reviewer, apiKey: reviewKey, retryingMalformedResponse: true)
+                        } : nil, audioEvidence: self.reviewAudioOverride != nil || astraKey != nil || useLocalAudio ? verify : nil,
+                        translate: { context in
+                            try checkSelection()
+                            if source == target { return context.source }
+                            return try await self.reviewService.translateReviewedSubtitle(
+                                context, sourceLanguage: source.id, targetLanguage: target.id, model: model, apiKey: textKey,
+                                videoContext: videoContext)
+                        }, commit: { corrected in
+                            try checkSelection()
+                            let timed = withElapsedReviewTime(corrected)
+                            try await self.cache.save(timed)
+                            guard self.generation == token, self.cacheSelectionKey == selection else { throw CancellationError() }
+                            self.document = timed
+                            self.reviewRestartPending = false
+                            self.sourceReviewScanCount = nil
+                            self.refreshCue()
+                        })
+                }
             } catch {
                 if generation == token, !Task.isCancelled, !(error is CancellationError) {
                     self.error = Self.reviewFailureMessage(for: error)
