@@ -19,7 +19,6 @@ if [[ "${AIRTRANSLATE_DISABLE_MANIFEST_SANDBOX:-0}" == 1 ]]; then BUILD_ARGS+=(-
 if [[ -n "${SWIFT_CACHE_PATH:-}" ]]; then BUILD_ARGS+=(--cache-path "$SWIFT_CACHE_PATH"); fi
 if [[ -n "${SWIFT_BUILD_PATH:-}" ]]; then BUILD_ARGS+=(--scratch-path "$SWIFT_BUILD_PATH"); fi
 cd "$ROOT_DIR"
-bash "$ROOT_DIR/script/prepare_transcribe_runtime.sh"
 xcrun --sdk macosx swift build "${BUILD_ARGS[@]}"
 BINARY_DIR="$(xcrun --sdk macosx swift build "${BUILD_ARGS[@]}" --show-bin-path)"
 LINKED_SDK="$(xcrun vtool -show-build "$BINARY_DIR/AirTranslate" | awk '$1 == "sdk" { print $2 }')"
@@ -33,9 +32,20 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY_DIR/AirTranslate" "$APP/Contents/MacOS/AirTranslate"
 cp -R "$ROOT_DIR/Resources/ProviderLogos" "$APP/Contents/Resources/"
 cp "$ROOT_DIR/Resources/NemotronBridge.py" "$ROOT_DIR/Resources/NemotronFileBridge.py" "$ROOT_DIR/Resources/NemotronModelGuard.py" "$ROOT_DIR/Resources/NemotronSourceManifest.json" "$APP/Contents/Resources/"
-cp -R "$ROOT_DIR/Resources/ASRRuntime" "$ROOT_DIR/Resources/ASRProject" "$APP/Contents/Resources/"
-python3 "$ROOT_DIR/script/prune_asr_runtime.py" "$APP/Contents/Resources/ASRRuntime" --apply \
+SOURCE_RUNTIME="$ROOT_DIR/Resources/ASRRuntime"
+APP_RUNTIME="$APP/Contents/Resources/ASRRuntime"
+mkdir -p "$APP_RUNTIME"
+/usr/bin/rsync -a --exclude '/packages/transcribe' "$SOURCE_RUNTIME/" "$APP_RUNTIME/"
+cp -R "$ROOT_DIR/Resources/ASRProject" "$APP/Contents/Resources/"
+python3 "$ROOT_DIR/script/prune_asr_runtime.py" "$APP_RUNTIME" --apply \
   > "$OUTPUT_DIR/$ARTIFACT-runtime-prune.json"
+if [[ -e "$APP_RUNTIME/packages/transcribe" || -L "$APP_RUNTIME/packages/transcribe" ||
+      ! -f "$APP_RUNTIME/packages/legacy/pip/__main__.py" ||
+      -e "$APP_RUNTIME/packages/qwen/pip" || -L "$APP_RUNTIME/packages/qwen/pip" ]] ||
+   ! cmp -s "$SOURCE_RUNTIME/requirements-transcribe.txt" "$APP_RUNTIME/requirements-transcribe.txt"; then
+  printf 'Invalid ASR runtime staging: expected the pinned Transcribe requirements and one legacy pip installation, without Transcribe packages.\n' >&2
+  exit 1
+fi
 cp "$ROOT_DIR/Resources/ASRModels.py" "$ROOT_DIR/Resources/ASRModelCatalog.json" "$ROOT_DIR/Resources/ASR-Runtime-Notices.md" "$ROOT_DIR/Resources/TranslationModels.py" "$APP/Contents/Resources/"
 cp "$ROOT_DIR/Resources/MultitalkerBridge.py" "$APP/Contents/Resources/"
 cp -R "$ROOT_DIR/Resources/MultitalkerNative" "$APP/Contents/Resources/"

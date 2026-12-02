@@ -776,7 +776,10 @@ struct MediaWorkspaceTests {
         let python = resources.appendingPathComponent("ASRRuntime/bin/python3.12")
         for file in [
             python,
+            resources.appendingPathComponent("ASRRuntime/requirements-transcribe.txt"),
             resources.appendingPathComponent("ASRRuntime/packages/transcribe/.requirements"),
+            resources.appendingPathComponent("ASRRuntime/packages/transcribe/mlx/lib/mlx.metallib"),
+            resources.appendingPathComponent("ASRRuntime/packages/transcribe/mlx_audio/stt/__init__.py"),
             resources.appendingPathComponent("NemotronFileBridge.py"),
             data.appendingPathComponent("models/nemotronTranscribe/ready.json"),
             data.appendingPathComponent("models/nemotronTranscribe/files/config.json"),

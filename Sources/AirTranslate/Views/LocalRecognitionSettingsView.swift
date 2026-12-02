@@ -18,6 +18,10 @@ struct LocalRecognitionSettingsView: View {
     }
     private var selectedManagedModel: ASRManagedModel { ASRManagedModel.all.first { $0.id == managedID } ?? ASRManagedModel.all[0] }
     private var locked: Bool { session.isRunning || session.isStarting || manager.isBusy }
+    private var needsRuntimeForSelectedModel: Bool {
+        managedID == ASRManagedModel.transcribeID && manager.needsTranscribeRuntime
+    }
+    private var hasSelectedModelFiles: Bool { manager.installed[managedID] != nil || needsRuntimeForSelectedModel }
 
     private var usesManagedModel: Bool {
         managementOnly || session.usesManagedSpeechRecognition
@@ -80,6 +84,9 @@ struct LocalRecognitionSettingsView: View {
             if let bytes = manager.installed[managedID] {
                 Label(AppText.ui("已下载 · ", "Downloaded · ", "ダウンロード済み · ") + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
+            } else if needsRuntimeForSelectedModel {
+                Text(AppText.ui("需运行组件", "Runtime required", "実行環境が必要"))
+                    .foregroundStyle(.secondary)
             } else {
                 Text(AppText.ui("尚未下载 · ", "Not downloaded · ", "未ダウンロード · ") + selectedManagedModel.downloadSize)
                     .foregroundStyle(.secondary)
@@ -137,7 +144,7 @@ struct LocalRecognitionSettingsView: View {
                     .labelsHidden()
                     .disabled(locked)
                     .accessibilityIdentifier("managedRecognitionModelPicker")
-                    if usesManagedModel && manager.installed[managedID] != nil {
+                    if usesManagedModel && hasSelectedModelFiles {
                         deleteModelButton
                     }
                     Spacer(minLength: 8)
@@ -152,6 +159,15 @@ struct LocalRecognitionSettingsView: View {
                 Text(AppText.ui("首次下载需要联网及磁盘空间。识别在本机进行，音频留在这台 Mac。", "The initial download needs internet access and disk space. Recognition runs on this Mac, where the audio stays.", "初回のダウンロードにはインターネット接続と空き容量が必要です。音声はこの Mac 内で認識・処理されます。"))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if needsRuntimeForSelectedModel {
+                    Text(AppText.ui("模型文件已下载，补齐运行组件后即可使用。", "The model files are present. Download the runtime to start using them.", "モデルファイルは取得済みです。実行環境をダウンロードすると使えるようになります。"))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if managedID == ASRManagedModel.transcribeID {
+                    Text(selectedManagedModel.detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { managedModelActions }
@@ -185,19 +201,29 @@ struct LocalRecognitionSettingsView: View {
 
     @ViewBuilder
     private var managedModelActions: some View {
-        let isInstalled = manager.installed[managedID] != nil
-        Button(isInstalled ? AppText.ui("文件校验", "Verify Files", "ファイルを検証") : AppText.ui("下载模型", "Download Model", "モデルをダウンロード")) {
+        Button(managedModelActionTitle) {
             let id = managedID
             Task { await manager.download(id) }
         }
         .disabled(locked)
+        .accessibilityIdentifier("downloadManagedSpeechModel")
 
-        if isInstalled {
+        if hasSelectedModelFiles {
             Button(AppText.ui("打开模型文件夹", "Open Model Folder", "モデルフォルダを開く")) {
                 NSWorkspace.shared.open(ManagedASRRuntime.data)
             }
             .accessibilityIdentifier("openManagedSpeechModelFolder")
         }
+    }
+
+    private var managedModelActionTitle: String {
+        if needsRuntimeForSelectedModel {
+            return AppText.ui("下载运行组件", "Download Runtime", "実行環境をダウンロード")
+        }
+        if manager.installed[managedID] != nil {
+            return AppText.ui("文件校验", "Verify Files", "ファイルを検証")
+        }
+        return AppText.ui("下载模型", "Download Model", "モデルをダウンロード")
     }
 
     private var deleteModelButton: some View {
@@ -228,9 +254,9 @@ struct LocalRecognitionSettingsView: View {
         panel.prompt = AppText.ui("导入", "Import", "読み込む")
         if id == ASRManagedModel.transcribeID {
             panel.message = AppText.ui(
-                "选择包含 Nemotron 3.5 Transcribe 权重和配置的文件夹。闻译会校验文件后导入。",
-                "Select the folder containing the Nemotron 3.5 Transcribe weights and configuration. Wenyi verifies the files before preparing the model.",
-                "Nemotron 3.5 Transcribe の重みと設定を含むフォルダを選択してください。検証後にモデルを準備します。"
+                "选择包含 Nemotron 3.5 Transcribe 权重和配置的文件夹。闻译会校验文件，必要时下载运行组件。",
+                "Select the folder containing the Nemotron 3.5 Transcribe weights and configuration. Wenyi verifies the files and downloads the runtime if needed.",
+                "Nemotron 3.5 Transcribe の重みと設定を含むフォルダを選択してください。ファイルの検証後、必要に応じて実行環境をダウンロードします。"
             )
         } else {
             panel.message = AppText.ui("选择旧版 NemotronTrial 文件夹。只导入模型文件，不运行旧目录中的程序。", "Choose the previous NemotronTrial folder to import its model files.", "モデルファイルを読み込むには、以前の NemotronTrial フォルダを選択してください。")

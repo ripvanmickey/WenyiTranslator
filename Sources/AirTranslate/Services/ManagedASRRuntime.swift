@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum ManagedNemotronModel: Sendable {
@@ -18,6 +19,24 @@ enum ManagedASRRuntime {
             .appendingPathComponent("Wenyi/ASR", isDirectory: true)
     }
     static var available: Bool { FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.12").path) }
+
+    static func transcribeProfile(resourceRoot: URL? = nil, modelData: URL? = nil) -> URL? {
+        let runtime = (resourceRoot ?? resources).appendingPathComponent("ASRRuntime")
+        guard let requirements = try? Data(contentsOf: runtime.appendingPathComponent("requirements-transcribe.txt")) else {
+            return nil
+        }
+        let version = SHA256.hash(data: requirements).map { String(format: "%02x", $0) }.joined()
+        let installed = (modelData ?? data).appendingPathComponent("runtime/transcribe/" + version)
+        let bundled = runtime.appendingPathComponent("packages/transcribe")
+        return [installed, bundled].first { profile in
+            let marker = profile.appendingPathComponent(".requirements")
+            return (try? profile.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
+                && (try? Data(contentsOf: marker)) == requirements
+                && FileManager.default.fileExists(atPath: profile.appendingPathComponent("mlx/lib/mlx.metallib").path)
+                && FileManager.default.fileExists(atPath: profile.appendingPathComponent("mlx_audio/stt/__init__.py").path)
+        }
+    }
+
     static func environment(engine: String, online: Bool = false, resourceRoot: URL? = nil, modelData: URL? = nil) -> [String: String] {
         let resources = resourceRoot ?? Self.resources
         let runtime = resources.appendingPathComponent("ASRRuntime")
@@ -29,7 +48,10 @@ enum ManagedASRRuntime {
         case ManagedNemotronModel.transcribe.modelID: profile = "transcribe"
         default: profile = "legacy"
         }
-        var paths = [runtime.appendingPathComponent("packages/" + profile).path]
+        let packages = profile == "transcribe"
+            ? transcribeProfile(resourceRoot: resources, modelData: data)
+            : runtime.appendingPathComponent("packages/" + profile)
+        var paths = packages.map { [$0.path] } ?? []
         if profile == "qwen" { paths.append(runtime.appendingPathComponent("packages/legacy").path) }
         paths.append(resources.appendingPathComponent("ASRProject").path)
         return ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8",
@@ -37,7 +59,7 @@ enum ManagedASRRuntime {
                 "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
                 "HF_HOME": data.appendingPathComponent("cache").path, "HF_HUB_OFFLINE": online ? "0" : "1",
                 "WENYI_MANAGED_ASR": "1", "WENYI_ASR_RESOURCES": resources.path,
-                "SSL_CERT_FILE": runtime.appendingPathComponent("cacert.pem").path]
+                "SSL_CERT_FILE": runtime.appendingPathComponent("cacert.pem").path, "PIP_CONFIG_FILE": "/dev/null"]
     }
     static func modelID(qwen: String) -> String {
         qwen == qwenModelID ? "qwen06" : "nemotron"
@@ -51,14 +73,6 @@ enum ManagedASRRuntime {
         guard FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.12").path) else {
             throw LocalSpeechRecognitionError(message: "应用缺少内置识别组件，请重新安装完整版本。")
         }
-        if id == ManagedNemotronModel.transcribe.modelID,
-           !FileManager.default.fileExists(atPath: runtime.appendingPathComponent("packages/transcribe/.requirements").path) {
-            throw LocalSpeechRecognitionError(message: AppText.ui(
-                "应用缺少 Nemotron 3.5 Transcribe 运行组件，请重新安装完整版本。",
-                "The Nemotron 3.5 Transcribe runtime is missing. Install the complete app package.",
-                "Nemotron 3.5 Transcribe の実行環境がありません。完全なアプリパッケージをインストールしてください。"
-            ))
-        }
         let ids = id == "multitalker" ? [id] : [id, "vad"]
         for key in ids {
             let base = data.appendingPathComponent("models/" + key)
@@ -66,6 +80,14 @@ enum ManagedASRRuntime {
                   FileManager.default.fileExists(atPath: base.appendingPathComponent(key == "multitalker" ? "files/multitalker-parakeet-streaming-0.6b-v1-Q8_0.gguf" : "files/config.json").path) else {
                 throw LocalSpeechRecognitionError(message: "请先在语音识别设置的模型管理中下载或导入所选模型。")
             }
+        }
+        if id == ManagedNemotronModel.transcribe.modelID,
+           transcribeProfile(resourceRoot: resourceRoot, modelData: data) == nil {
+            throw LocalSpeechRecognitionError(message: AppText.ui(
+                "请在语音识别的模型管理中为 Nemotron 3.5 Transcribe 下载运行组件。",
+                "Download the Nemotron 3.5 Transcribe runtime in Speech Recognition model settings.",
+                "音声認識のモデル設定で Nemotron 3.5 Transcribe の実行コンポーネントをダウンロードしてください。"
+            ))
         }
     }
 }

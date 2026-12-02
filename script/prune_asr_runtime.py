@@ -17,15 +17,17 @@ NATIVE_MAGICS = {bytes.fromhex(x) for x in (
 )}
 
 
-def removal_category(parts):
-    # These are pip's vendored SPDX lookup modules, distinct from license notices.
-    if parts[:4] == ("pip", "_vendor", "packaging", "licenses") and parts[4:] in {("__init__.py",), ("_spdx.py",)}:
+def removal_category(parts, profile):
+    # Retain pip in legacy for on-demand installation. Qwen uses the legacy copy.
+    # The two vendored SPDX lookup modules are code and can also be removed from Qwen.
+    if (profile == "qwen" and parts[:4] == ("pip", "_vendor", "packaging", "licenses")
+            and parts[4:] in {("__init__.py",), ("_spdx.py",)}):
         return "pip"
     # Preserve distribution metadata and license notices even inside a selected tree.
     if any(part.endswith((".dist-info", ".egg-info")) or part.lower().startswith(LICENSE_PREFIXES)
            for part in parts):
         return None
-    if parts[0] == "pip":
+    if profile == "qwen" and parts[0] == "pip":
         return "pip"
     if parts[0] in TEST_PACKAGES and "tests" in parts[1:-1]:
         prefix = parts[:parts.index("tests") + 1]
@@ -47,10 +49,7 @@ def prune(runtime, *, apply=False):
     manifest = json.loads((runtime / "runtime.json").read_text())
     native_files = set(manifest["native_files"])
     planned = []
-    profiles = ["legacy", "qwen"]
-    if (runtime / "packages" / "transcribe").exists():
-        profiles.append("transcribe")
-    for profile in profiles:
+    for profile in ("legacy", "qwen"):
         root = runtime / "packages" / profile
         if root.is_symlink() or root.parent.is_symlink() or not root.is_dir():
             raise ValueError(f"Invalid runtime profile: {profile}")
@@ -58,7 +57,7 @@ def prune(runtime, *, apply=False):
             dirs.sort()
             for name in sorted(names):
                 path = Path(folder) / name
-                category = removal_category(path.relative_to(root).parts)
+                category = removal_category(path.relative_to(root).parts, profile)
                 if not category or path.relative_to(runtime).as_posix() in native_files:
                     continue
                 metadata = path.lstat()

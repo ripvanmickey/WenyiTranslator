@@ -4,7 +4,7 @@ CPython 3.12：许可证见 ASRRuntime/lib/python3.12/LICENSE.txt。
 各 Python 依赖的许可证及原始元数据保留在对应 packages/<环境>/*.dist-info 中。
 运行时不包含语音识别模型权重；下载时固定模型版本并校验大型文件。
 
-打包时仅从安装包暂存副本移除 pip 的运行代码、指定第三方测试和手册。
+打包时保留 legacy 环境中的一份 pip，供按需安装组件使用。暂存副本会移除 Qwen 环境中重复的 pip 运行代码、指定第三方测试和手册。
 随包保留许可证、软件包元数据、运行资源及原生库。
 
 ## 内置软件包
@@ -36,6 +36,7 @@ CPython 3.12：许可证见 ASRRuntime/lib/python3.12/LICENSE.txt。
 - mlx-metal 0.31.2
 - numpy 2.4.6
 - packaging 26.2
+- pip 25.0.1
 - protobuf 7.35.0
 - pycparser 3.0
 - Pygments 2.20.0
@@ -57,11 +58,10 @@ CPython 3.12：许可证见 ASRRuntime/lib/python3.12/LICENSE.txt。
 
 - mlx-qwen3-asr 0.3.5
 
-### transcribe
+## 按需安装 Transcribe 运行组件
 
 Nemotron 3.5 Transcribe 使用独立的 MLX Audio 0.6.5 和 MLX 0.32.4。
-依赖版本、官方 PyPI wheel 和校验和见 `ASRRuntime/requirements-transcribe.txt`。
-在打包机运行 `bash script/prepare_transcribe_runtime.sh` 可搭建该环境。
+下载或导入该模型时，闻译按 `ASRRuntime/requirements-transcribe.txt` 里的固定版本和校验和从官方 PyPI 安装 wheel。组件及其许可证保存在用户的应用支持目录内。
 
 ## 识别适配源码
 

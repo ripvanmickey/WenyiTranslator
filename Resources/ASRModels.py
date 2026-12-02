@@ -1,8 +1,14 @@
-"""Managed, pinned ASR data downloads. Never installs packages or executes model repository code."""
+"""Manage pinned ASR weights and the optional Transcribe wheel profile."""
 import argparse,hashlib,json,os,shutil,sys,time,ctypes,threading
+from contextlib import redirect_stdout
+import fcntl
+import signal
+from tempfile import TemporaryDirectory
 from pathlib import Path
 CATALOG=json.loads(Path(__file__).with_name('ASRModelCatalog.json').read_text())
 PUBLIC=('nemotron','nemotronTranscribe','qwen06','multitalker')
+TRANSCRIBE = 'nemotronTranscribe'
+TRANSCRIBE_FILES = ('mlx/lib/mlx.metallib', 'mlx_audio/stt/__init__.py')
 OUTPUT_LOCK=threading.Lock()
 def emit(**x):
  with OUTPUT_LOCK:print(json.dumps(x,ensure_ascii=False),flush=True)
@@ -150,17 +156,80 @@ def import_old(root,key,old):
   copy_model_file(file,target)
  return complete(root,key,'import')
 
+def manage_transcribe_runtime(root, *, delete=False, wheelhouse=None):
+    runtime = Path(__file__).with_name('ASRRuntime')
+    lockfile = runtime / 'requirements-transcribe.txt'
+    requirements = lockfile.read_bytes()
+    profiles = root / 'runtime' / 'transcribe'
+    if not profiles.resolve().is_relative_to(root.resolve()):
+        raise ValueError('运行组件目录不能指向外部路径')
+    profiles.mkdir(parents=True, exist_ok=True)
+    target = profiles / hashlib.sha256(requirements).hexdigest()
+    cache = profiles / 'wheel-cache'
+
+    def ready(profile):
+        try:
+            return (not profile.is_symlink()
+                    and (profile / '.requirements').read_bytes() == requirements
+                    and all((profile / name).is_file() for name in TRANSCRIBE_FILES))
+        except OSError:
+            return False
+
+    with (profiles / '.install.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if delete:
+            if target.is_symlink():
+                target.unlink()
+            elif target.exists():
+                shutil.rmtree(target)
+            shutil.rmtree(cache, ignore_errors=True)
+            return
+        if ready(target) or ready(runtime / 'packages' / 'transcribe'):
+            return
+
+        emit(type='runtime', completed=0, total=0)
+        from pip._internal.cli.main import main as pip_main
+        with TemporaryDirectory(prefix='.install-', dir=profiles) as temporary:
+            staging = Path(temporary) / 'profile'
+            source = (['--no-index', '--find-links', str(wheelhouse)] if wheelhouse else
+                      ['--index-url', 'https://pypi.org/simple', '--cert', str(runtime / 'cacert.pem')])
+            with redirect_stdout(sys.stderr):
+                result = pip_main([
+                    '--isolated', '--disable-pip-version-check', '--no-input',
+                    '--cache-dir', str(cache), 'install', *source, '--ignore-installed',
+                    '--only-binary=:all:', '--require-hashes', '--no-compile',
+                    '--progress-bar', 'off', '--target', str(staging),
+                    '--requirement', str(lockfile),
+                ])
+            if result != 0:
+                raise ValueError('无法安装 Nemotron Transcribe 运行组件，请检查网络和可用磁盘空间后重试。')
+            (staging / '.requirements').write_bytes(requirements)
+            if not ready(staging):
+                raise ValueError('Nemotron Transcribe 运行组件不完整，请重试。')
+            if target.is_symlink():
+                target.unlink()
+            elif target.exists():
+                target.rename(Path(temporary) / 'previous')
+            staging.rename(target)
+        shutil.rmtree(cache, ignore_errors=True)
+
 def main():
- p=argparse.ArgumentParser();p.add_argument('action',choices=['list','download','delete','import']);p.add_argument('--root',required=True);p.add_argument('--model',choices=PUBLIC);p.add_argument('--old');a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('action',choices=['list','download','delete','import','runtime']);p.add_argument('--root',required=True);p.add_argument('--model',choices=PUBLIC);p.add_argument('--old');a=p.parse_args()
  root=Path(a.root).resolve();root.mkdir(parents=True,exist_ok=True)
  if a.action=='list':
   emit(type='inventory',models={key:state(root,key) for key in PUBLIC});return
  if not a.model:raise ValueError('请选择模型')
- if a.action=='delete':
+ if a.action=='runtime':
+  if a.model!=TRANSCRIBE or not (state(root,TRANSCRIBE) and state(root,'vad')):
+   raise ValueError('请先安装完整模型。')
+  manage_transcribe_runtime(root)
+ elif a.action=='delete':
   dest=folder(root,a.model)
   if dest.is_symlink():raise ValueError('模型目录无效')
   if dest.exists():shutil.rmtree(dest)
+  if a.model==TRANSCRIBE:manage_transcribe_runtime(root,delete=True)
  else:
+  if a.model==TRANSCRIBE:manage_transcribe_runtime(root)
   for key in ([a.model,'vad'] if a.model != 'multitalker' else [a.model]):
    if state(root,key):
     if a.action=='download' and (artifacts:=CATALOG[key].get('artifacts')):
@@ -179,5 +248,8 @@ def main():
  emit(type='done',model=a.model)
 
 if __name__=='__main__':
+ def terminate(_signal,_frame):
+  raise SystemExit(143)
+ signal.signal(signal.SIGTERM,terminate)
  try:main()
  except Exception as e:emit(type='error',message=str(e)[:600]);sys.exit(1)

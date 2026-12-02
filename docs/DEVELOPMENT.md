@@ -55,7 +55,7 @@ Wenyi serializes local text model requests. At the end of a job or before a mode
 
 When 30B is used for media recognition with local translation, translation starts after the recognition worker exits. Advanced review uses the 0.6B worker for local audio verification when its review or retranslation also uses a local text model. The 30B guard checks for external inference processes and pauses its own worker if it detects a conflict.
 
-`script/build_local_dmg.sh` prepares the separate Transcribe Python profile after the bundled CPython runtime is in place. Model weights are managed in the user's application support folder and are downloaded on demand.
+`script/build_local_dmg.sh` bundles CPython, pip and the pinned Transcribe requirements. When a user downloads or imports the 30B model, Wenyi installs the separate Transcribe profile from official PyPI wheels in the user's application support folder. Model weights are also managed in that folder.
 
 ## Version Metadata
 

@@ -14,7 +14,7 @@ struct ASRManagedModel: Identifiable {
             .init(
                 id: transcribeID,
                 title: "Nemotron 3.5 Transcribe · 30B-A4B (NVFP4)",
-                detail: AppText.ui("用于本机媒体字幕的多语言转写。", "Multilingual transcription for local media captions.", "ローカルのメディア字幕向けの多言語文字起こしモデルです。"),
+                detail: AppText.ui("用于本机媒体字幕的多语言转写。安装此模型时会下载专用运行组件。", "Multilingual transcription for local media captions. Its runtime downloads when you install this model.", "ローカルのメディア字幕向けの多言語文字起こしモデルです。このモデルのインストール時に専用コンポーネントをダウンロードします。"),
                 downloadSize: AppText.ui("约 21.6 GB", "About 21.6 GB", "約 21.6 GB")
             ),
             .init(id: "qwen06", title: "Qwen3-ASR · 0.6B", detail: AppText.ui("更轻量的对比选项。建议仅用于英语试用，不推荐用于日语。", "A lighter model for English trials.", "英語の試用向けの軽量モデルです。"), downloadSize: AppText.ui("约 1.8 GB", "About 1.8 GB", "約 1.8 GB")),
@@ -65,6 +65,7 @@ final class ModelAssetOperation: @unchecked Sendable {
 @MainActor @Observable final class ASRModelManager {
     static let shared = ASRModelManager()
     private(set) var installed: [String: Int64] = [:]
+    private(set) var needsTranscribeRuntime = false
     private(set) var isBusy = false
     private(set) var messageModelID = ""
     private(set) var message = ""
@@ -77,17 +78,15 @@ final class ModelAssetOperation: @unchecked Sendable {
         var available: [String: Int64] = [:]
         let catalogData = try? Data(contentsOf: ManagedASRRuntime.resources.appendingPathComponent("ASRModelCatalog.json"))
         let catalog = catalogData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: [String: Any]] } ?? [:]
-        for model in ASRManagedModel.all {
-            let folder = ManagedASRRuntime.data.appendingPathComponent("models/" + model.id)
-            if model.id != "multitalker",
-               !FileManager.default.fileExists(atPath: ManagedASRRuntime.data.appendingPathComponent("models/vad/ready.json").path) { continue }
-            guard let spec = catalog[model.id], let revision = spec["revision"] as? String,
+        func installedBytes(for id: String) -> Int64? {
+            let folder = ManagedASRRuntime.data.appendingPathComponent("models/" + id)
+            guard let spec = catalog[id], let revision = spec["revision"] as? String,
                   let data = try? Data(contentsOf: folder.appendingPathComponent("ready.json")),
                   let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   record["revision"] as? String == revision,
-                  let entries = record["files"] as? [[String: Any]], !entries.isEmpty else { continue }
+                  let entries = record["files"] as? [[String: Any]], !entries.isEmpty else { return nil }
             let artifacts = spec["artifacts"] as? [String: [String: Any]]
-            if let artifacts, Set(entries.compactMap { $0["path"] as? String }) != Set(artifacts.keys) { continue }
+            if let artifacts, Set(entries.compactMap { $0["path"] as? String }) != Set(artifacts.keys) { return nil }
             let root = folder.appendingPathComponent("files").resolvingSymlinksInPath().path + "/"
             let complete = entries.allSatisfy { entry in
                 guard let path = entry["path"] as? String, let size = entry["size"] as? NSNumber else { return false }
@@ -97,12 +96,23 @@ final class ModelAssetOperation: @unchecked Sendable {
                       let actual = attributes[.size] as? NSNumber else { return false }
                 return actual.int64Value == size.int64Value
             }
-            if complete { available[model.id] = (record["bytes"] as? NSNumber)?.int64Value ?? 0 }
+            return complete ? (record["bytes"] as? NSNumber)?.int64Value ?? 0 : nil
         }
+        let vadInstalled = installedBytes(for: "vad") != nil
+        for model in ASRManagedModel.all where model.id == "multitalker" || vadInstalled {
+            available[model.id] = installedBytes(for: model.id)
+        }
+        needsTranscribeRuntime = available[ASRManagedModel.transcribeID] != nil
+            && ManagedASRRuntime.transcribeProfile() == nil
+        if needsTranscribeRuntime { available.removeValue(forKey: ASRManagedModel.transcribeID) }
         installed = available
     }
     func cancel() { job?.cancel() }
-    func download(_ id: String) async { await perform("download", id: id) }
+    func download(_ id: String) async {
+        refresh()
+        let runtimeOnly = id == ASRManagedModel.transcribeID && needsTranscribeRuntime
+        await perform(runtimeOnly ? "runtime" : "download", id: id)
+    }
     func importOld(_ id: String, folder: String) async { await perform("import", id: id, old: folder) }
     func delete(_ id: String) async { await perform("delete", id: id) }
     private func perform(_ action: String, id: String, old: String? = nil) async {
@@ -110,7 +120,16 @@ final class ModelAssetOperation: @unchecked Sendable {
         messageModelID = id
         guard ManagedASRRuntime.available else { message = AppText.ui("应用缺少内置运行环境，请重新安装完整版本。", "The built-in runtime is missing. Reinstall the full app.", "内蔵ランタイムが見つかりません。完全版を再インストールしてください。"); return }
         isBusy = true; progress = nil; errorMessage = nil; buffer.removeAll()
-        message = action == "delete" ? AppText.ui("正在删除模型…", "Deleting model…", "モデルを削除中…") : action == "import" ? AppText.ui("正在导入已有模型…", "Importing model…", "モデルを読み込み中…") : AppText.ui("正在准备下载…", "Preparing download…", "ダウンロードを準備中…")
+        switch action {
+        case "delete":
+            message = AppText.ui("正在删除模型…", "Deleting model…", "モデルを削除中…")
+        case "import":
+            message = AppText.ui("正在导入已有模型…", "Importing model…", "モデルを読み込み中…")
+        case "runtime":
+            message = AppText.ui("正在准备运行组件…", "Preparing runtime…", "コンポーネントを準備中…")
+        default:
+            message = AppText.ui("正在准备下载…", "Preparing download…", "ダウンロードを準備中…")
+        }
         let operation = ModelAssetOperation(); job = operation
         var arguments = [action, "--root", ManagedASRRuntime.data.path, "--model", id]
         if let old { arguments += ["--old", old] }
@@ -136,7 +155,9 @@ final class ModelAssetOperation: @unchecked Sendable {
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             if event["type"] as? String == "error" { errorMessage = event["message"] as? String }
-            if let text = event["message"] as? String { message = text }
+            if event["type"] as? String == "runtime" {
+                message = AppText.ui("正在下载并安装 Nemotron Transcribe 运行组件…", "Downloading and installing the Nemotron Transcribe runtime…", "Nemotron Transcribe の実行コンポーネントをインストール中…")
+            } else if let text = event["message"] as? String { message = text }
             if let total = event["total"] as? Double, total > 0, let count = event["completed"] as? Double {
                 progress = min(1, max(0, count / total))
             } else { progress = nil }
