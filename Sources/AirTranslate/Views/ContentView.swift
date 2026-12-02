@@ -320,8 +320,7 @@ private struct ToastMessageView: View {
     }
 }
 
-/// Expand the window to add the inspector while preserving the caption column's width.
-/// Enforce the console width floor rather than wrapping its controls.
+/// Grow narrow windows only enough to fit the inspector beside the single-row console.
 private struct MediaWorkspaceWindowSizer: NSViewRepresentable {
     let expanded: Bool
     let reduceMotion: Bool
@@ -347,17 +346,20 @@ private struct MediaWorkspaceWindowSizer: NSViewRepresentable {
             guard applied != expanded else { return }
             guard !window.styleMask.contains(.fullScreen), let visible = window.screen?.visibleFrame else {
                 applied = expanded
+                collapsedWidth = nil
                 return
             }
             var frame = previousFrame
             if expanded {
-                collapsedWidth = frame.width
-                frame.size.width = MediaWorkspaceLayout.expandedWindowWidth(from: frame.width, within: visible.width)
+                frame.size.width = MediaWorkspaceLayout.expandedWindowWidth(from: previousFrame.width)
+                collapsedWidth = frame.width > previousFrame.width ? previousFrame.width : nil
             } else if let collapsedWidth {
                 frame.size.width = max(MediaWorkspaceLayout.captionMinimumWidth, min(collapsedWidth, visible.width))
+                self.collapsedWidth = nil
             }
-            frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - frame.width))
             applied = expanded
+            guard frame.width != previousFrame.width else { return }
+            frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - frame.width))
             window.setFrame(frame, display: true, animate: !reduceMotion)
         }
     }

@@ -433,8 +433,8 @@ enum MediaWorkspaceLayout {
     static func minimumWindowWidth(media: Bool) -> CGFloat {
         media ? minimumExpandedWidth : captionMinimumWidth
     }
-    static func expandedWindowWidth(from width: CGFloat, within screenWidth: CGFloat) -> CGFloat {
-        max(minimumExpandedWidth, min(screenWidth, width * 1640 / 1160))
+    static func expandedWindowWidth(from width: CGFloat) -> CGFloat {
+        max(minimumExpandedWidth, width)
     }
     static func sidebarWidth(for availableWidth: CGFloat) -> CGFloat {
         let desired = min(480, max(sidebarMinimumWidth, availableWidth * 480 / 1640))

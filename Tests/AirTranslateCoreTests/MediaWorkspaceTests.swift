@@ -1366,15 +1366,15 @@ struct MediaWorkspaceTests {
         #expect(MediaWorkspaceLayout.sidebarWidth(for: 900) == 300)
         #expect(900 - MediaWorkspaceLayout.sidebarWidth(for: 900) >= 600)
         #expect(MediaWorkspaceLayout.sidebarWidth(for: 2400) == 480)
-        #expect(MediaWorkspaceLayout.expandedWindowWidth(from: 900, within: 1600) > 1200)
-        #expect(MediaWorkspaceLayout.expandedWindowWidth(from: 900, within: 900) == MediaWorkspaceLayout.minimumExpandedWidth)
+        #expect(MediaWorkspaceLayout.expandedWindowWidth(from: 900) == MediaWorkspaceLayout.minimumExpandedWidth)
+        #expect(MediaWorkspaceLayout.expandedWindowWidth(from: MediaWorkspaceLayout.minimumExpandedWidth) == MediaWorkspaceLayout.minimumExpandedWidth)
         #expect(MediaWorkspaceLayout.minimumWindowWidth(media: false) == MediaWorkspaceLayout.captionMinimumWidth)
         #expect(MediaWorkspaceLayout.minimumWindowWidth(media: true) == MediaWorkspaceLayout.minimumExpandedWidth)
         for width in stride(from: Double(MediaWorkspaceLayout.minimumExpandedWidth), through: 2400.0, by: 37) {
             let captionWidth = width - MediaWorkspaceLayout.sidebarWidth(for: width) - 1
             #expect(captionWidth >= MediaWorkspaceLayout.captionMinimumWidth)
         }
-        #expect(MediaWorkspaceLayout.expandedWindowWidth(from: 1400, within: 1600) == 1600)
+        #expect(MediaWorkspaceLayout.expandedWindowWidth(from: 1400) == 1400)
     }
 
 }
