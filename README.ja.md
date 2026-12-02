@@ -1,4 +1,4 @@
-**1.16.29（ビルド 1306）** では、対訳字幕の分割を修正し、確認時間の表示と YouTube 字幕の詳細確認に対応しました。ローカルモデルの設定を保存すると、設定を開いた選択欄に適用されます。[リリースノート](docs/releases/1.16.29.md)
+**1.16.31（ビルド 1316）** では、処理終了時に聞訳が起動したローカルモデルを解放します。YouTube の音声や字幕を取得できない場合は、理由を表示します。[リリースノート](docs/releases/1.16.31.md)
 
 **1.16.6 / build 1268：** 端末内認識・メディア字幕の翻訳に Cloudflare Workers AI を追加しました。Account ID、Token、モデルを個別に設定し、サービスのロゴを同梱します。[設定と検証範囲](docs/cloudflare-workers-ai.md)。
 
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.29（ビルド 1306）
+  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.31（ビルド 1316）
 </p>
 
 <p align="center">

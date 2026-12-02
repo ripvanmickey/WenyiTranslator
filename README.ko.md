@@ -1,4 +1,4 @@
-**1.16.29 (빌드 1306)**에서는 이중 언어 자막 분할을 수정하고, 검토 시간 표시와 YouTube 자막 고급 검토를 추가합니다. 로컬 모델 설정을 저장하면 해당 선택 메뉴에 적용됩니다. [릴리스 노트](docs/releases/1.16.29.md)
+**1.16.31 (빌드 1316)**에서는 작업이 끝나면 Wenyi가 시작한 로컬 모델을 해제합니다. YouTube 오디오나 자막을 가져오지 못한 경우에는 구체적인 원인을 표시합니다. [릴리스 노트](docs/releases/1.16.31.md)
 
 **1.16.6 / build 1268:** 로컬 음성 인식 및 미디어 자막의 텍스트 번역에 Cloudflare Workers AI를 추가했습니다. Account ID, Token, 모델을 별도로 설정하고 제공자 로고를 앱에 포함합니다. [설정 및 검증 범위](docs/cloudflare-workers-ai.md).
 
@@ -54,18 +54,12 @@ AirTranslate **1.16.0/build1160**은 Apple 번역 옵션, 실험적 Jev 후보 �
 
 ## 다운로드
 
-현재 공개 최신 릴리즈: **v1.16.0**.
+[Wenyi 최신 릴리스](https://github.com/ripvanmickey/WenyiTranslator/releases/latest)에서 Apple Silicon용 DMG와 SHA-256 파일을 받을 수 있습니다. macOS 14.0 이상이 필요합니다.
 
-- [AirTranslate.dmg 다운로드](https://github.com/himomohi/AirTranslate/releases/latest/download/AirTranslate.dmg)
-- [AirTranslate-1.16.0.zip 다운로드](https://github.com/himomohi/AirTranslate/releases/download/v1.16.0/AirTranslate-1.16.0.zip)
-- [AirTranslate.dmg.sha256 다운로드](https://github.com/himomohi/AirTranslate/releases/latest/download/AirTranslate.dmg.sha256)
-- [버전 이력 보기](Release/VERSION-HISTORY.md)
-
-오픈소스 DMG와 ZIP은 ad-hoc 서명 빌드이며 Apple 공증을 받지 않았습니다. 첫 실행이 차단되면 [설치 안내](docs/GETTING-STARTED.md)를 확인하세요. DMG 해시는 다음처럼 확인합니다.
+DMG에는 ad hoc 서명이 적용되어 있으며 Apple 공증은 받지 않았습니다. 다운로드한 두 파일이 같은 폴더에 있으면 다음 명령으로 DMG의 해시를 확인할 수 있습니다.
 
 ```bash
-shasum -a 256 AirTranslate.dmg
-cat AirTranslate.dmg.sha256
+shasum -a 256 -c Wenyi-1.16.31-1316-macOS14-arm64.dmg.sha256
 ```
 
 

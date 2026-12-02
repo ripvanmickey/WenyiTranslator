@@ -2,6 +2,11 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.31 - 2026-12-02
+
+- Release local models that Wenyi started when a task ends. Confirm the previous model has unloaded before switching. Pause when a model already loaded in Bionic or LM Studio conflicts.
+- Identify YouTube audio and subtitle retrieval failures such as throttling, sign-in verification, and network errors.
+
 ## 1.16.29 - 2026-12-01
 
 - Keep source text and translation paired when splitting long media captions for playback and SRT export. The updated split applies to cached captions.
