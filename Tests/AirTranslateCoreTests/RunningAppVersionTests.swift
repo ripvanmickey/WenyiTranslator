@@ -37,7 +37,8 @@ struct RunningAppVersionTests {
         let plistData = try PropertyListSerialization.data(
             fromPropertyList: [
                 "CFBundleShortVersionString": "1.5.1",
-                "CFBundleVersion": "151"
+                "CFBundleVersion": "151",
+                "WenyiDisplayVersion": "0.1.0"
             ],
             format: .xml,
             options: 0
@@ -52,7 +53,7 @@ struct RunningAppVersionTests {
             ]
         )
 
-        #expect(version == RunningAppVersion(version: "1.5.1", build: "151"))
+        #expect(version == RunningAppVersion(version: "1.5.1", build: "151", displayVersion: "0.1.0"))
         #expect(version.summary == "1.5.1 (151)")
     }
 
@@ -67,6 +68,7 @@ struct RunningAppVersionTests {
         )
 
         #expect(version.summary == "1.5.1 (151)")
+        #expect(version.displayVersion == nil)
     }
 
     @Test

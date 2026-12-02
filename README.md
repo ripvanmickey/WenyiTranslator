@@ -36,7 +36,7 @@ Choose **English**, **日本語**, **简体中文**, or **System** under **Setti
 
 ## YouTube subtitle preloading
 
-Keep watching YouTube in Chrome or Safari while Wenyi prepares timed captions. Select **Media** in the bottom bar, choose Chrome or Safari, and click **Locate current video**. Wenyi finds an open YouTube video in that browser and shows its title. You can also paste a video link. Audio recognition defaults to OpenAI GPT-Transcribe and requires an OpenAI API key. Index translates caption text by default. Select **YouTube captions** to translate existing captions directly. You can also use on-device Nemotron, Gemini, or import an SRT/VTT file. Complete caches load when their caption source, translation model, and languages match. The browser needs automation permission and JavaScript from Apple Events. See the [setup and limitations](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md).
+Keep watching YouTube in Chrome or Safari while Wenyi prepares timed captions. Select **Media** in the bottom bar, choose Chrome or Safari, and click **Locate current video**. Wenyi finds an open YouTube video in that browser and shows its title. You can also paste a video link. Audio recognition defaults to OpenAI GPT-Transcribe and requires an OpenAI API key. Index translates caption text by default. The on-device options appear together, with Nemotron 0.6B first, followed by Nemotron 3.5 Transcribe 30B and Qwen3-ASR 0.6B. They share installed model files with Local Mode. You can also select Gemini, translate existing YouTube captions directly, or import an SRT/VTT file. Complete caches load when their caption source, translation model, and languages match. The browser needs automation permission and JavaScript from Apple Events. See the [setup and limitations](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md).
 
 ## Live captions and local translation
 
@@ -48,7 +48,9 @@ New installations default to GPT-Live-Transcribe for live transcription. In **Or
 
 ### Local speech recognition and segmentation
 
-In **Settings → General → Local Mode**, choose Nemotron 0.6B, Qwen3-ASR 0.6B for English trials, or experimental multi-speaker recognition. Use the gear next to the recognition engine to open model management for downloads, file verification, importing, and deletion. Nemotron and Qwen3-ASR use voice activity detection (VAD). Apple Speech and Apple system translation require macOS 26 or later.
+In **Settings → General → Local Mode**, the recognition engines are Nemotron 0.6B, Nemotron 3.5 Transcribe 30B, Qwen3-ASR 0.6B (recommended for English), and Apple Speech. Use the gear next to the recognition engine to open model management for downloads, file verification, importing, and deletion. Nemotron and Qwen3-ASR use voice activity detection (VAD). Apple Speech and Apple system translation require macOS 26 or later.
+
+Nemotron 30B displays each segment after a pause or when the segment reaches its maximum length. It needs to run without another local large model loaded. For live use, choose transcription only, an online translation service such as Index, or Apple Translation.
 
 ### Local translation with LM Studio
 

@@ -727,7 +727,7 @@ struct MediaWorkspaceTests {
         #expect(!model.showsImportAction)
         #expect(model.showsOpenAIConfiguration)
         #expect(VideoSubtitleInput.openAI.rawValue != "openAI")
-        #expect(VideoSubtitleInput.allCases == [.nemotron, .openAI, .nemotronTranscribe, .gemini, .youtube, .imported])
+        #expect(VideoSubtitleInput.allCases == [.nemotron, .nemotronTranscribe, .qwen, .openAI, .gemini, .youtube, .imported])
         #expect(VideoSubtitleInput.title(forCachedInput: "openAI") == "OpenAI · Whisper-1")
         let cloudKey = model.cacheSelectionKey
         model.input = .nemotron
@@ -740,7 +740,7 @@ struct MediaWorkspaceTests {
         #expect(model.cacheSelectionKey != streamingKey)
         #expect(model.input.requiresAudioRecognition)
         #expect(model.input.supportsReview(.advanced))
-        #expect(model.input.audioEngine.managedNemotronModel == .transcribe)
+        #expect(model.input.audioEngine.managedLocalEngine == .nemotronTranscribe)
         #expect(model.canPrepare)
         #expect(!model.defersLocalTranslationUntilRecognitionEnds)
         model.selectedReviewModel = .index
@@ -754,6 +754,13 @@ struct MediaWorkspaceTests {
         #expect(!model.showsOpenAIConfiguration)
         model.translator = .openAI
         #expect(model.showsOpenAIConfiguration)
+        let transcribeKey = model.cacheSelectionKey
+        model.input = .qwen
+        #expect(![cloudKey, streamingKey, transcribeKey].contains(model.cacheSelectionKey))
+        #expect(model.input.audioEngine == .qwen)
+        #expect(model.input.audioEngine.managedLocalEngine?.managedModelID == "qwen06")
+        #expect(model.input.requiresAudioRecognition)
+        #expect(model.input.supportsReview(.advanced))
     }
 
     @Test func nemotronTranscribePresentsWorkerConflictAsPaused() async throws {
@@ -784,8 +791,8 @@ struct MediaWorkspaceTests {
         """
         try stub.write(to: python, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: python.path)
-        let worker = try NemotronVideoRecognizer(resources: resources, modelData: data, language: .english,
-                                                  directory: folder, model: .transcribe)
+        let worker = try LocalVideoAudioRecognizer(resources: resources, modelData: data, language: .english,
+                                                    directory: folder, engine: .nemotronTranscribe)
         defer { worker.stop() }
         do {
             try await worker.start()
@@ -793,6 +800,46 @@ struct MediaWorkspaceTests {
         } catch NemotronModelPause.conflict(let modelName) {
             #expect(modelName == "llama-server")
         }
+    }
+
+    @Test func qwenMediaRunsItsInstalledLocalWorker() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let resources = folder.appendingPathComponent("Resources")
+        let data = folder.appendingPathComponent("Data")
+        let python = resources.appendingPathComponent("ASRRuntime/bin/python3.12")
+        for file in [
+            python,
+            resources.appendingPathComponent("NemotronFileBridge.py"),
+            data.appendingPathComponent("models/qwen06/ready.json"),
+            data.appendingPathComponent("models/qwen06/files/config.json"),
+            data.appendingPathComponent("models/vad/ready.json"),
+            data.appendingPathComponent("models/vad/files/config.json")
+        ] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        let stub = """
+        #!/bin/sh
+        [ "$2" = "$WENYI_ASR_RESOURCES/NemotronFileBridge.py" ] || exit 2
+        [ "$6" = "en-US" ] && [ "${10}" = "qwen06" ] || exit 3
+        case "$PYTHONPATH" in */packages/qwen:*) ;; *) exit 4 ;; esac
+        [ "$HF_HUB_OFFLINE" = "1" ] || exit 5
+        printf '%s\n' '{"type":"ready"}'
+        IFS= read -r request || exit 6
+        printf '%s\n' '{"type":"text","id":0,"text":"Hello from Qwen.","words":[]}'
+        """
+        try stub.write(to: python, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: python.path)
+        let engine = try #require(VideoSubtitleInput.qwen.audioEngine.managedLocalEngine)
+        let worker = try LocalVideoAudioRecognizer(resources: resources, modelData: data, language: .english,
+                                                    directory: folder, engine: engine)
+        defer { worker.stop() }
+        try await worker.start()
+        let pcm = Data(repeating: 0, count: 16_000 * MemoryLayout<Float32>.size)
+        let result = try await worker.transcribe(pcm: pcm, index: 0, directory: folder)
+        #expect(result.text == "Hello from Qwen.")
+        #expect(result.words.isEmpty)
     }
 
     @Test func mediaModelMenusShowOnlyConfiguredOnlineAndInstalledManagedModels() throws {

@@ -88,6 +88,7 @@ API 기반 엔진은 **설정 > API 키**에서 키를 설정한 뒤 사용할 �
 | 엔진 | 역할 | 필요 항목 |
 | --- | --- | --- |
 | Apple 기본 모드 | 기본 로컬 우선 전사와 번역입니다. | 없음 |
+| 로컬 음성 인식 | 설정 → 일반의 로컬 모드에서 Nemotron 0.6B, Nemotron 3.5 Transcribe 30B, Qwen3-ASR 0.6B(영어 권장), Apple Speech 순으로 선택할 수 있습니다. | Nemotron 및 Qwen3-ASR은 모델 설치 필요 |
 | OpenAI 음성 | 하나의 제공자 안에서 번역 또는 원문 전사를 선택합니다. 출력 아이콘으로 `gpt-realtime-translate`·`gpt-live-transcribe`를 전환하고 툴팁에서 모델과 요금을 확인합니다. | OpenAI |
 | Gemini Live | 문서화된 실시간 번역 모델 또는 자동 음성 언어 감지를 지원하는 별도 원문 전사 모델을 선택합니다. | Gemini |
 | Meta Scribe | AirTranslate 번역 전 단계의 화자 라벨 포함 다국어 전사입니다. | Meta |
@@ -95,6 +96,10 @@ API 기반 엔진은 **설정 > API 키**에서 키를 설정한 뒤 사용할 �
 | Nari STT | Nari Qwen3-ASR 원문 전사입니다. 마이크나 Mac 오디오를 사용할 수 있습니다. | Nari |
 | Grok STT | 마이크나 Mac 오디오의 Grok Voice Transcribe 2.0 원문 전사입니다. | SpaceXAI (xAI) |
 | Qwen LiveTranslate | Qwen3.8은 전용 실시간 번역 모델입니다. Qwen Audio 3.1 Realtime Plus는 AirTranslate의 번역 지시를 받는 전이중 실시간 음성 대화 모델이며 음성 응답을 제공할 수 있습니다. | Alibaba Cloud 싱가포르 API 키; Qwen3.8은 워크스페이스 ID도 필요 |
+
+Nemotron 30B는 발화가 멈추거나 구간이 최대 길이에 도달하면 해당 자막을 표시합니다. 실행 전에 다른 로컬 대형 모델을 언로드하세요. 실시간 전사에서는 전사 전용, Index 등의 온라인 번역, Apple Translation(macOS 26 이상)을 사용할 수 있습니다.
+
+미디어의 자막 소스에는 Nemotron 0.6B, Nemotron 3.5 Transcribe 30B, Qwen3-ASR 0.6B가 이 순서로 표시됩니다. 설치된 모델 파일은 로컬 모드와 공유합니다. [미디어 자막 설정](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md).
 
 Qwen Audio 3.1 ASR Flash Filetrans는 설정 > 일반에서 공개 HTTPS 오디오 URL을 비동기 전사합니다. QwenCloud가 URL의 오디오를 가져오며, 이 기능은 로컬 오디오 파일을 업로드하지 않습니다.
 

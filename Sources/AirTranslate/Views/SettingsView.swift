@@ -249,7 +249,7 @@ struct SettingsView: View {
                         set: { session.useOpenAIOnDeviceRecognition($0) }
                     )) {
                         Text(AppText.ui("云端识别", "Cloud Recognition", "クラウド認識")).tag(false)
-                        Text(AppText.ui("本机识别", "On-device Recognition", "端末内認識")).tag(true)
+                        Text(AppText.onDeviceRecognitionMode).tag(true)
                     }
                     .pickerStyle(.menu).labelsHidden()
                     .fixedSize(horizontal: true, vertical: false)
@@ -759,8 +759,12 @@ struct SettingsView: View {
 
     private var infoSettings: some View {
         let currentVersion = RunningAppVersion.current()
+        let betaLabel = AppText.localized(english: "Daily beta", korean: "일일 베타", japanese: "日次ベータ版", chineseSimplified: "日更 beta 版")
+        let displayedVersion = currentVersion.displayVersion.map { "\($0) · \(betaLabel)" }
         return VStack(alignment: .leading, spacing: 24) {
             SettingsGroup(title: SettingsCopy.versionInformation) {
+                versionInfoRow(SettingsCopy.versionNumber, value: displayedVersion, systemImage: "tag", identifier: "appDisplayVersion")
+                Divider().padding(.leading, settingsLabelIndent)
                 versionInfoRow(SettingsCopy.buildNumber, value: currentVersion.build, systemImage: "hammer", identifier: "appBuildNumber")
                 Divider().padding(.leading, settingsLabelIndent)
                 SettingsControlRow(title: AppUpdateCopy.title, detail: updateStatus, systemImage: "arrow.down.circle") {
@@ -1094,7 +1098,7 @@ private extension ProcessingEngine {
     @MainActor
     func settingsMenuTitle(in session: TranslationSessionStore) -> String {
         if self == .openAI, session.openAITranslationModel.usesTextTranslation, !session.isUsingGPTTranscriptionMode {
-            return AppText.ui("OpenAI · 本机识别", "OpenAI · On-device Recognition", "OpenAI · 端末内認識")
+            return "OpenAI · \(AppText.onDeviceRecognitionMode)"
         }
         return settingsMenuTitle
     }
@@ -1120,7 +1124,7 @@ private extension ProcessingEngine {
         default: name = title
         }
         let recognition = usesOnDeviceRecognition
-            ? AppText.localized(english: "On-device recognition", korean: "기기 내 음성 인식", japanese: "端末内認識", chineseSimplified: "本机识别")
+            ? AppText.onDeviceRecognitionMode
             : AppText.localized(english: "Cloud recognition", korean: "클라우드 음성 인식", japanese: "クラウド認識", chineseSimplified: "云端识别")
         return "\(name) · \(recognition)"
     }
@@ -1838,6 +1842,9 @@ enum SettingsCopy {
             chineseSimplified: "版本信息"
         )
     }
+    static var versionNumber: String {
+        AppText.localized(english: "Version", korean: "버전", japanese: "バージョン", chineseSimplified: "版本号")
+    }
     static var buildNumber: String {
         AppText.localized(
             english: "Build Number",
@@ -1860,7 +1867,7 @@ enum SettingsCopy {
             english: "Apple mode runs locally. Cloud providers receive audio only after you save their API key, choose the mode, and start capture.",
             korean: "Apple 모드는 로컬에서 실행됩니다. 클라우드 제공업체는 해당 API 키를 저장하고 모드를 선택한 뒤 캡처를 시작하면 오디오를 받습니다.",
             japanese: "Appleモードはローカルで動作します。クラウドサービスにはAPIキーを保存し、モードを選択してキャプチャを開始したときに音声が送信されます。",
-            chineseSimplified: "本体模型在本机运行。保存对应 API 密钥、选择模式并开始采集后，音频才会发送给云服务。"
+            chineseSimplified: "本地模型在本机运行。保存对应 API 密钥、选择模式并开始采集后，音频才会发送给云服务。"
         )
     }
     static var retry: String {

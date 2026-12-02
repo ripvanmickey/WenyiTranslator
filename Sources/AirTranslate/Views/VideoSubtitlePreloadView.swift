@@ -12,13 +12,13 @@ struct VideoSubtitlePreloadView: View {
 
     private enum ModelConfiguration: Identifiable {
         case local(MediaLocalModelUse), online(CredentialProvider)
-        case speech(ManagedNemotronModel)
+        case speech(LocalRecognitionEngine)
 
         var id: String {
             switch self {
             case let .local(use): "local:" + use.rawValue
             case let .online(provider): provider.rawValue
-            case let .speech(model): "speech:" + model.modelID
+            case let .speech(engine): "speech:" + engine.rawValue
             }
         }
     }
@@ -122,12 +122,13 @@ struct VideoSubtitlePreloadView: View {
                     ScrollView { APIKeySettingsView(session: session, onlyProvider: provider) }
                         .frame(height: 360)
                 }
-            case let .speech(speechModel):
+            case let .speech(engine):
                 LocalRecognitionSettingsView(session: session, isOnlineIndex: false,
-                                             managementOnly: true, mediaModel: speechModel,
-                                             onConfirmMediaModel: { selected in
-                                                 guard !model.isConfigurationLocked else { return }
-                                                 model.input = selected == .streaming ? .nemotron : .nemotronTranscribe
+                                             managementOnly: true, mediaEngine: engine,
+                                             onConfirmMediaEngine: { engine in
+                                                 guard !model.isConfigurationLocked,
+                                                       let selected = VideoSubtitleInput.allCases.first(where: { $0.audioEngine.managedLocalEngine == engine }) else { return }
+                                                 model.input = selected
                                              },
                                              onManageModel: {})
             }
@@ -181,15 +182,15 @@ struct VideoSubtitlePreloadView: View {
                         openSettings()
                     }.fixedSize().accessibilityIdentifier("mediaConfigureGemini")
                 }
-                if let speechModel = model.input.audioEngine.managedNemotronModel {
+                if let engine = model.input.audioEngine.managedLocalEngine {
                     Button(AppText.ui("模型", "Model", "モデル")) {
-                        modelConfiguration = .speech(speechModel)
+                        modelConfiguration = .speech(engine)
                     }.fixedSize().accessibilityIdentifier("mediaNemotronModelSettings")
                 }
             }
         }.disabled(model.isConfigurationLocked)
-        if let local = model.input.audioEngine.managedNemotronModel,
-           let configuration = ASRManagedModel.all.first(where: { $0.id == local.modelID })?.minimumConfiguration {
+        if let modelID = model.input.audioEngine.managedLocalEngine?.managedModelID,
+           let configuration = ASRManagedModel.all.first(where: { $0.id == modelID })?.minimumConfiguration {
             note(configuration)
         }
         if model.input == .nemotronTranscribe {
@@ -201,7 +202,9 @@ struct VideoSubtitlePreloadView: View {
                     "音声認識が完了してからローカル翻訳を開始します。"))
             }
         }
-        note(model.input.audioEngine.managedNemotronModel != nil
+        note(model.input == .qwen
+            ? AppText.ui("Qwen3-ASR 在本机识别音轨，推荐用于英语，需先下载模型。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。", "Qwen3-ASR recognizes audio on this Mac after its model is downloaded and is recommended for English. Caption text and available video title, description, and keywords go to your translation service.", "モデルをダウンロードすると、Qwen3-ASR がこの Mac で音声を認識します。英語におすすめです。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。")
+            : model.input.audioEngine.managedLocalEngine != nil
             ? AppText.ui("Nemotron 在本机识别音轨，需先下载模型。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。", "Nemotron recognizes audio on this Mac after its model is downloaded. Caption text and available video title, description, and keywords go to your translation service.", "モデルをダウンロードすると、Nemotron がこの Mac で音声を認識します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。")
             : model.input == .gemini
             ? AppText.ui("语音片段发送给 Gemini 3.5 Transcribe 识别。字幕文字和可用的视频标题、简介、关键词发送给所选翻译服务。会产生相应 API 用量。", "Speech segments go to Gemini 3.5 Transcribe. Caption text and available video title, description, and keywords go to your translation service. API usage applies.", "発話ごとの音声を Gemini 3.5 Transcribe に送信します。字幕テキストと取得できた動画タイトル、説明、キーワードを選択した翻訳サービスに送信します。API 利用量が発生します。")

@@ -653,7 +653,8 @@ enum AppText {
             chineseSimplified: "无法读取已保存的 Meta Model API 密钥。"
         )
     }
-    static var appleProcessingMode: String { localized(english: "Local Mode", korean: "로컬 모드", japanese: "ローカルモード", chineseSimplified: "本体模型") }
+    static var appleProcessingMode: String { localized(english: "Local Mode", korean: "로컬 모드", japanese: "ローカルモード", chineseSimplified: "本地模型") }
+    static var onDeviceRecognitionMode: String { localized(english: "On-device recognition", korean: "기기 내 음성 인식", japanese: "端末内認識", chineseSimplified: "本地 ASR") }
     static var appleProcessingModeDescription: String {
         localized(
             english: "The default local workflow. Keep this as the base, then add OpenAI Realtime below only when needed.",

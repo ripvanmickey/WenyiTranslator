@@ -24,6 +24,7 @@ struct ProcessingModePickerTests {
     }
 
     private func setKeys(_ session: TranslationSessionStore, enabled: Bool) {
+        session.hasCloudflareAPIKey = enabled
         session.hasOpenAIAPIKey = enabled
         session.hasGeminiAPIKey = enabled
         session.hasMetaAPIKey = enabled
@@ -33,8 +34,8 @@ struct ProcessingModePickerTests {
         session.hasQwenAPIKey = enabled
     }
 
-    @Test func onlyLocalAndIndexModesUseOnDeviceRecognition() {
-        #expect(ProcessingEngine.allCases.filter(\.usesOnDeviceRecognition) == [.apple, .indexOnline])
+    @Test func localIndexAndCloudflareModesUseOnDeviceRecognition() {
+        #expect(ProcessingEngine.allCases.filter(\.usesOnDeviceRecognition) == [.apple, .indexOnline, .cloudflare])
     }
 
     @Test func freshSettingsUseNemotronInLocalAndIndexModes() throws {
@@ -46,6 +47,38 @@ struct ProcessingModePickerTests {
             session.localRecognitionEngine = "qwen"
             #expect(ProcessingEngine.apple.select(in: session))
             #expect(session.localRecognitionEngine == "qwen")
+        }
+    }
+
+    @Test func savedNemotron30BRemainsSelectedWhenChangingTranslationModes() throws {
+        try withSession(preferences: ["localRecognitionEngine": "nemotronTranscribe"]) { session in
+            #expect(session.localRecognitionEngine == "nemotronTranscribe")
+            #expect(session.recognitionEngineTitle.contains("30B"))
+            #expect(ProcessingEngine.indexOnline.select(in: session))
+            #expect(session.localRecognitionEngine == "nemotronTranscribe")
+            #expect(ProcessingEngine.apple.select(in: session))
+            #expect(session.localRecognitionEngine == "nemotronTranscribe")
+            session.localRecognitionEngine = "nemotron"
+            #expect(session.localRecognitionEngine == "nemotron")
+        }
+    }
+
+    @Test func liveNemotron30BBlocksConcurrentLocalTranslationOnlyWhenUsed() throws {
+        try withSession(preferences: ["localRecognitionEngine": "nemotronTranscribe"]) { session in
+            session.sourceLanguage = .english
+            session.targetLanguage = .korean
+            session.enableLocalTranslation(true)
+            #expect(session.hasLiveNemotronTranslationConflict)
+
+            session.useLiveOutputMode(.transcription)
+            #expect(!session.hasLiveNemotronTranslationConflict)
+            session.useLiveOutputMode(.translation)
+            #expect(session.hasLiveNemotronTranslationConflict)
+
+            session.enableOnlineIndexTranslation()
+            #expect(!session.hasLiveNemotronTranslationConflict)
+            session.useCloudflareTranslation()
+            #expect(!session.hasLiveNemotronTranslationConflict)
         }
     }
 
@@ -197,6 +230,7 @@ struct ProcessingModePickerTests {
         try withSession { session in
             #expect(ProcessingEngine.allCases.filter { $0.canSelect(in: session) } == [.apple, .indexOnline])
             let providers: [(CredentialProvider, ReferenceWritableKeyPath<TranslationSessionStore, Bool>)] = [
+                (.cloudflare, \.hasCloudflareAPIKey),
                 (.openAI, \.hasOpenAIAPIKey), (.gemini, \.hasGeminiAPIKey),
                 (.meta, \.hasMetaAPIKey), (.azure, \.hasAzureSpeechAPIKey),
                 (.nari, \.hasNariAPIKey), (.grok, \.hasGrokAPIKey), (.qwen, \.hasQwenAPIKey),
@@ -205,7 +239,8 @@ struct ProcessingModePickerTests {
                 setKeys(session, enabled: false)
                 session[keyPath: keyPath] = true
                 for engine in ProcessingEngine.allCases {
-                    #expect(engine.canSelect(in: session) == (engine.credentialProvider == nil || engine.credentialProvider == provider))
+                    let hasKey = engine.credentialProvider == nil || engine.credentialProvider == provider
+                    #expect(engine.canSelect(in: session) == (engine.isAvailable && hasKey))
                 }
             }
         }
@@ -235,7 +270,7 @@ struct ProcessingModePickerTests {
         try withSession { session in
             setKeys(session, enabled: true)
             session.useGeminiMode(.gemini35TranscribeLive)
-            for engine in ProcessingEngine.allCases {
+            for engine in ProcessingEngine.selectableCases {
                 #expect(engine.select(in: session))
                 #expect(ProcessingEngine.current(for: session) == engine)
                 if engine == .gemini {
@@ -286,12 +321,10 @@ struct ProcessingModePickerTests {
             session.useTranscribeOnlyMode()
             #expect(ProcessingEngine.apple.select(in: session))
             #expect(session.isTranscribeOnlyMode)
-            for engine in [ProcessingEngine.nari, .grok] {
-                #expect(engine.select(in: session))
-                session.useTranslationMode()
-                #expect(engine.select(in: session))
-                #expect(!session.isTranscribeOnlyMode)
-            }
+            #expect(ProcessingEngine.grok.select(in: session))
+            session.useTranslationMode()
+            #expect(ProcessingEngine.grok.select(in: session))
+            #expect(!session.isTranscribeOnlyMode)
         }
     }
 
@@ -302,7 +335,7 @@ struct ProcessingModePickerTests {
             let source = session.sourceLanguage
             let target = session.targetLanguage
             let dubbing = session.isDubbingEnabled
-            for engine in ProcessingEngine.allCases {
+            for engine in ProcessingEngine.selectableCases {
                 engine.requestSettings(in: session)
                 #expect(session.requestedSettingsCategoryID == (engine.credentialProvider == nil ? "general" : "apiKeys"))
                 #expect(session.requestedAPIKeyProvider == engine.credentialProvider)

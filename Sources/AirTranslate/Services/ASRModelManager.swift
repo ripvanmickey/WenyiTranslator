@@ -7,6 +7,7 @@ struct ASRManagedModel: Identifiable {
     let detail: String
     let downloadSize: String
     static let transcribeID = "nemotronTranscribe"
+    static let transcribeTitle = "Nemotron 3.5 Transcribe · 30B-A4B (NVFP4)"
 
     var minimumConfiguration: String? {
         // Allow headroom for the OS, inference buffers, and temporary downloads.
@@ -30,8 +31,8 @@ struct ASRManagedModel: Identifiable {
             .init(id: "nemotron", title: "Nemotron 3.5 · 0.6B", detail: AppText.ui("按当前实测，英语和日语的速度、识别效果最好，适合实时字幕。", "Recommended for live English and Japanese captions based on our tests.", "実測では英語と日本語の速度と認識精度が良好で、リアルタイム字幕に適しています。"), downloadSize: AppText.ui("约 1.28 GB", "About 1.28 GB", "約 1.28 GB")),
             .init(
                 id: transcribeID,
-                title: "Nemotron 3.5 Transcribe · 30B-A4B (NVFP4)",
-                detail: AppText.ui("用于本机媒体字幕的多语言转写。安装此模型时会下载专用运行组件。", "Multilingual transcription for local media captions. Its runtime downloads when you install this model.", "ローカルのメディア字幕向けの多言語文字起こしモデルです。このモデルのインストール時に専用コンポーネントをダウンロードします。"),
+                title: transcribeTitle,
+                detail: AppText.ui("多语言分段转写。安装此模型时会下载专用运行组件。", "Multilingual transcription in segments. Its runtime downloads when you install this model.", "音声を区間ごとに多言語で文字起こしします。モデルのインストール時に専用コンポーネントをダウンロードします。"),
                 downloadSize: AppText.ui("约 21.6 GB", "About 21.6 GB", "約 21.6 GB")
             ),
             .init(id: "qwen06", title: "Qwen3-ASR · 0.6B", detail: AppText.ui("适合英语实时字幕。", "Suited to live English captions.", "英語のリアルタイム字幕に適しています。"), downloadSize: AppText.ui("约 1.88 GB", "About 1.88 GB", "約 1.88 GB")),

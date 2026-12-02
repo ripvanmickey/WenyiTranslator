@@ -85,11 +85,15 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
     private let resources: URL
     private let modelData: URL
     private let multitalker: Bool
+    private let model: ManagedNemotronModel
     private let speechActivity: SpeechActivitySettings
     private let qwenModel: String
+    private var retiringTranscribeWorker: Process?
     init(resources: URL? = nil, qwenModel: String = "", multitalker: Bool = false,
-         modelData: URL? = nil, speechActivity: SpeechActivitySettings = .balanced) {
+         model: ManagedNemotronModel = .streaming, modelData: URL? = nil,
+         speechActivity: SpeechActivitySettings = .balanced) {
         self.modelData = modelData ?? ManagedASRRuntime.data
+        self.model = model
         self.multitalker = multitalker
         self.resources = resources ?? Bundle.main.resourceURL ?? Bundle.main.bundleURL
         self.qwenModel = qwenModel
@@ -108,7 +112,19 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         guard qwenModel.isEmpty || qwenModel == ManagedASRRuntime.qwenModelID else {
             throw LocalSpeechRecognitionError(message: "不支持的 Qwen 识别模型。")
         }
-        try ManagedASRRuntime.validate(multitalker ? "multitalker" : ManagedASRRuntime.modelID(qwen: qwenModel), resourceRoot: resources, modelData: modelData)
+        let modelID = multitalker ? "multitalker" : qwenModel.isEmpty ? model.modelID : ManagedASRRuntime.modelID(qwen: qwenModel)
+        try ManagedASRRuntime.validate(modelID, resourceRoot: resources, modelData: modelData)
+        if let worker = lock.withLock({ retiringTranscribeWorker }) {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while worker.isRunning, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            guard !worker.isRunning else { throw NemotronModelPause.conflict("Nemotron 30B") }
+            lock.withLock {
+                if retiringTranscribeWorker === worker { retiringTranscribeWorker = nil }
+            }
+        }
+        try Task.checkCancellation()
         let script = resources.appendingPathComponent(multitalker ? "MultitalkerBridge.py" : "NemotronBridge.py")
         guard FileManager.default.fileExists(atPath: script.path) else {
             throw LocalSpeechRecognitionError(message: "应用缺少 Nemotron 桥接组件，请重新解压安装。")
@@ -118,8 +134,9 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         child.executableURL = resources.appendingPathComponent("ASRRuntime/bin/python3.12")
         child.arguments = ["-u", script.path, "--runtime", root.path, "--language", language.id]
         if !qwenModel.isEmpty { child.arguments! += ["--qwen-model", qwenModel] }
+        if model == .transcribe { child.arguments! += ["--engine", modelID] }
         if !multitalker { child.arguments! += speechActivity.bridgeArguments }
-        child.environment = ManagedASRRuntime.environment(engine: qwenModel.isEmpty ? "nemotron" : "qwen", resourceRoot: resources, modelData: root)
+        child.environment = ManagedASRRuntime.environment(engine: qwenModel.isEmpty ? model.modelID : "qwen", resourceRoot: resources, modelData: root)
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         let token = UUID()
         lock.withLock {
@@ -150,7 +167,15 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
             }
         }
         child.terminationHandler = { [weak self] process in
-            self?.fail("本地识别后台进程已退出（\(process.terminationStatus)），请重新开始。", token: token)
+            let message = "本地识别后台进程已退出（\(process.terminationStatus)），请重新开始。"
+            if self?.model == .transcribe {
+                // Give the pipe reader time to deliver a structured conflict sent before exit.
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+                    self?.fail(message, token: token)
+                }
+            } else {
+                self?.fail(message, token: token)
+            }
         }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -166,7 +191,7 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
                 }
                 catch { fail("无法启动本地识别：" + error.localizedDescription, token: token) }
                 Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(90))
+                    try? await Task.sleep(for: .seconds(self?.model == .transcribe ? 240 : 90))
                     if let self, self.lock.withLock({ self.session == token && self.active && !self.ready }) {
                         self.fail("本地识别加载超时，请确认独立试用仍可运行。", token: token)
                     }
@@ -180,6 +205,9 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         return count > 0 ? Data(bytes.prefix(count)) : Data()
     }
     private func fail(_ message: String, token: UUID) {
+        fail(LocalSpeechRecognitionError(message: message), token: token)
+    }
+    private func fail(_ error: Error, token: UUID) {
         let state = lock.withLock { () -> (CheckedContinuation<Void, Error>?, Failure?) in
             guard active, session == token else { return (nil, nil) }
             let continuation = startup; startup = nil; active = false
@@ -187,7 +215,6 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         }
         guard state.0 != nil || state.1 != nil else { return }
         stop()
-        let error = LocalSpeechRecognitionError(message: message)
         state.0?.resume(throwing: error); state.1?(error)
     }
     private func receive(_ data: Data, token: UUID) {
@@ -210,7 +237,12 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
                 }
                 continuation?.resume()
             } else if type == "error" {
-                fail("本地识别：" + (json["message"] as? String ?? "识别失败"), token: token)
+                let message = json["message"] as? String
+                if let pause = NemotronModelPause(code: json["code"] as? String, message: message) {
+                    fail(pause, token: token)
+                } else {
+                    fail("本地识别：" + (message ?? "识别失败"), token: token)
+                }
             } else if type == "stats" {
                 lock.withLock {
                     guard active, session == token, json["epoch"] as? Int == epoch else { return }
@@ -250,7 +282,7 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         let begin = lock.withLock { () -> UUID? in
             guard active, ready, !paused else { return nil }
             frames += values.count
-            if pendingFrames + values.count > 16000 * 3 {
+            if pendingFrames + values.count > 16000 * (model == .transcribe ? 30 : 3) {
                 skippedFrames += pendingFrames; pending.removeAll(); pendingFrames = 0; epoch += 1; resets += 1
                 notice = recovery
             }
@@ -289,17 +321,27 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
             active = false; ready = false; session = UUID(); pending.removeAll(); pendingFrames = 0
             deliveryTask?.cancel(); deliveryTask = nil
             let result = (process,input,output,errors,startup)
+            if model == .transcribe, process?.isRunning == true { retiringTranscribeWorker = process }
             process = nil; input = nil; output = nil; errors = nil; startup = nil; update = nil; failure = nil; recovery = nil
             return result
         }
         state.2?.readabilityHandler = nil; state.3?.readabilityHandler = nil
-        if state.0?.isRunning == true { state.0?.terminate() }
+        if let process = state.0, process.isRunning {
+            process.terminate()
+            if model == .transcribe {
+                DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(3)) {
+                    if process.isRunning { _ = Darwin.kill(process.processIdentifier, SIGKILL) }
+                }
+            }
+        }
         try? state.1?.close(); try? state.2?.close(); try? state.3?.close()
         state.4?.resume(throwing: CancellationError())
     }
     func diagnosticsSummary() -> String {
         lock.withLock {
-            String(format: (multitalker ? "Multitalker Parakeet · 实时草稿＋段尾多人校正" : (qwenModel.isEmpty ? "Nemotron 3.5" : "Qwen3-ASR")) + " 本地流式识别\n已接收 %.2f 秒 · 已处理至 %.2f 秒 · 写入队列 %.2f 秒\n累计识别计算 %.2f 秒 · 字幕更新 %d 次\n音频队列恢复 %d 次 · 跳过 %.2f 秒\n识别时序按输入块末端估算，不包含准确的词级声学对齐。", Double(frames)/16000, Double(processedFrame)/16000, Double(pendingFrames)/16000, computeSeconds, textCount, resets, Double(skippedFrames)/16000)
+            let title = multitalker ? "Multitalker Parakeet · 实时草稿＋段尾多人校正" : (qwenModel.isEmpty ? "Nemotron 3.5" : "Qwen3-ASR")
+            let mode = model == .transcribe ? "Nemotron 3.5 Transcribe · 30B 本地分段识别" : title + " 本地流式识别"
+            return String(format: mode + "\n已接收 %.2f 秒 · 已处理至 %.2f 秒 · 写入队列 %.2f 秒\n累计识别计算 %.2f 秒 · 字幕更新 %d 次\n音频队列恢复 %d 次 · 跳过 %.2f 秒\n识别时序按输入块末端估算，不包含准确的词级声学对齐。", Double(frames)/16000, Double(processedFrame)/16000, Double(pendingFrames)/16000, computeSeconds, textCount, resets, Double(skippedFrames)/16000)
         }
     }
 }

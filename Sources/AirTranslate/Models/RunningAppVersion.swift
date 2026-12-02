@@ -4,6 +4,7 @@ import Foundation
 struct RunningAppVersion: Equatable {
     let version: String?
     let build: String?
+    let displayVersion: String?
 
     var summary: String? {
         switch (version, build) {
@@ -29,7 +30,8 @@ struct RunningAppVersion: Equatable {
             ),
             build: normalizedString(
                 infoDictionary["CFBundleVersion"]
-            )
+            ),
+            displayVersion: normalizedString(infoDictionary["WenyiDisplayVersion"])
         )
     }
 

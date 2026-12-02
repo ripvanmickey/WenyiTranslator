@@ -36,7 +36,7 @@
 
 ## YouTube 字幕预加载与同步
 
-视频继续在 Chrome 或 Safari 播放。选择底部「媒体」，选定 Chrome 或 Safari 后，点击「自动定位当前视频」。闻译会在该浏览器中查找已打开的 YouTube 视频并显示标题。也可以手动输入链接。默认用 OpenAI GPT-Transcribe 识别音轨，需要配置 OpenAI API 密钥。字幕文字默认由 Index 翻译。选择「YouTube 已有字幕」时直接翻译字幕文字。也可选择本机 Nemotron、Gemini 或导入 SRT/VTT。字幕来源、翻译模型和语言与缓存一致时可直接载入。连接浏览器需允许自动化访问，并开启「允许 Apple 事件中的 JavaScript」。详见[配置与限制](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)。
+视频继续在 Chrome 或 Safari 播放。选择底部「媒体」，选定 Chrome 或 Safari 后，点击「自动定位当前视频」。闻译会在该浏览器中查找已打开的 YouTube 视频并显示标题。也可以手动输入链接。默认用 OpenAI GPT-Transcribe 识别音轨，需要配置 OpenAI API 密钥。字幕文字默认由 Index 翻译。本地 ASR 选项依次为 Nemotron 0.6B、Nemotron 3.5 Transcribe 30B 和 Qwen3-ASR 0.6B，安装的模型文件与「本地模型」模式共用。也可选择 Gemini、直接翻译 YouTube 已有字幕或导入 SRT/VTT。字幕来源、翻译模型和语言与缓存一致时可直接载入。连接浏览器需允许自动化访问，并开启「允许 Apple 事件中的 JavaScript」。详见[配置与限制](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)。
 
 ## 实时字幕与本地翻译
 
@@ -44,15 +44,17 @@
 
 从 Mac 系统音频或麦克风采集语音，实时显示字幕。支持翻译的模式下，可在主窗口右下角切换「**仅原文**」或「**原文 + 译文**」，点击左上角的语言组合可更改原文和译文语言。悬浮字幕有单独的显示设置。macOS 26 及以上的底部控制栏使用 Liquid Glass。通过 Core Audio Tap 仅采集系统音频需要 macOS 14.2 或以上。
 
-新安装默认用 GPT-Live-Transcribe 实时转写。选择「原文 + 译文」时，由 GPT-6 Luna 翻译文字。两项都使用你配置的 OpenAI API 密钥。你也可以在设置中切换到本机识别或其他模型。
+新安装默认用 GPT-Live-Transcribe 实时转写。选择「原文 + 译文」时，由 GPT-6 Luna 翻译文字。两项都使用你配置的 OpenAI API 密钥。你也可以在设置中切换到本地 ASR 或其他模型。
 
 ### 本地识别与断句
 
-在「**设置 → 通用**」切到「**本体模型**」，可选 Nemotron 0.6B、供英语试用的 Qwen3-ASR 0.6B，以及实验性的多人识别。点击识别引擎旁的齿轮进入模型管理，可下载、校验、导入或删除模型。Nemotron 和 Qwen3-ASR 使用语音活动检测（VAD）。Apple Speech 和 Apple 系统翻译需要 macOS 26 或以上。
+在「**设置 → 通用**」切到「**本地模型 · 本地 ASR**」，识别引擎依次为 Nemotron 0.6B、Nemotron 3.5 Transcribe 30B、Qwen3-ASR 0.6B（英语推荐）和 Apple Speech。点击识别引擎旁的齿轮进入模型管理，可下载、校验、导入或删除模型。Nemotron 和 Qwen3-ASR 使用语音活动检测（VAD）。Apple Speech 和 Apple 系统翻译需要 macOS 26 或以上。
+
+Nemotron 30B 在语音停顿或达到单段长度上限时分段出字。启用前需卸载其他本地大模型。用它实时转写时，可以选择仅转写、Index 等在线翻译服务或 Apple 系统翻译。
 
 ### LM Studio 本地翻译
 
-在「**本体模型**」中选择「**本地模型翻译**」，连接同一台 Mac 上的 LM Studio。可使用 Index-Translate 9B 预设，也可从服务的模型列表选择其他模型。设置页提供短句测试、长句测试和延迟诊断。选择本地识别和本地翻译后，音频和字幕在本机处理。
+在「**本地模型**」中选择「**本地模型翻译**」，连接同一台 Mac 上的 LM Studio。可使用 Index-Translate 9B 预设，也可从服务的模型列表选择其他模型。设置页提供短句测试、长句测试和延迟诊断。选择本地识别和本地翻译后，音频和字幕在本机处理。
 
 ### Index 在线翻译
 
@@ -60,7 +62,7 @@
 
 ## 致谢
 
-感谢哔哩哔哩 [Index-Translate 项目](https://github.com/bilibili/Index-Translate#inference) 免费开放翻译 API。在实时模式中选择 Index 在线翻译时，闻译在 Mac 上识别语音，将待译字幕文本发送给哔哩哔哩。「本体模型」和「Index 在线翻译」均可选择识别引擎和管理模型。
+感谢哔哩哔哩 [Index-Translate 项目](https://github.com/bilibili/Index-Translate#inference) 免费开放翻译 API。在实时模式中选择 Index 在线翻译时，闻译在 Mac 上识别语音，将待译字幕文本发送给哔哩哔哩。「本地模型」和「Index 在线翻译」均可选择识别引擎和管理模型。
 
 ## 字幕记录
 
@@ -71,7 +73,7 @@
 从 [GitHub Releases](https://github.com/ripvanmickey/WenyiTranslator/releases/latest) 下载 ARM64 DMG。闻译支持 Apple Silicon（M1 或以上）和 macOS 14.0 或以上，包括 macOS 27。
 
 1. 打开 DMG，把「闻译」拖入「应用程序」。
-2. 在「设置 → 通用」选择「本体模型」和语音识别引擎，按提示下载模型，并根据音频来源授予系统权限。
+2. 在「设置 → 通用」选择「本地模型 · 本地 ASR」和语音识别引擎，按提示下载模型，并根据音频来源授予系统权限。
 3. 需要翻译时，先在 LM Studio 加载文本模型并启动本地 API。回到闻译，配置服务地址（例如 `http://localhost:1235/v1`），读取模型列表并选择实际的模型 ID。只有本地服务开启身份验证时才需要填写密钥。也可在「处理模式」直接选择「Index 在线翻译（B 站免费开源）」，无需配置 LM Studio 或密钥。
 4. 点击「测试翻译」，然后选择原文和译文语言并开始监听。只看原文时可选「仅原文」。
 

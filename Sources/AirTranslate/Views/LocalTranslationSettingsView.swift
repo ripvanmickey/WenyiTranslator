@@ -17,36 +17,43 @@ struct LocalTranslationSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             LocalRecognitionSettingsView(session: session, isOnlineIndex: isOnlineIndex, onManageModel: onManageSpeechModel)
-            if !isOnlineIndex {
-                SettingsControlRow(title: AppText.ui("本体模型 · 翻译引擎", "Local Mode · Translation Engine", "ローカルモード・翻訳エンジン"), detail: AppText.ui("先由选定的本地引擎识别语音，再选择译文的处理方式。", "The selected local engine recognizes speech. Choose how to translate it.", "選択したローカルエンジンで音声を認識します。翻訳方法を選んでください。"), systemImage: "character.bubble", controlBelowLabel: true) {
-                    Picker(AppText.ui("翻译引擎", "Translation Engine", "翻訳エンジン"), selection: Binding(
-                        get: { session.localTranslation.enabled },
-                        set: { enabled in
-                            message = ""
-                            if enabled { showingConfiguration = true }
-                            else { session.enableLocalTranslation(false) }
-                        }
-                    )) {
-                        if PlatformSupport.supportsAppleSpeech { Text(AppText.ui("Apple 翻译", "Apple Translation", "Apple 翻訳")).tag(false) }
-                        Text(AppText.ui("本地模型翻译", "Local Model Translation", "ローカルモデル翻訳")).tag(true)
-                    }
-                    .pickerStyle(.menu).labelsHidden().fixedSize(horizontal: true, vertical: false).disabled(locked)
-                }
-            }
-            if isOnlineIndex || session.localTranslation.enabled {
-                if isOnlineIndex {
-                    Text(AppText.localized(
-                        english: "Translation Model",
-                        korean: "번역 모델",
-                        japanese: "翻訳モデル",
-                        chineseSimplified: "翻译模型"
-                    ))
-                    .font(AirTranslateDesign.Typography.sectionLabel)
-                    .foregroundStyle(AirTranslateDesign.Palette.textSecondary)
-                    .accessibilityAddTraits(.isHeader)
+            if isOnlineIndex {
+                Text(AppText.localized(
+                    english: "Translation Model",
+                    korean: "번역 모델",
+                    japanese: "翻訳モデル",
+                    chineseSimplified: "翻译模型"
+                ))
+                .font(AirTranslateDesign.Typography.sectionLabel)
+                .foregroundStyle(AirTranslateDesign.Palette.textSecondary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, settingsLabelIndent)
+                .padding(.top, 10)
+
+                translationModelCard
                     .padding(.leading, settingsLabelIndent)
-                    .padding(.top, 10)
-                } else {
+                    .padding(.bottom, 12)
+            } else {
+                SettingsControlRow(title: AppText.ui("本地模型 · 翻译引擎", "Local Mode · Translation Engine", "ローカルモード・翻訳エンジン"), detail: AppText.ui("先由选定的本地引擎识别语音，再选择译文的处理方式。", "The selected local engine recognizes speech. Choose how to translate it.", "選択したローカルエンジンで音声を認識します。翻訳方法を選んでください。"), systemImage: "character.bubble", controlBelowLabel: true) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Picker(AppText.ui("翻译引擎", "Translation Engine", "翻訳エンジン"), selection: Binding(
+                            get: { session.localTranslation.enabled },
+                            set: { enabled in
+                                message = ""
+                                if enabled { showingConfiguration = true }
+                                else { session.enableLocalTranslation(false) }
+                            }
+                        )) {
+                            if PlatformSupport.supportsAppleSpeech { Text(AppText.ui("Apple 翻译", "Apple Translation", "Apple 翻訳")).tag(false) }
+                            Text(AppText.ui("本地模型翻译", "Local Model Translation", "ローカルモデル翻訳")).tag(true)
+                        }
+                        .pickerStyle(.menu).labelsHidden().fixedSize(horizontal: true, vertical: false).disabled(locked)
+                        if session.localTranslation.enabled {
+                            translationModelCard
+                        }
+                    }
+                }
+                if session.localTranslation.enabled {
                     let correctionTitle = AppText.ui("跨段回看纠错", "Correct earlier captions", "前の字幕を文脈で修正")
                     SettingsControlRow(
                         title: correctionTitle,
@@ -64,56 +71,6 @@ struct LocalTranslationSettingsView: View {
                             .accessibilityIdentifier("contextualCaptionCorrectionToggle")
                     }
                 }
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(activeModelName)
-                                .font(.headline).textSelection(.enabled)
-                            if !session.localTranslation.usesManagedHyMT3 {
-                                Text(session.localTranslation.activeBaseURL).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                            }
-                            if isOnlineIndex {
-                                Text(AppText.ui("语音在本机识别，待译字幕文字发送到哔哩哔哩。", "Speech is recognized on this Mac. Caption text is sent to Bilibili for translation.", "音声認識はこの Mac で行い、翻訳対象の字幕テキストは Bilibili に送信します。"))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            } else if !session.localTranslation.usesManagedHyMT3 {
-                                Text(LocalTranslationAPIKeyStore.hasAPIKey() ? AppText.ui("本地服务密钥：已保存", "Local service key: Saved", "ローカルサービスのキー：保存済み") : AppText.ui("本地服务密钥：未配置（无认证）", "Local service key: None", "ローカルサービスのキー：未設定"))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if !isOnlineIndex {
-                            Button(AppText.ui("配置…", "Configure…", "設定…")) { showingConfiguration = true }.disabled(locked)
-                        }
-                    }
-                    if session.localTranslation.usesManagedHyMT3 { ManagedHyMT3Controls() }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) {
-                            diagnosticActions
-                            Spacer(minLength: 16)
-                            languageSummary
-                        }
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            ViewThatFits(in: .horizontal) {
-                                diagnosticActions
-                                VStack(alignment: .leading, spacing: 8) {
-                                    diagnosticButtons
-                                }
-                            }
-                            languageSummary
-                        }
-                    }
-                    .disabled(locked || session.localTranslation.activeModelID.isEmpty || session.sourceLanguage == session.targetLanguage)
-                    if !message.isEmpty {
-                        Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-                .padding(.leading, settingsLabelIndent)
-                .padding(.top, isOnlineIndex ? 0 : 10)
-                .padding(.bottom, 12)
             }
         }
         .sheet(isPresented: $showingConfiguration) {
@@ -145,6 +102,56 @@ struct LocalTranslationSettingsView: View {
         .onChange(of: session.sourceLanguage) { _, _ in message = "" }
         .onChange(of: session.targetLanguage) { _, _ in message = "" }
         .onDisappear { operation?.cancel() }
+    }
+
+    private var translationModelCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(activeModelName)
+                        .font(.headline).textSelection(.enabled)
+                    if !session.localTranslation.usesManagedHyMT3 {
+                        Text(session.localTranslation.activeBaseURL).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                    if isOnlineIndex {
+                        Text(AppText.ui("语音在本机识别，待译字幕文字发送到哔哩哔哩。", "Speech is recognized on this Mac. Caption text is sent to Bilibili for translation.", "音声認識はこの Mac で行い、翻訳対象の字幕テキストは Bilibili に送信します。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if !session.localTranslation.usesManagedHyMT3 {
+                        Text(LocalTranslationAPIKeyStore.hasAPIKey() ? AppText.ui("本地服务密钥：已保存", "Local service key: Saved", "ローカルサービスのキー：保存済み") : AppText.ui("本地服务密钥：未配置（无认证）", "Local service key: None", "ローカルサービスのキー：未設定"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if !isOnlineIndex {
+                    Button(AppText.ui("配置…", "Configure…", "設定…")) { showingConfiguration = true }.disabled(locked)
+                }
+            }
+            if session.localTranslation.usesManagedHyMT3 { ManagedHyMT3Controls() }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    diagnosticActions
+                    Spacer(minLength: 16)
+                    languageSummary
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    ViewThatFits(in: .horizontal) {
+                        diagnosticActions
+                        VStack(alignment: .leading, spacing: 8) {
+                            diagnosticButtons
+                        }
+                    }
+                    languageSummary
+                }
+            }
+            .disabled(locked || session.localTranslation.activeModelID.isEmpty || session.sourceLanguage == session.targetLanguage)
+            if !message.isEmpty {
+                Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var diagnosticActions: some View {

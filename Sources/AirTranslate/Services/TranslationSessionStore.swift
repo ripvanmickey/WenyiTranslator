@@ -199,11 +199,20 @@ private struct PendingRecognizedCaption {
 enum LocalRecognitionEngine: String {
     case apple
     case nemotron
+    case nemotronTranscribe
     case qwen
     case multitalker
 
     var qwenModelID: String {
         self == .qwen ? ManagedASRRuntime.qwenModelID : ""
+    }
+
+    var managedModelID: String? {
+        switch self {
+        case .apple: nil
+        case .qwen: ManagedASRRuntime.modelID(qwen: qwenModelID)
+        case .nemotron, .nemotronTranscribe, .multitalker: rawValue
+        }
     }
 }
 
@@ -1243,6 +1252,13 @@ final class TranslationSessionStore {
     var speechActivity = SpeechActivitySettings.balanced { didSet { persistSelectedSettings() } }
     var qwenASRModel: String { recognitionEngine.qwenModelID }
     var usesManagedSpeechRecognition: Bool { recognitionEngine != .apple }
+    private var usesLiveNemotronTranscribe: Bool {
+        recognitionEngine == .nemotronTranscribe && usesOnDeviceSpeechTranscriber(for: currentStartConfiguration())
+    }
+    var hasLiveNemotronTranslationConflict: Bool {
+        usesLiveNemotronTranscribe && isUsingLocalTranslation && sourceLanguage.id != targetLanguage.id
+            && !localTranslation.usesOnlineIndex && !localTranslation.usesCloudflare
+    }
     var localRecognitionEngine: String {
         get { recognitionEngine.rawValue }
         set {
@@ -1257,6 +1273,7 @@ final class TranslationSessionStore {
         switch recognitionEngine {
         case .apple: "Apple Speech"
         case .nemotron: "Nemotron 3.5 · 0.6B"
+        case .nemotronTranscribe: ASRManagedModel.transcribeTitle
         case .qwen: "Qwen3-ASR · 0.6B"
         case .multitalker:
             AppText.ui("Multitalker Parakeet · 0.6B（段尾校正）",
@@ -1332,6 +1349,7 @@ final class TranslationSessionStore {
     private let microphoneAudioCapture = MicrophoneAudioCapture()
     @ObservationIgnored private var transcriber = LiveSpeechTranscriber()
     @ObservationIgnored private var managedSpeechTranscriber = NemotronSpeechTranscriber()
+    @ObservationIgnored private var managedSpeechResumeTask: Task<Void, Never>?
     @ObservationIgnored private let floatingCaptionLayoutCache = FloatingCaptionLayoutCache()
     @ObservationIgnored private var openAITranscriber = OpenAIRealtimeTranscriber()
     @ObservationIgnored var videoTranscriptionContext: (@MainActor () async -> VideoTranscriptionContext?)?
@@ -1728,6 +1746,15 @@ final class TranslationSessionStore {
         cancelTranscriptCleanup()
 
         if usesManagedSpeechRecognition && usesOnDeviceSpeechTranscriber(for: currentStartConfiguration()) {
+            if hasLiveNemotronTranslationConflict {
+                presentCaptureStartFailure(
+                    AppText.ui("Nemotron 30B 转写需要独占本地大模型资源。请切换到在线翻译、Apple 翻译或仅转写。",
+                               "Nemotron 30B requires exclusive access to local model resources. Choose online translation, Apple Translation, or transcription only.",
+                               "Nemotron 30B はローカルの大規模モデル用リソースを専有します。オンライン翻訳、Apple 翻訳、または文字起こしのみを選んでください。"),
+                    recoveryAction: .generalSettings
+                )
+                return
+            }
             if recognitionEngine == .multitalker && !sourceLanguage.id.lowercased().hasPrefix("en") {
                 presentCaptureStartFailure(
                     AppText.ui("Multitalker Parakeet 仅支持英语，请切换源语言或识别引擎。", "Multitalker Parakeet supports English only. Change the source language or engine.", "Multitalker Parakeet は英語のみ対応しています。原文の言語またはエンジンを変更してください。"),
@@ -1750,10 +1777,8 @@ final class TranslationSessionStore {
                 return
             }
             do {
-                if recognitionEngine == .multitalker {
-                    try NemotronSpeechTranscriber.validateMultitalker(folder: nemotronRuntimeFolder)
-                } else {
-                    try ManagedASRRuntime.validate(ManagedASRRuntime.modelID(qwen: qwenASRModel))
+                if let modelID = recognitionEngine.managedModelID {
+                    try ManagedASRRuntime.validate(modelID)
                 }
             } catch {
                 presentCaptureStartFailure(error.localizedDescription, recoveryAction: .generalSettings)
@@ -2453,6 +2478,7 @@ final class TranslationSessionStore {
         }
         _ = checkpointPendingTranscriptSave()
         setCaptionersPaused(true)
+        if usesLiveNemotronTranscribe { managedSpeechTranscriber.stop() }
         stopSpeaking()
         isPaused = true
         captureStatusCopy = .paused
@@ -2473,6 +2499,14 @@ final class TranslationSessionStore {
             resumeNariCapture()
             return
         }
+        if usesLiveNemotronTranscribe {
+            resumeManagedSpeechTranscriber()
+            return
+        }
+        resumeCaptioners()
+    }
+
+    private func resumeCaptioners() {
         pendingAutoDetectionLanguageChange = nil
 
         setCaptionersPaused(false)
@@ -3924,32 +3958,73 @@ final class TranslationSessionStore {
         stopCaptioners()
         let engine = configuration.recognitionEngine
         let candidate = NemotronSpeechTranscriber(qwenModel: engine.qwenModelID,
-            multitalker: engine == .multitalker, speechActivity: configuration.speechActivity)
-        let language = configuration.sourceLanguage
+            multitalker: engine == .multitalker, model: engine == .nemotronTranscribe ? .transcribe : .streaming,
+            speechActivity: configuration.speechActivity)
+        if engine == .nemotronTranscribe {
+            // The model guard can report a conflict immediately after the ready reply.
+            // This generation must own the worker before awaiting the handshake.
+            managedSpeechTranscriber = candidate
+            activeCaptionerGeneration = generation
+        }
         do {
-            statusMessage = AppText.ui("正在加载本地识别模型…", "Loading the local speech recognition model…",
-                                       "ローカルの音声認識モデルを読み込み中…")
-            try await candidate.start(folder: configuration.nemotronRuntimeFolder, language: language,
-                update: { [weak self, weak candidate] text, metadata in
-                    guard let self, let candidate, candidate === self.managedSpeechTranscriber,
-                          self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning, !self.isPaused else { return }
-                    self.enqueueRecognizedCaption(sourceText: text, recognizedLanguage: language, confidence: 0.8, metadata: metadata)
-                }, recovery: { [weak self, weak candidate] in
-                    Task { @MainActor in
-                        guard let self, let candidate, candidate === self.managedSpeechTranscriber,
-                              self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning else { return }
-                        self.showToast(AppText.ui("本地识别音频队列已恢复，较早的部分音频可能遗漏。", "The recognition queue recovered. Some earlier audio may have been missed.", "認識キューが復旧しました。以前の音声の一部が欠落している可能性があります。"))
-                    }
-                }, failure: { [weak self, weak candidate] error in
-                    Task { @MainActor in
-                        guard let self, let candidate, candidate === self.managedSpeechTranscriber else { return }
-                        self.handleFatalPipelineError(error, generation: generation)
-                    }
-                })
+            try await startManagedSpeechWorker(candidate, configuration: configuration, generation: generation)
             try validatePipelineStart(generation: generation, configuration: configuration)
             managedSpeechTranscriber = candidate
             activeCaptionerGeneration = generation
         } catch { candidate.stop(); throw error }
+    }
+
+    private func startManagedSpeechWorker(_ candidate: NemotronSpeechTranscriber,
+                                          configuration: StartConfiguration, generation: UInt64) async throws {
+        let language = configuration.sourceLanguage
+        statusMessage = AppText.ui("正在加载本地识别模型…", "Loading the local speech recognition model…",
+                                   "ローカルの音声認識モデルを読み込み中…")
+        try await candidate.start(folder: configuration.nemotronRuntimeFolder, language: language,
+            update: { [weak self, weak candidate] text, metadata in
+                guard let self, let candidate, candidate === self.managedSpeechTranscriber,
+                      self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning, !self.isPaused else { return }
+                self.enqueueRecognizedCaption(sourceText: text, recognizedLanguage: language, confidence: 0.8, metadata: metadata)
+            }, recovery: { [weak self, weak candidate] in
+                Task { @MainActor in
+                    guard let self, let candidate, candidate === self.managedSpeechTranscriber,
+                          self.pipelineLifecycle.acceptsSample(generation: generation), self.isRunning else { return }
+                    self.showToast(AppText.ui("本地识别音频队列已恢复，较早的部分音频可能遗漏。", "The recognition queue recovered. Some earlier audio may have been missed.", "認識キューが復旧しました。以前の音声の一部が欠落している可能性があります。"))
+                }
+            }, failure: { [weak self, weak candidate] error in
+                Task { @MainActor in
+                    guard let self, let candidate, candidate === self.managedSpeechTranscriber,
+                          self.activeCaptionerGeneration == generation else { return }
+                    if error is NemotronModelPause, self.isRunning {
+                        self.pause()
+                        self.statusMessage = error.localizedDescription
+                    } else {
+                        self.handleFatalPipelineError(error, generation: generation)
+                    }
+                }
+            })
+    }
+
+    private func resumeManagedSpeechTranscriber() {
+        guard managedSpeechResumeTask == nil, let generation = activeCaptionerGeneration else { return }
+        let configuration = currentStartConfiguration()
+        let candidate = managedSpeechTranscriber
+        managedSpeechResumeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.activeCaptionerGeneration == generation { self.managedSpeechResumeTask = nil }
+            }
+            do {
+                try await self.startManagedSpeechWorker(candidate, configuration: configuration, generation: generation)
+                guard !Task.isCancelled, self.pipelineLifecycle.acceptsSample(generation: generation),
+                      self.isRunning, self.isPaused else { return }
+                self.resumeCaptioners()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.activeCaptionerGeneration == generation, self.isRunning, self.isPaused else { return }
+                self.statusMessage = error.localizedDescription
+            }
+        }
     }
 
     private func startAppleSpeechTranscriber(
@@ -4026,6 +4101,8 @@ final class TranslationSessionStore {
         metaSessionRefreshTask?.cancel()
         metaSessionRefreshTask = nil
         audioSamplePipelineRegistry.clear()
+        managedSpeechResumeTask?.cancel()
+        managedSpeechResumeTask = nil
         managedSpeechTranscriber.stop()
         activeCaptionerGeneration = nil
         openAITranscriber.onAudioTransportDegraded = nil

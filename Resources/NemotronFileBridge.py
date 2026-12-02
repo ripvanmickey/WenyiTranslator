@@ -53,7 +53,7 @@ def main():
     parser.add_argument('--runtime', required=True)
     parser.add_argument('--language', required=True)
     parser.add_argument('--scratch-root', required=True)
-    parser.add_argument('--engine', choices=('nemotron', 'nemotronTranscribe'), default='nemotron')
+    parser.add_argument('--engine', choices=('nemotron', 'nemotronTranscribe', 'qwen06'), default='nemotron')
     args = parser.parse_args()
     root = Path(args.runtime).resolve()
     if args.engine == 'nemotronTranscribe':
@@ -83,23 +83,32 @@ def run_worker(args, root, check=None):
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
     from ASRModels import state
     if not state(root, args.engine):
-        raise RuntimeError('Nemotron model files are incomplete')
+        raise RuntimeError('Local model files are incomplete')
     transcribe = args.engine == 'nemotronTranscribe'
+    qwen = args.engine == 'qwen06'
     with contextlib.redirect_stdout(sys.stderr):
         import numpy as np
-        import mlx.core as mx
-        from mlx_audio.stt import load
         model_path = root / 'models' / args.engine / 'files'
-        if transcribe:
-            model = load(model_path, strict=True)
+        if qwen:
+            from mlx_qwen3_asr import load_model, transcribe as transcribe_qwen
+
+            model, _ = load_model(str(model_path))
             language = args.language.replace('_', '-').split('-', 1)[0].lower()
         else:
-            from livecaption.languages import normalize_asr_language
-            model = load(str(model_path))
-            known = getattr(model, 'prompt_dictionary', None) or {}
-            language = normalize_asr_language(args.language, known if known else None)
-            if known and language not in known:
-                raise RuntimeError('This language is not supported by the Nemotron model')
+            import mlx.core as mx
+            from mlx_audio.stt import load
+
+            if transcribe:
+                model = load(model_path, strict=True)
+                language = args.language.replace('_', '-').split('-', 1)[0].lower()
+            else:
+                from livecaption.languages import normalize_asr_language
+
+                model = load(str(model_path))
+                known = getattr(model, 'prompt_dictionary', None) or {}
+                language = normalize_asr_language(args.language, known if known else None)
+                if known and language not in known:
+                    raise RuntimeError('This language is not supported by the Nemotron model')
     if check is not None:
         check()
     emit({'type': 'ready'})
@@ -119,13 +128,16 @@ def run_worker(args, root, check=None):
         if not np.isfinite(samples).all():
             raise RuntimeError('Invalid PCM samples')
         with contextlib.redirect_stdout(sys.stderr):
-            audio = mx.array(samples)
             word_timestamps = request.get('word_timestamps', True)
-            if transcribe:
-                text, words = recognize_transcribe(model, audio, language, word_timestamps,
+            if qwen:
+                # Word alignment would require a separate model. Keep the VAD phrase's interval.
+                result = transcribe_qwen(samples, model=model, language=language, return_timestamps=False)
+                text, words = (result.text or '').strip(), []
+            elif transcribe:
+                text, words = recognize_transcribe(model, mx.array(samples), language, word_timestamps,
                                                    prompt=request.get('prompt'))
             else:
-                result = model.generate(audio, language=language, verbose=False)
+                result = model.generate(mx.array(samples), language=language, verbose=False)
                 text = result.text.strip()
                 words = [
                     {'text': token.text, 'start': float(token.start), 'end': float(token.end)}

@@ -4,19 +4,20 @@ import Foundation
 import AirTranslateCore
 
 enum VideoAudioRecognitionEngine: Sendable {
-    case openAI, gemini, nemotron, nemotronTranscribe
+    case openAI, gemini, nemotron, nemotronTranscribe, qwen
 
-    var managedNemotronModel: ManagedNemotronModel? {
+    var managedLocalEngine: LocalRecognitionEngine? {
         switch self {
-        case .nemotron: .streaming
-        case .nemotronTranscribe: .transcribe
+        case .nemotron: .nemotron
+        case .nemotronTranscribe: .nemotronTranscribe
+        case .qwen: .qwen
         case .openAI, .gemini: nil
         }
     }
 }
 
 actor VideoAudioTranscription {
-    private var localReview: (file: URL, language: LanguageOption, model: ManagedNemotronModel, worker: NemotronVideoRecognizer)?
+    private var localReview: (file: URL, language: LanguageOption, model: ManagedNemotronModel, worker: LocalVideoAudioRecognizer)?
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -63,10 +64,10 @@ actor VideoAudioTranscription {
                 && range.end <= duration + 0.1 && range.end - range.start <= 15.1
                 && (index == 0 || range.start >= ranges[index - 1].end)
         }) else { throw VideoSubtitleError.invalidAudio }
-        let worker: NemotronVideoRecognizer?
-        if let model = engine.managedNemotronModel {
-            worker = try NemotronVideoRecognizer(resources: resources, modelData: modelData, language: language,
-                                                directory: file.deletingLastPathComponent(), model: model)
+        let worker: LocalVideoAudioRecognizer?
+        if let localEngine = engine.managedLocalEngine {
+            worker = try LocalVideoAudioRecognizer(resources: resources, modelData: modelData, language: language,
+                                                    directory: file.deletingLastPathComponent(), engine: localEngine)
         } else { worker = nil }
         let nemotronPrompt = engine == .nemotronTranscribe
             ? Self.nemotronTranscriptionPrompt(language: language, context: context) : nil
@@ -116,15 +117,15 @@ actor VideoAudioTranscription {
                                language: LanguageOption, model: ManagedNemotronModel = .streaming) async throws -> VideoSubtitleAudioReviewEvidence {
         let asset = AVURLAsset(url: file)
         let selected = try Self.reviewClipRange(range, duration: try await validatedDuration(asset))
-        let worker: NemotronVideoRecognizer
+        let worker: LocalVideoAudioRecognizer
         if let localReview, localReview.file == file, localReview.language == language, localReview.model == model {
             worker = localReview.worker
         } else {
             localReview?.worker.stop()
             localReview = nil
-            let created = try NemotronVideoRecognizer(resources: ManagedASRRuntime.resources,
+            let created = try LocalVideoAudioRecognizer(resources: ManagedASRRuntime.resources,
                 modelData: ManagedASRRuntime.data, language: language, directory: file.deletingLastPathComponent(),
-                model: model)
+                engine: model == .transcribe ? .nemotronTranscribe : .nemotron)
             do { try await created.start() }
             catch { created.stop(); throw error }
             localReview = (file, language, model, created)

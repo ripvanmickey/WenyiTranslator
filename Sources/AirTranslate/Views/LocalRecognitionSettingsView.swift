@@ -4,24 +4,20 @@ struct LocalRecognitionSettingsView: View {
     @Bindable var session: TranslationSessionStore
     let isOnlineIndex: Bool
     var managementOnly = false
-    var mediaModel: ManagedNemotronModel?
-    var onConfirmMediaModel: (ManagedNemotronModel) -> Void = { _ in }
+    var mediaEngine: LocalRecognitionEngine?
+    var onConfirmMediaEngine: (LocalRecognitionEngine) -> Void = { _ in }
     let onManageModel: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var manager = ASRModelManager.shared
     @State private var selectedEngine: LocalRecognitionEngine?
-    @State private var selectedMediaModel: ManagedNemotronModel?
     @State private var confirmsDeletion = false
     private var currentEngine: LocalRecognitionEngine {
         LocalRecognitionEngine(rawValue: session.localRecognitionEngine) ?? .nemotron
     }
-    private var draftEngine: LocalRecognitionEngine { selectedEngine ?? currentEngine }
+    private var draftEngine: LocalRecognitionEngine { selectedEngine ?? mediaEngine ?? currentEngine }
     private var managedID: String {
-        if let mediaModel {
-            return (selectedMediaModel ?? mediaModel).modelID
-        }
         let engine = managementOnly ? draftEngine : currentEngine
-        return engine == .qwen ? ManagedASRRuntime.modelID(qwen: engine.qwenModelID) : engine.rawValue
+        return engine.managedModelID ?? engine.rawValue
     }
     private var selectedManagedModel: ASRManagedModel { ASRManagedModel.all.first { $0.id == managedID } ?? ASRManagedModel.all[0] }
     private var locked: Bool { session.isRunning || session.isStarting || manager.isBusy }
@@ -66,11 +62,21 @@ struct LocalRecognitionSettingsView: View {
                         .accessibilityLabel(modelManagementTitle)
                         .accessibilityIdentifier("manageSpeechRecognitionModel")
                     }
-                    if usesManagedModel && !isOnlineIndex {
+                    if usesManagedModel && (!isOnlineIndex || currentEngine == .nemotronTranscribe) {
                         Text(selectedManagedModel.detail)
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        if currentEngine == .nemotronTranscribe && ProcessingEngine.current(for: session) == .apple {
+                            Text(AppText.ui(
+                                "可搭配在线翻译、Apple 翻译，或仅转写。",
+                                "Use with online translation, Apple Translation, or transcription only.",
+                                "オンライン翻訳、Apple 翻訳、または文字起こしのみで利用できます。"
+                            ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
                         managedModelStatus
                         if manager.isBusy {
                             if let value = manager.progress { ProgressView(value: value) }
@@ -115,6 +121,12 @@ struct LocalRecognitionSettingsView: View {
     private var recognitionEngineOptions: some View {
         streamingModelLabel.tag(LocalRecognitionEngine.nemotron)
         Label {
+            Text(ASRManagedModel.transcribeTitle)
+        } icon: {
+            ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia")
+        }
+        .tag(LocalRecognitionEngine.nemotronTranscribe)
+        Label {
             let recommendation = Text(AppText.ui("英语推荐", "Recommended for English", "英語に推奨"))
                 .foregroundStyle(.secondary)
             Text("Qwen3-ASR · 0.6B   \(recommendation)")
@@ -122,7 +134,7 @@ struct LocalRecognitionSettingsView: View {
             ProviderBrandIcon(provider: .qwen, size: 16, assetName: "qwen")
         }
         .tag(LocalRecognitionEngine.qwen)
-        if PlatformSupport.supportsAppleSpeech {
+        if mediaEngine == nil && PlatformSupport.supportsAppleSpeech {
             Label { Text("Apple Speech") } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "apple") }
                 .tag(LocalRecognitionEngine.apple)
         }
@@ -138,24 +150,11 @@ struct LocalRecognitionSettingsView: View {
         }
     }
 
-    @ViewBuilder
     private var managementModelPicker: some View {
-        if let mediaModel {
-            Picker(modelManagementTitle, selection: Binding(
-                get: { selectedMediaModel ?? mediaModel }, set: { selectedMediaModel = $0 }
-            )) {
-                streamingModelLabel.tag(ManagedNemotronModel.streaming)
-                if let model = ASRManagedModel.all.first(where: { $0.id == ASRManagedModel.transcribeID }) {
-                    Label { Text(model.title) } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia") }
-                        .tag(ManagedNemotronModel.transcribe)
-                }
-            }
-        } else {
-            Picker(modelManagementTitle, selection: Binding(
-                get: { draftEngine }, set: { selectedEngine = $0 }
-            )) {
-                recognitionEngineOptions
-            }
+        Picker(modelManagementTitle, selection: Binding(
+            get: { draftEngine }, set: { selectedEngine = $0 }
+        )) {
+            recognitionEngineOptions
         }
     }
 
@@ -262,10 +261,9 @@ struct LocalRecognitionSettingsView: View {
     }
 
     private func confirmManagedModel() {
-        if let selectedMediaModel {
-            onConfirmMediaModel(selectedMediaModel)
-        } else if let selectedEngine {
-            session.localRecognitionEngine = selectedEngine.rawValue
+        if let selectedEngine {
+            if mediaEngine != nil { onConfirmMediaEngine(selectedEngine) }
+            else { session.localRecognitionEngine = selectedEngine.rawValue }
         }
         dismiss()
     }

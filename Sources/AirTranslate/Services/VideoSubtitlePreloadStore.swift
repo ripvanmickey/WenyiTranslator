@@ -6,13 +6,13 @@ import UniformTypeIdentifiers
 import AirTranslateCore
 
 enum VideoSubtitleInput: String, CaseIterable, Identifiable {
-    case nemotron
+    case nemotron, nemotronTranscribe, qwen
     case openAI = "openAI-gpt-transcribe"
-    case nemotronTranscribe, gemini, youtube, imported
+    case gemini, youtube, imported
     var id: String { rawValue }
     var requiresAudioRecognition: Bool {
         switch self {
-        case .nemotron, .nemotronTranscribe, .openAI, .gemini: true
+        case .nemotron, .nemotronTranscribe, .qwen, .openAI, .gemini: true
         case .youtube, .imported: false
         }
     }
@@ -23,6 +23,7 @@ enum VideoSubtitleInput: String, CaseIterable, Identifiable {
         switch self {
         case .nemotron: .nemotron
         case .nemotronTranscribe: .nemotronTranscribe
+        case .qwen: .qwen
         case .gemini: .gemini
         case .openAI, .youtube, .imported: .openAI
         }
@@ -34,6 +35,7 @@ enum VideoSubtitleInput: String, CaseIterable, Identifiable {
         case .gemini: AppText.ui("Gemini 音轨识别 · 云端", "Gemini audio recognition · Cloud", "Gemini 音声認識・クラウド")
         case .nemotron: AppText.ui("Nemotron 3.5 · 0.6B 本地", "Nemotron 3.5 · 0.6B On-device", "Nemotron 3.5・0.6B 端末内")
         case .nemotronTranscribe: AppText.ui("Nemotron 3.5 Transcribe · 30B 本地", "Nemotron 3.5 Transcribe · 30B On-device", "Nemotron 3.5 Transcribe・30B 端末内")
+        case .qwen: AppText.ui("Qwen3-ASR · 0.6B 本地", "Qwen3-ASR · 0.6B On-device", "Qwen3-ASR・0.6B 端末内")
         case .imported: AppText.ui("导入 SRT／VTT", "Import SRT / VTT", "SRT／VTT を読み込む")
         }
     }
@@ -893,8 +895,8 @@ final class VideoSubtitlePreloadStore {
                     }
                     try Task.checkCancellation()
                     if selectedInput.requiresAudioRecognition && (document == nil || document?.audioProgress?.isRecognitionComplete == false) {
-                        if let localModel = selectedInput.audioEngine.managedNemotronModel {
-                            try NemotronVideoRecognizer.validate(model: localModel)
+                        if let localEngine = selectedInput.audioEngine.managedLocalEngine {
+                            try LocalVideoAudioRecognizer.validate(engine: localEngine)
                         }
                         let geminiKey = selectedInput == .gemini
                             ? try await Task.detached { try GeminiAPIKeyStore.readAPIKey() }.value : nil
@@ -969,7 +971,7 @@ final class VideoSubtitlePreloadStore {
                             title = browserVideoTitle(for: video.id) ?? video.id
                             cues = importedCues
                             videoContext = nil
-                        case .openAI, .gemini, .nemotron, .nemotronTranscribe:
+                        case .openAI, .gemini, .nemotron, .nemotronTranscribe, .qwen:
                             throw VideoSubtitleError.invalidAudio
                         }
                         guard !cues.isEmpty, cues.count <= 30_000, (cues.last?.end ?? 0) <= 43_200 else {
@@ -1304,7 +1306,7 @@ final class VideoSubtitlePreloadStore {
             return false
         }
         return ASRModelManager.shared.installed[asrModel.modelID] != nil
-            && (try? NemotronVideoRecognizer.validate(model: asrModel)) != nil
+            && (try? LocalVideoAudioRecognizer.validate(engine: asrModel == .transcribe ? .nemotronTranscribe : .nemotron)) != nil
     }
 
     static func timestamp(_ seconds: Double) -> String {

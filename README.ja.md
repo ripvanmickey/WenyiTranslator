@@ -36,7 +36,7 @@
 
 ## YouTube 字幕の事前読み込みと同期
 
-Chrome または Safari で YouTube を再生しながら、聞訳で字幕を準備できます。画面下部で **メディア** を選び、Chrome または Safari を選択して **現在の動画を自動検出** をクリックします。選択したブラウザで開いている YouTube 動画を探し、タイトルを表示します。動画のリンクを直接入力することもできます。音声認識の既定は OpenAI GPT-Transcribe で、OpenAI の API キーが必要です。字幕テキストは既定で Index が翻訳します。**YouTube 字幕** を選ぶと既存の字幕を直接翻訳できます。端末内の Nemotron、Gemini、SRT/VTT の読み込みも選べます。字幕ソース・翻訳モデル・言語が一致するキャッシュを読み込めます。ブラウザの自動化権限と Apple Events からの JavaScript の許可が必要です。[設定と制限](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)をご覧ください。
+Chrome または Safari で YouTube を再生しながら、聞訳で字幕を準備できます。画面下部で **メディア** を選び、Chrome または Safari を選択して **現在の動画を自動検出** をクリックします。選択したブラウザで開いている YouTube 動画を探し、タイトルを表示します。動画のリンクを直接入力することもできます。音声認識の既定は OpenAI GPT-Transcribe で、OpenAI の API キーが必要です。字幕テキストは既定で Index が翻訳します。端末内認識の選択肢は Nemotron 0.6B、Nemotron 3.5 Transcribe 30B、Qwen3-ASR 0.6B の順に並び、インストール済みのモデルファイルはローカルモードと共用します。Gemini、既存の YouTube 字幕の翻訳、SRT/VTT の読み込みも選べます。字幕ソース・翻訳モデル・言語が一致するキャッシュを読み込めます。ブラウザの自動化権限と Apple Events からの JavaScript の許可が必要です。[設定と制限](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)をご覧ください。
 
 ## リアルタイム字幕とローカル翻訳
 
@@ -48,7 +48,9 @@ Mac のシステム音声やマイク入力を取り込み、字幕をリアル�
 
 ### ローカル音声認識と発話区間の検出
 
-**設定 → 一般** の **ローカルモード** で、Nemotron 0.6B、英語の試用向け Qwen3-ASR 0.6B、実験的な複数話者認識を選べます。認識エンジンの横にある歯車から、モデルのダウンロード、ファイル検証、読み込み、削除ができます。Nemotron と Qwen3-ASR は音声区間検出（VAD）を使用します。Apple Speech と Apple のシステム翻訳には macOS 26 以降が必要です。
+**設定 → 一般** の **ローカルモード** の認識エンジンは、Nemotron 0.6B、Nemotron 3.5 Transcribe 30B、Qwen3-ASR 0.6B（英語に推奨）、Apple Speech の順に並びます。認識エンジンの横にある歯車から、モデルのダウンロード、ファイル検証、読み込み、削除ができます。Nemotron と Qwen3-ASR は音声区間検出（VAD）を使用します。Apple Speech と Apple のシステム翻訳には macOS 26 以降が必要です。
+
+Nemotron 30B は発話の切れ目、または区間が上限に達した時点で字幕を表示します。使用前にほかのローカル大規模モデルをアンロードしてください。リアルタイムの文字起こしでは、原文の文字起こしのみ、Index などのオンライン翻訳、Apple のシステム翻訳を選べます。
 
 ### LM Studio によるローカル翻訳
 

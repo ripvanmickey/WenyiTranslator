@@ -134,7 +134,7 @@ extension ProcessingEngine {
             }
             return ProcessingModeInfo(
                 modelID: session.openAITranslationModel.apiModelID,
-                summary: AppText.ui("本机识别 · OpenAI 文字翻译", "On-device recognition · OpenAI text translation", "端末内認識・OpenAI テキスト翻訳"),
+                summary: AppText.ui("本地 ASR · OpenAI 文字翻译", "On-device recognition · OpenAI text translation", "端末内認識・OpenAI テキスト翻訳"),
                 price: AppText.ui("按文字令牌计费", "Billed by text tokens", "テキストトークンに応じて課金")
             )
         }
