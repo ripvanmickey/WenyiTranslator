@@ -240,7 +240,15 @@ final class VideoSubtitlePreloadStore {
     private var sourceLanguageOverride: SourceLanguageOverride?
     private(set) var detectedVideoTitle = ""
     private(set) var titleLanguageSuggestion: LanguageOption?
-    @ObservationIgnored private var titleVideoID: String?
+    private var titleVideoID: String?
+    var currentVideoTitle: String? {
+        guard let videoID = (try? YouTubeVideoReference(videoURL))?.id else { return nil }
+        if let title = browserVideoTitle(for: videoID), title != videoID { return title }
+        guard let document, document.videoID == videoID else { return nil }
+        let title = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty || title == videoID ? nil : title
+    }
+
     var titleLanguageStatus: String {
         if sourceLanguageOverride != nil {
             return AppText.ui("已手动选择原文语言。切换视频后会再次根据标题推测。", "Original language selected manually. Title detection resumes when you switch videos.", "原文言語を手動で選択しました。動画を切り替えるとタイトルから推測します。")
@@ -291,19 +299,8 @@ final class VideoSubtitlePreloadStore {
         }
     }
     var browser = VideoPlaybackBrowser.chrome
-    var automaticallyReadsBrowserTab = true
-    private var browserTabStatusText = MediaLocalizedText("正在读取当前标签页…", "Reading the current tab…", "現在のタブを読み取り中…")
-    private(set) var browserTabNeedsAttention = false
-    var browserTabStatus: String {
-        if !automaticallyReadsBrowserTab {
-            return AppText.ui("自动读取已关闭，可手动输入视频链接。", "Automatic reading is off. You can enter a video link manually.", "自動読み取りはオフです。動画リンクを手動で入力できます。")
-        }
-        if isConfigurationLocked {
-            return AppText.ui("已固定当前视频，停止后继续自动读取。", "The current video is locked. Automatic reading resumes after stopping.", "現在の動画を固定しています。停止後に自動読み取りを再開します。")
-        }
-        return browserTabStatusText.value
-    }
-    private var statusText = MediaLocalizedText("输入 YouTube 链接，先准备字幕，再连接浏览器播放。", "Enter a YouTube link, prepare captions, then connect your browser.", "YouTube リンクを入力し、字幕を準備してからブラウザに接続してください。")
+    private static let initialStatus = MediaLocalizedText("连接浏览器中的视频，或手动输入 YouTube 链接准备字幕。", "Connect to a video in your browser or enter a YouTube link to prepare captions.", "ブラウザの動画に接続するか、YouTube リンクを入力して字幕を準備してください。")
+    private var statusText = VideoSubtitlePreloadStore.initialStatus
     var status: String { statusText.value }
     var connectionStatus: String { connectionStatusText.value }
     var error: String?
@@ -347,7 +344,6 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private var connectionGeneration = UUID()
     @ObservationIgnored let cache: VideoSubtitleCache
     @ObservationIgnored private let connection: any VideoPlaybackReading
-    @ObservationIgnored private let browserTabs: any VideoBrowserTabReading
     @ObservationIgnored private let reviewService: TranscriptAIService
     @ObservationIgnored private let advancedReviewKey: @Sendable () throws -> String?
     @ObservationIgnored private let reviewAudioOverride: AudioReviewEvidence?
@@ -360,7 +356,7 @@ final class VideoSubtitlePreloadStore {
     @ObservationIgnored private var playbackPartsCache: [Int: (cue: VideoSubtitleCue, parts: [VideoSubtitleCue])] = [:]
 
     init(connection: any VideoPlaybackReading = VideoBrowserConnection(), cache: VideoSubtitleCache = VideoSubtitleCache(),
-         browserTabs: any VideoBrowserTabReading = VideoBrowserConnection(), reviewService: TranscriptAIService = .shared,
+         reviewService: TranscriptAIService = .shared,
          indexTranslation: LocalTranslationService = .shared,
          hasLocalModelKey: @escaping (LocalTranslationAPIKeyStore.Scope) -> Bool = LocalTranslationAPIKeyStore.hasAPIKey(scope:),
          advancedReviewKey: @escaping @Sendable () throws -> String? = { try OpenAIAPIKeyStore.readAPIKey() },
@@ -368,7 +364,6 @@ final class VideoSubtitlePreloadStore {
          reviewAudio: AudioReviewEvidence? = nil) {
         self.connection = connection
         self.cache = cache
-        self.browserTabs = browserTabs
         self.reviewService = reviewService
         self.indexTranslation = indexTranslation
         self.advancedReviewKey = advancedReviewKey
@@ -389,7 +384,6 @@ final class VideoSubtitlePreloadStore {
 
     func setVideoURLManually(_ value: String) {
         guard !isConfigurationLocked else { return }
-        automaticallyReadsBrowserTab = false
         videoURL = value
     }
 
@@ -400,13 +394,14 @@ final class VideoSubtitlePreloadStore {
     }
 
     private func updateVideoTitle(_ title: String, video: YouTubeVideoReference) {
-        let boundedTitle = String(title.prefix(512))
+        let boundedTitle = String(title.prefix(512)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if titleVideoID == video.id && (boundedTitle.isEmpty || boundedTitle.lowercased() == "youtube") { return }
         if titleVideoID != video.id || detectedVideoTitle != boundedTitle {
             titleVideoID = video.id
             detectedVideoTitle = boundedTitle
             titleLanguageSuggestion = VideoTitleLanguage.infer(from: boundedTitle)
         }
-        if sourceLanguageOverride == nil, let language = titleLanguageSuggestion {
+        if !isPreparing, !isReviewingSource, sourceLanguageOverride == nil, let language = titleLanguageSuggestion {
             sourceLanguage = language
         }
     }
@@ -417,49 +412,6 @@ final class VideoSubtitlePreloadStore {
             .replacingOccurrences(of: #"\s+[-–—|]\s*YouTube\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty || title.lowercased() == "youtube" ? nil : title
-    }
-
-    /// The view owns this task, so leaving Media or changing browsers cancels discovery.
-    func monitorCurrentBrowserTab() async {
-        guard automaticallyReadsBrowserTab else { return }
-        browserTabNeedsAttention = false
-        browserTabStatusText = MediaLocalizedText("正在读取当前标签页…", "Reading the current tab…", "現在のタブを読み取り中…")
-        while !Task.isCancelled, automaticallyReadsBrowserTab {
-            guard await refreshCurrentBrowserTab() else { return }
-            do { try await Task.sleep(for: .seconds(1)) }
-            catch { return }
-        }
-    }
-
-    /// Return false for permission failures so a denied Automation prompt is not repeated.
-    @discardableResult
-    func refreshCurrentBrowserTab() async -> Bool {
-        guard automaticallyReadsBrowserTab, !isConfigurationLocked, !Task.isCancelled else { return true }
-        let selectedBrowser = browser, originalURL = videoURL
-        let connectionToken = connectionGeneration, preparationToken = generation
-        func requestIsCurrent() -> Bool {
-            !Task.isCancelled && automaticallyReadsBrowserTab && !isConfigurationLocked
-                && browser == selectedBrowser && videoURL == originalURL
-                && connectionGeneration == connectionToken && generation == preparationToken
-        }
-        do {
-            let tab = try await browserTabs.currentVideoTab(selectedBrowser)
-            guard requestIsCurrent() else { return true }
-            browserTabNeedsAttention = false
-            if let tab, let video = try? YouTubeVideoReference(tab.url) {
-                videoURL = video.url.absoluteString
-                updateVideoTitle(tab.title, video: video)
-                browserTabStatusText = MediaLocalizedText("已读取当前 YouTube 视频链接。", "The current YouTube video link has been filled in.", "現在の YouTube 動画リンクを入力しました。")
-            } else {
-                browserTabStatusText = MediaLocalizedText("请在 \(selectedBrowser.title) 的当前标签页打开 YouTube 视频，也可手动输入链接。", "Open a YouTube video in the current \(selectedBrowser.title) tab, or enter a link manually.", "\(selectedBrowser.title) の現在のタブで YouTube 動画を開くか、リンクを手動で入力してください。")
-            }
-            return true
-        } catch {
-            guard requestIsCurrent() else { return true }
-            browserTabNeedsAttention = true
-            browserTabStatusText = MediaLocalizedText(verbatim: Self.message(for: error))
-            return (error as? VideoPlaybackReadError)?.canRetry ?? false
-        }
     }
 
     var translatedCount: Int { document?.cues.filter { !$0.translation.isEmpty }.count ?? 0 }
@@ -816,7 +768,8 @@ final class VideoSubtitlePreloadStore {
         if hasMatchingDocument { return }
         document = nil; activeCue = nil; error = nil; progress = 0
         guard let video = try? YouTubeVideoReference(videoURL), input != .imported || !imported.isEmpty else {
-            statusText = MediaLocalizedText("输入 YouTube 链接，先准备字幕，再连接浏览器播放。", "Enter a YouTube link, prepare captions, then connect your browser.", "YouTube リンクを入力し、字幕を準備してからブラウザに接続してください。"); return
+            statusText = Self.initialStatus
+            return
         }
         let source = sourceLanguage.id, target = targetLanguage.id, provider = translationCacheProvider, selectedInput = inputKey
         do {
@@ -1383,6 +1336,29 @@ final class VideoSubtitlePreloadStore {
         isConnecting = true
         connectionStatusText = MediaLocalizedText("正在连接 \(selectedBrowser.title)…", "Connecting to \(selectedBrowser.title)…", "\(selectedBrowser.title) に接続中…")
         monitoring = Task {
+            var locatedVideoID: String?
+            if prepareCaptions {
+                do {
+                    let pinsCurrentVideo = isPreparing || isReviewingSource
+                    let pinnedID = pinsCurrentVideo ? (try? YouTubeVideoReference(videoURL))?.id : nil
+                    if let tab = try await connection.locateVideo(selectedBrowser, videoID: pinnedID) {
+                        guard connectionGeneration == token, !Task.isCancelled else { return }
+                        let video = try YouTubeVideoReference(tab.url)
+                        guard pinnedID == nil || pinnedID == video.id else { throw VideoSubtitleError.invalidVideo }
+                        locatedVideoID = video.id
+                        if !isPreparing && !isReviewingSource {
+                            selectDiscoveredVideo(video, title: tab.title)
+                        } else if (try? YouTubeVideoReference(videoURL))?.id == video.id {
+                            updateVideoTitle(tab.title, video: video)
+                        }
+                    }
+                } catch {
+                    guard connectionGeneration == token, !Task.isCancelled else { return }
+                    connectionStatusText = MediaLocalizedText(verbatim: Self.message(for: error))
+                    isConnecting = false
+                    return
+                }
+            }
             var initial = true
             var needsPreparation = prepareCaptions
             while !Task.isCancelled {
@@ -1391,7 +1367,7 @@ final class VideoSubtitlePreloadStore {
                     let discoverVideo = needsPreparation && !pinnedSelection
                     let preparingVideoID = pinnedSelection ? (try? YouTubeVideoReference(videoURL))?.id : nil
                     let snapshot = try await connection.read(selectedBrowser, initial: initial,
-                        videoID: discoverVideo ? nil : document?.videoID ?? preparingVideoID ?? connectedVideoID)
+                        videoID: locatedVideoID ?? (discoverVideo ? nil : document?.videoID ?? preparingVideoID ?? connectedVideoID))
                     guard connectionGeneration == token, !Task.isCancelled else { return }
                     let shouldPrepare = discoverVideo && !isPreparing && !isReviewingSource
                     needsPreparation = false
@@ -1399,10 +1375,11 @@ final class VideoSubtitlePreloadStore {
                     isConnecting = false
                     let currentVideo = try YouTubeVideoReference(snapshot.url ?? "")
                     if shouldPrepare {
+                        selectDiscoveredVideo(currentVideo, title: snapshot.title ?? "")
+                    } else if videoURL.isEmpty {
                         videoURL = currentVideo.url.absoluteString
-                        if !isPreparing { updateVideoTitle(snapshot.title ?? "", video: currentVideo) }
-                        if !hasMatchingDocument { document = nil; activeCue = nil }
-                    } else if videoURL.isEmpty { videoURL = currentVideo.url.absoluteString }
+                        updateVideoTitle(snapshot.title ?? "", video: currentVideo)
+                    }
                     connectedVideoID = currentVideo.id
                     isConnected = true; playbackTime = snapshot.time ?? 0
                     isPaused = snapshot.paused ?? true; isAd = snapshot.ad ?? false
@@ -1429,6 +1406,13 @@ final class VideoSubtitlePreloadStore {
             }
         }
     }
+
+    private func selectDiscoveredVideo(_ video: YouTubeVideoReference, title: String) {
+        videoURL = video.url.absoluteString
+        updateVideoTitle(title, video: video)
+        if !hasMatchingDocument { document = nil; activeCue = nil }
+    }
+
     var canTogglePlayback: Bool { isConnected && !isChangingPlayback && connectedVideoID != nil }
 
     func togglePlayback() async {

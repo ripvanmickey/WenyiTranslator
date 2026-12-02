@@ -42,8 +42,18 @@ struct VideoSubtitlePreloadView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(AppText.ui("视频链接", "Video link", "動画リンク")).font(.system(size: 13, weight: .semibold))
                     TextField("https://www.youtube.com/watch?v=…", text: Binding(get: { model.videoURL }, set: { model.setVideoURLManually($0) }))
-                        .textFieldStyle(.roundedBorder).accessibilityLabel(AppText.ui("YouTube 视频链接", "YouTube video link", "YouTube 動画リンク"))
-                }.disabled(model.isConfigurationLocked)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel(AppText.ui("YouTube 视频链接", "YouTube video link", "YouTube 動画リンク"))
+                        .disabled(model.isConfigurationLocked)
+                    if let title = model.currentVideoTitle {
+                        Text(verbatim: title)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("mediaVideoTitle")
+                    }
+                }
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
@@ -98,7 +108,6 @@ struct VideoSubtitlePreloadView: View {
         }
         .background(AirTranslateDesign.Palette.canvas)
         .accessibilityIdentifier("mediaSettingsSidebar")
-        .task(id: "\(model.browser.rawValue):\(model.automaticallyReadsBrowserTab)") { await model.monitorCurrentBrowserTab() }
         .task(id: model.cacheSelectionKey) { await model.restoreCachedSelection() }
         .onAppear {
             ASRModelManager.shared.refresh()
@@ -270,12 +279,6 @@ struct VideoSubtitlePreloadView: View {
                 HStack(spacing: 10) { browserPicker; connectionButton }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 8) { browserPicker; connectionButton }
             }
-            Toggle(AppText.ui("自动读取当前标签页", "Read the current tab automatically", "現在のタブを自動で読み取る"), isOn: $model.automaticallyReadsBrowserTab)
-                .toggleStyle(.checkbox).disabled(model.isConfigurationLocked)
-                .accessibilityIdentifier("mediaReadCurrentTabAutomatically")
-            Text(model.browserTabStatus).font(.system(size: 12))
-                .foregroundStyle(model.browserTabNeedsAttention && model.automaticallyReadsBrowserTab ? Color.orange : .secondary)
-                .fixedSize(horizontal: false, vertical: true)
             Text(model.isConnected ? AppText.ui("\(model.connectionStatus)。暂停、拖动和倍速时，左侧字幕随播放时间更新。", "\(model.connectionStatus). Captions follow pauses, seeking, and playback speed.", "\(model.connectionStatus)。一時停止、シーク、再生速度の変更に合わせて字幕を更新します。") : model.connectionStatus)
                 .font(.system(size: 12)).foregroundStyle(model.isConnected ? Color.secondary : .orange)
                 .fixedSize(horizontal: false, vertical: true)

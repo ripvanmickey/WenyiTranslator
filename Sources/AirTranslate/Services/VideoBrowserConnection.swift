@@ -33,8 +33,13 @@ enum VideoPlaybackReadError: LocalizedError, Sendable {
 }
 
 protocol VideoPlaybackReading: Sendable {
+    func locateVideo(_ browser: VideoPlaybackBrowser, videoID: String?) async throws -> VideoBrowserTabSnapshot?
     func read(_ browser: VideoPlaybackBrowser, initial: Bool, videoID: String?) async throws -> VideoPlaybackSnapshot
     func setPaused(_ paused: Bool, browser: VideoPlaybackBrowser, videoID: String) async throws -> VideoPlaybackSnapshot
+}
+
+extension VideoPlaybackReading {
+    func locateVideo(_ browser: VideoPlaybackBrowser, videoID: String?) async throws -> VideoBrowserTabSnapshot? { nil }
 }
 
 struct VideoBrowserTabSnapshot: Sendable {
@@ -42,38 +47,136 @@ struct VideoBrowserTabSnapshot: Sendable {
     let title: String
 }
 
-protocol VideoBrowserTabReading: Sendable {
-    func currentVideoTab(_ browser: VideoPlaybackBrowser) async throws -> VideoBrowserTabSnapshot?
-}
-
 /// Read the selected browser and control playback only on explicit user actions. After the first successful read, follow the
 /// linked video rather than whichever window becomes frontmost during fullscreen.
-actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
+actor VideoBrowserConnection: VideoPlaybackReading {
     private var chromeTabID: Int32?
+    private var chromeVideoID: String?
 
-    /// Discovery uses tab metadata only; it does not execute JavaScript or search other tabs.
-    static func currentTabScriptSource(_ browser: VideoPlaybackBrowser) -> String {
-        let titleProperty = browser == .chrome ? "title" : "name"
-        return currentYouTubeTabScript(browser, command: "return {candidateURL, \(titleProperty) of selectedTab}")
+    private static func validVideoID(_ value: String?) -> String? {
+        guard let value, value.utf8.count == 11,
+              value.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
+                  || (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        return value
     }
 
-    private static func currentYouTubeTabScript(_ browser: VideoPlaybackBrowser, command: String) -> String {
-        let selectedTab = browser == .chrome ? "active tab of front window" : "current tab of front window"
+    // Keep the selection in browser metadata. An exact host, video path and ID
+    // prevent a YouTube home page or unrelated query value from winning discovery.
+    private static let videoMatchingScript = """
+    on splitText(value, separator)
+      set oldDelimiters to AppleScript's text item delimiters
+      set AppleScript's text item delimiters to separator
+      set pieces to text items of value
+      set AppleScript's text item delimiters to oldDelimiters
+      return pieces
+    end splitText
+    on matchesVideo(candidateURL, videoID)
+      if candidateURL is missing value then return false
+      set withoutFragment to item 1 of (my splitText(candidateURL, "#"))
+      set addressParts to my splitText(withoutFragment, "?")
+      set segments to my splitText(item 1 of addressParts, "/")
+      if (count of segments) < 4 then return false
+      if item 1 of segments is not "https:" or item 2 of segments is not "" then return false
+      set hostName to item 3 of segments
+      set pageKind to item 4 of segments
+      set foundID to missing value
+      if hostName is in {"youtu.be", "www.youtu.be"} then
+        if (count of segments) is 4 or ((count of segments) is 5 and item 5 of segments is "") then set foundID to pageKind
+      else if hostName is in {"youtube.com", "www.youtube.com", "m.youtube.com"} then
+        considering case
+          if pageKind is "watch" and (count of segments) is 4 and (count of addressParts) > 1 then
+            repeat with parameter in (my splitText(item 2 of addressParts, "&"))
+              set pair to my splitText(contents of parameter, "=")
+              if item 1 of pair is "v" then
+                if (count of pair) is 2 then set foundID to item 2 of pair
+                exit repeat
+              end if
+            end repeat
+          else if pageKind is in {"shorts", "live", "embed"} then
+            if (count of segments) is 5 or ((count of segments) is 6 and item 6 of segments is "") then set foundID to item 5 of segments
+          end if
+        end considering
+      end if
+      considering case
+        if foundID is missing value then return false
+        if (length of foundID) is not 11 then return false
+        repeat with glyph in characters of foundID
+          if "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" does not contain (contents of glyph) then return false
+        end repeat
+        return videoID is missing value or foundID is videoID
+      end considering
+    end matchesVideo
+    """
+
+    /// Prefer the selected tab in each browser window, in front-to-back order,
+    /// before considering background tabs. Activation is limited to this explicit action.
+    static func discoveryScriptSource(_ browser: VideoPlaybackBrowser, videoID: String?) -> String {
+        let expectedID = validVideoID(videoID).map { "\"\($0)\"" } ?? "missing value"
+        let selectedTab = browser == .chrome ? "active tab" : "current tab"
+        let selectTab = browser == .chrome
+            ? "set active tab index of selectedWindow to selectedIndex"
+            : "set current tab of selectedWindow to matchedTab"
+        let minimized = browser == .chrome ? "minimized" : "miniaturized"
+        let title = browser == .chrome ? "title" : "name"
+        let tabID = browser == .chrome ? "(id of matchedTab as integer)" : "0"
         return """
-        with timeout of 3 seconds
+        \(videoMatchingScript)
+        with timeout of 60 seconds
           tell application id "\(browser.bundleID)"
-            if (count of windows) is 0 then return {}
-            set selectedTab to \(selectedTab)
-            set candidateURL to URL of selectedTab
-            if candidateURL is missing value then return {}
-            if not ((candidateURL starts with "https://www.youtube.com/") or (candidateURL starts with "https://youtube.com/") or (candidateURL starts with "https://m.youtube.com/") or (candidateURL starts with "https://youtu.be/") or (candidateURL starts with "https://www.youtu.be/")) then return {}
-            \(command)
+            activate
+            repeat 12 times
+              if (count of windows) > 0 then exit repeat
+              delay 0.25
+            end repeat
+            set selectedWindow to missing value
+            set matchedTab to missing value
+            set selectedIndex to missing value
+            repeat with browserWindow in windows
+              try
+                set browserTab to \(selectedTab) of browserWindow
+                if my matchesVideo(URL of browserTab, \(expectedID)) then
+                  set selectedWindow to contents of browserWindow
+                  set matchedTab to browserTab
+                  exit repeat
+                end if
+              end try
+            end repeat
+            if matchedTab is missing value then
+              repeat with browserWindow in windows
+                set tabNumber to 0
+                repeat with browserTab in tabs of browserWindow
+                  set tabNumber to tabNumber + 1
+                  try
+                    if my matchesVideo(URL of browserTab, \(expectedID)) then
+                      set selectedWindow to contents of browserWindow
+                      set matchedTab to contents of browserTab
+                      set selectedIndex to tabNumber
+                      exit repeat
+                    end if
+                  end try
+                end repeat
+                if matchedTab is not missing value then exit repeat
+              end repeat
+            end if
+            if matchedTab is missing value then return {}
+            set matchedURL to URL of matchedTab
+            if not my matchesVideo(matchedURL, \(expectedID)) then return {}
+            set matchedTitle to \(title) of matchedTab
+            set matchedID to \(tabID)
+            if selectedIndex is not missing value then
+              \(selectTab)
+            end if
+            try
+              if \(minimized) of selectedWindow then set \(minimized) of selectedWindow to false
+              set index of selectedWindow to 1
+            end try
+            return {matchedURL, matchedTitle, matchedID}
           end tell
         end timeout
         """
     }
 
-    static func liveContextScriptSource(_ browser: VideoPlaybackBrowser) -> String {
+    private static func liveContextScriptSource(_ browser: VideoPlaybackBrowser, videoID: String) -> String {
         let javascript = """
         (() => {
           if (!['www.youtube.com', 'youtube.com', 'm.youtube.com'].includes(location.hostname)) return '';
@@ -86,14 +189,26 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         let command = browser == .chrome
             ? "return execute selectedTab javascript \"\(javascript)\""
             : "return do JavaScript \"\(javascript)\" in selectedTab"
-        return currentYouTubeTabScript(browser, command: command)
+        let selectedTab = browser == .chrome ? "active tab of front window" : "current tab of front window"
+        return """
+        \(videoMatchingScript)
+        with timeout of 3 seconds
+          tell application id "\(browser.bundleID)"
+            if (count of windows) is 0 then return ""
+            set selectedTab to \(selectedTab)
+            if not my matchesVideo(URL of selectedTab, "\(videoID)") then return ""
+            \(command)
+          end tell
+        end timeout
+        """
     }
 
-    func liveVideoContext(_ browser: VideoPlaybackBrowser) -> VideoTranscriptionContext? {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: browser.bundleID).isEmpty else { return nil }
+    func liveVideoContext(_ browser: VideoPlaybackBrowser, videoID: String) -> VideoTranscriptionContext? {
+        guard let videoID = Self.validVideoID(videoID),
+              !NSRunningApplication.runningApplications(withBundleIdentifier: browser.bundleID).isEmpty else { return nil }
         let target = NSAppleEventDescriptor(bundleIdentifier: browser.bundleID)
         guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr,
-              let script = NSAppleScript(source: Self.liveContextScriptSource(browser)) else { return nil }
+              let script = NSAppleScript(source: Self.liveContextScriptSource(browser, videoID: videoID)) else { return nil }
         struct Metadata: Decodable {
             let url: String
             let title: String
@@ -103,7 +218,7 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         guard let value = script.executeAndReturnError(&details).stringValue,
               details == nil, value.utf8.count < 16_384,
               let metadata = try? JSONDecoder().decode(Metadata.self, from: Data(value.utf8)),
-              (try? YouTubeVideoReference(metadata.url)) != nil else { return nil }
+              (try? YouTubeVideoReference(metadata.url))?.id == videoID else { return nil }
         let title = metadata.title.replacingOccurrences(
             of: #"\s+[-–—|]\s*YouTube\s*$"#, with: "", options: [.regularExpression, .caseInsensitive]
         )
@@ -111,23 +226,41 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         return context.prompt == nil ? nil : context
     }
 
-    func currentVideoTab(_ browser: VideoPlaybackBrowser) async throws -> VideoBrowserTabSnapshot? {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: browser.bundleID).isEmpty else { return nil }
-        guard let script = NSAppleScript(source: Self.currentTabScriptSource(browser)) else {
-            throw VideoPlaybackReadError.configuration(AppText.ui("无法读取浏览器标签页。", "Cannot read the browser tab.", "ブラウザのタブを読み取れません。"))
+    func locateVideo(_ browser: VideoPlaybackBrowser, videoID: String?) async throws -> VideoBrowserTabSnapshot? {
+        try Task.checkCancellation()
+        guard await MainActor.run(body: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleID) != nil }) else {
+            throw VideoPlaybackReadError.configuration(AppText.ui("请安装 \(browser.title) 或选择另一浏览器。", "Install \(browser.title) or select another browser.", "\(browser.title) をインストールするか、別のブラウザを選択してください。"))
+        }
+        try Task.checkCancellation()
+        if browser == .chrome {
+            chromeTabID = nil
+            chromeVideoID = nil
+        }
+        guard let script = NSAppleScript(source: Self.discoveryScriptSource(browser, videoID: videoID)) else {
+            throw VideoPlaybackReadError.configuration(AppText.ui("无法读取浏览器标签页。请在 \(browser.title) 打开目标视频后重试。", "Cannot read browser tabs. Open the intended video in \(browser.title) and try again.", "ブラウザのタブを読み取れません。\(browser.title) で対象の動画を開いて再試行してください。"))
         }
         var details: NSDictionary?
         let descriptor = script.executeAndReturnError(&details)
         if let details {
             let code = details[NSAppleScript.errorNumber] as? Int ?? 0
             if code == -1743 || code == -10004 {
-                throw VideoPlaybackReadError.configuration(AppText.ui("请在系统设置 → 隐私与安全性 → 自动化中，允许闻译访问 \(browser.title)。", "Allow Wenyi to access \(browser.title) in System Settings → Privacy & Security → Automation.", "「システム設定 → プライバシーとセキュリティ → オートメーション」で、聞訳から \(browser.title) へのアクセスを許可してください。"))
+                throw Self.automationPermissionError(browser)
             }
-            throw VideoPlaybackReadError.temporary(AppText.ui("暂时无法读取当前标签页，请保持 YouTube 视频标签页打开。", "The current tab is temporarily unavailable. Keep the YouTube video tab open.", "現在のタブを一時的に読み取れません。YouTube 動画のタブを開いたままにしてください。"))
+            throw VideoPlaybackReadError.configuration(AppText.ui("无法读取 \(browser.title) 的标签页。请打开 YouTube 视频后重试。", "Cannot read \(browser.title) tabs. Open a YouTube video and try again.", "\(browser.title) のタブを読み取れません。YouTube 動画を開いて再試行してください。"))
         }
         guard let value = descriptor.atIndex(1)?.stringValue, value.utf8.count < 16_384,
-              let video = try? YouTubeVideoReference(value) else { return nil }
+              let video = try? YouTubeVideoReference(value), videoID == nil || video.id == videoID else {
+            throw VideoPlaybackReadError.configuration(AppText.ui("请在 \(browser.title) 打开要同步的 YouTube 视频，然后重新连接。", "Open the YouTube video you want to sync in \(browser.title), then reconnect.", "\(browser.title) で同期したい YouTube 動画を開いてから、再接続してください。"))
+        }
+        if browser == .chrome {
+            chromeTabID = descriptor.atIndex(3)?.int32Value
+            chromeVideoID = video.id
+        }
         return .init(url: video.url.absoluteString, title: String((descriptor.atIndex(2)?.stringValue ?? "").prefix(512)))
+    }
+
+    private static func automationPermissionError(_ browser: VideoPlaybackBrowser) -> VideoPlaybackReadError {
+        .configuration(AppText.ui("请在系统设置 → 隐私与安全性 → 自动化中，允许闻译访问 \(browser.title)。", "Allow Wenyi to access \(browser.title) in System Settings → Privacy & Security → Automation.", "「システム設定 → プライバシーとセキュリティ → オートメーション」で、聞訳から \(browser.title) へのアクセスを許可してください。"))
     }
 
     private static let probe = """
@@ -143,14 +276,14 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
     // URL filtering reads tab metadata only. JavaScript runs solely in the linked
     // YouTube tab; unrelated pages are never probed.
     static func scriptSource(_ browser: VideoPlaybackBrowser, initial: Bool, videoID: String?, chromeTabID: Int32? = nil, paused: Bool? = nil) -> String {
-        let validControlID = videoID.flatMap { $0.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) == nil ? nil : $0 }
+        let validID = validVideoID(videoID)
         let action: String
-        if let paused, let validControlID {
+        if let paused, let validID {
             action = """
             (()=>{
               const u=new URL(location.href);
-              const id=u.searchParams.get('v')||u.pathname.split('/')[2];
-              if(id!=='\(validControlID)')throw new Error('Linked video changed');
+              const id=u.pathname==='/watch'?u.searchParams.get('v'):u.pathname.split('/').filter(Boolean)[1];
+              if(id!=='\(validID)')throw new Error('Linked video changed');
               if(!['www.youtube.com','youtube.com','m.youtube.com'].includes(u.hostname))throw new Error('Unsupported host');
               const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
               if(!v)throw new Error('Video unavailable');
@@ -161,13 +294,10 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         } else { action = probe }
         let javascript = action.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: " ")
-        let validID = videoID.flatMap { $0.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) == nil ? nil : $0 }
         let selectTab: String
-        if let validID, !initial {
-            let passes = browser == .chrome && chromeTabID != nil ? [true, false] : [false]
-            selectTab = passes.map { preferID in
-                let idCheck = preferID ? " and (id of browserTab is \(chromeTabID!))" : ""
-                return """
+        if let validID {
+            func searchAllTabs(idCheck: String) -> String {
+                """
                 if selectedTab is missing value then
                   repeat with browserWindow in windows
                     repeat with browserTab in tabs of browserWindow
@@ -183,26 +313,41 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
                   end repeat
                 end if
                 """
-            }.joined(separator: "\n")
+            }
+            let selectedTabProperty = browser == .chrome ? "active tab" : "current tab"
+            let searchCurrentTabs = """
+            if selectedTab is missing value then
+              repeat with browserWindow in windows
+                try
+                  set browserTab to \(selectedTabProperty) of browserWindow
+                  if my matchesVideo(URL of browserTab, "\(validID)") then
+                    set selectedTab to browserTab
+                    exit repeat
+                  end if
+                end try
+              end repeat
+            end if
+            """
+            let searchLocatedTab = browser == .chrome ? chromeTabID.map {
+                searchAllTabs(idCheck: " and (id of browserTab as integer) is \($0)")
+            } : nil
+            selectTab = [searchLocatedTab, searchCurrentTabs, searchAllTabs(idCheck: "")].compactMap { $0 }.joined(separator: "\n")
         } else {
             selectTab = browser == .chrome
                 ? "if (count of windows) > 0 then set selectedTab to active tab of front window"
                 : "if (count of windows) > 0 then set selectedTab to current tab of front window"
         }
         let command = browser == .chrome
-            ? "set playbackJSON to execute selectedTab javascript \"\(javascript)\"\nreturn {playbackJSON, id of selectedTab}"
+            ? "set playbackJSON to execute selectedTab javascript \"\(javascript)\"\nreturn {playbackJSON, (id of selectedTab as integer)}"
             : "set playbackJSON to do JavaScript \"\(javascript)\" in selectedTab\nreturn {playbackJSON, 0}"
         return """
-        on matchesVideo(candidateURL, videoID)
-          if candidateURL is missing value then return false
-          if not ((candidateURL starts with "https://www.youtube.com/") or (candidateURL starts with "https://youtube.com/") or (candidateURL starts with "https://m.youtube.com/")) then return false
-          return ((candidateURL contains ("v=" & videoID)) or (candidateURL contains ("/shorts/" & videoID)) or (candidateURL contains ("/live/" & videoID)) or (candidateURL contains ("/embed/" & videoID)))
-        end matchesVideo
+        \(videoMatchingScript)
         with timeout of \(initial ? 60 : 3) seconds
           tell application id "\(browser.bundleID)"
             set selectedTab to missing value
             \(selectTab)
             if selectedTab is missing value then error "Linked YouTube tab is temporarily unavailable" number -1728
+            if not my matchesVideo(URL of selectedTab, \(validID.map { "\"\($0)\"" } ?? "missing value")) then error "Linked YouTube tab is temporarily unavailable" number -1728
             \(command)
           end tell
         end timeout
@@ -210,7 +355,7 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
     }
 
     func setPaused(_ paused: Bool, browser: VideoPlaybackBrowser, videoID: String) async throws -> VideoPlaybackSnapshot {
-        guard videoID.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else {
+        guard Self.validVideoID(videoID) != nil else {
             throw VideoPlaybackReadError.configuration("Invalid linked video")
         }
         _ = try execute(browser, initial: false, videoID: videoID, paused: paused)
@@ -230,8 +375,8 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         guard !NSRunningApplication.runningApplications(withBundleIdentifier: browser.bundleID).isEmpty else {
             throw VideoPlaybackReadError.configuration(AppText.ui("请先在 \(browser.title) 打开 YouTube 视频。", "Open a YouTube video in \(browser.title) first.", "先に \(browser.title) で YouTube 動画を開いてください。"))
         }
-        if initial { chromeTabID = nil }
-        guard let script = NSAppleScript(source: Self.scriptSource(browser, initial: initial, videoID: videoID, chromeTabID: chromeTabID, paused: paused)) else {
+        let pinnedChromeTabID = videoID != nil && videoID == chromeVideoID ? chromeTabID : nil
+        guard let script = NSAppleScript(source: Self.scriptSource(browser, initial: initial, videoID: videoID, chromeTabID: pinnedChromeTabID, paused: paused)) else {
             throw VideoPlaybackReadError.configuration(AppText.ui("无法创建浏览器同步连接。", "Cannot create the browser sync connection.", "ブラウザ同期接続を作成できません。"))
         }
         var details: NSDictionary?
@@ -239,7 +384,7 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
         if let details {
             let code = details[NSAppleScript.errorNumber] as? Int ?? 0
             if code == -1743 || code == -10004 {
-                throw VideoPlaybackReadError.configuration(AppText.ui("请在系统设置 → 隐私与安全性 → 自动化中，允许闻译访问 \(browser.title)。", "Allow Wenyi to access \(browser.title) in System Settings → Privacy & Security → Automation.", "「システム設定 → プライバシーとセキュリティ → オートメーション」で、聞訳から \(browser.title) へのアクセスを許可してください。"))
+                throw Self.automationPermissionError(browser)
             }
             let explanation = details[NSAppleScript.errorMessage] as? String ?? AppText.ui("浏览器未返回播放位置", "The browser did not return a playback position.", "ブラウザから再生位置を取得できませんでした。")
             let javascriptSettingsDisabled = explanation.localizedCaseInsensitiveContains("JavaScript")
@@ -259,7 +404,10 @@ actor VideoBrowserConnection: VideoPlaybackReading, VideoBrowserTabReading {
               videoID == nil || video.id == videoID else {
             throw VideoPlaybackReadError.temporary(AppText.ui("暂时无法读取关联视频，请保持原 YouTube 视频标签页打开。", "The linked video is temporarily unavailable. Keep its YouTube tab open.", "関連付けた動画を一時的に読み取れません。元の YouTube タブを開いたままにしてください。"))
         }
-        if browser == .chrome { chromeTabID = descriptor.atIndex(2)?.int32Value }
+        if browser == .chrome {
+            chromeTabID = descriptor.atIndex(2)?.int32Value
+            chromeVideoID = video.id
+        }
         return snapshot
     }
 }

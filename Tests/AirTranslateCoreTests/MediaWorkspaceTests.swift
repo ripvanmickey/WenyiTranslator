@@ -555,177 +555,165 @@ struct MediaWorkspaceTests {
         #expect(VideoTitleLanguage.infer(from: title) == nil)
     }
 
-    @Test func titleHintSelectsOriginalLanguageBeforeRestoringTheMatchingCache() async throws {
+    @Test func explicitConnectionLocatesAndPinsTheChosenBrowserVideoBeforePreparing() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = VideoSubtitleCache(root: folder)
-        try await cache.save(.init(videoID: "PMGSdzyRZUw", title: "Cached video", sourceLanguage: "en-US",
-            targetLanguage: "zh-CN", provider: "index", input: "nemotron",
-            cues: [.init(id: 0, start: 0, end: 3, source: "Cached source", translation: "Cached translation")], completed: true))
-        let model = VideoSubtitlePreloadStore(cache: cache, browserTabs: ScriptedBrowserTabReader(
-            url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", title: "How to understand the world through stories and everyday conversations"))
-        model.input = .nemotron
-        await model.refreshCurrentBrowserTab()
-        await model.restoreCachedSelection()
-        #expect(model.sourceLanguage.id == "en-US")
-        #expect(model.targetLanguage.id == "zh-CN")
-        #expect(model.document?.sourceLanguage == "en-US")
-        #expect(model.document?.completed == true)
-        #expect(!model.isPreparing)
-    }
-
-    @Test func manualLanguageChoiceAppliesOnlyToTheSelectedVideo() async {
-        let tabs = ScriptedBrowserTabReader(url: "https://www.youtube.com/watch?v=PMGSdzyRZUw",
-            title: "How to understand the world through stories and everyday conversations")
-        let model = VideoSubtitlePreloadStore(browserTabs: tabs)
-        await model.refreshCurrentBrowserTab()
-        #expect(model.sourceLanguage == .english)
-        model.setSourceLanguageManually(.korean)
-        await model.refreshCurrentBrowserTab()
-        #expect(model.sourceLanguage == .korean)
-        await tabs.setVideoURL("https://www.youtube.com/watch?v=abcdefghijk")
-        await model.refreshCurrentBrowserTab()
-        #expect(model.sourceLanguage == .english)
-    }
-
-    @Test func firstConnectedTitleSelectsLanguageBeforeCachedPreparation() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let cache = VideoSubtitleCache(root: folder)
-        try await cache.save(.init(videoID: "PMGSdzyRZUw", title: "Cached video", sourceLanguage: "en-US",
+        let videoID = "PMGSdzyRZUw"
+        let title = "How to understand the world through stories and everyday conversations"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        try await cache.save(.init(videoID: videoID, title: "Cached video", sourceLanguage: "en-US",
             targetLanguage: "zh-CN", provider: "index", input: "nemotron",
             cues: [.init(id: 0, start: 0, end: 10, source: "Cached source", translation: "Cached translation")], completed: true))
-        let reader = ScriptedPlaybackReader(steps: [.snapshot(.init(
-            url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", time: 3, paused: true, rate: 1, ad: false, unsupported: false,
-            title: "How to understand the world through stories and everyday conversations"))])
+        let reader = ScriptedPlaybackReader(steps: [.snapshot(.init(url: url, time: 3, paused: true, rate: 1,
+            ad: false, unsupported: false, title: "YouTube"))],
+            locatedVideo: .init(url: "https://youtu.be/\(videoID)?t=3", title: title + " - YouTube"))
         let model = VideoSubtitlePreloadStore(connection: reader, cache: cache)
         model.input = .nemotron
+        model.browser = .safari
         model.connect(prepareCaptions: true)
         defer { model.disconnect(); model.cancel() }
         try await waitForPlayback { model.document?.completed == true && !model.isPreparing }
+        try await waitForBrowserRequest { await reader.requests.count >= 2 }
+        #expect(model.videoURL == url)
+        #expect(model.currentVideoTitle == title)
         #expect(model.sourceLanguage == .english)
+        #expect(model.targetLanguage.id == "zh-CN")
         #expect(model.document?.sourceLanguage == "en-US")
         #expect(model.activeCue?.translation == "Cached translation")
+        let locations = await reader.locations
+        let requests = await reader.requests
+        #expect(locations == [.init(browser: .safari, videoID: nil)])
+        #expect(requests.allSatisfy { $0.browser == .safari && $0.videoID == videoID })
+        #expect(requests.first?.initial == true)
+        #expect(requests.dropFirst().allSatisfy { !$0.initial })
     }
 
-    @Test func lateTitleReadRespectsManualLanguageChoice() async throws {
-        let tabs = ScriptedBrowserTabReader(url: "https://www.youtube.com/watch?v=PMGSdzyRZUw",
-            title: "How to understand the world through stories and everyday conversations", holdResponse: true)
-        let model = VideoSubtitlePreloadStore(browserTabs: tabs)
-        let pending = Task { await model.refreshCurrentBrowserTab() }
-        try await waitForTabRequest(tabs)
+    @Test func explicitConnectionKeepsTheLocatedTitleWhenPlaybackCannotStart() async throws {
+        let videoID = "PMGSdzyRZUw"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        let reader = ScriptedPlaybackReader(steps: [.failure(.configuration("JavaScript disabled"))],
+            locatedVideo: .init(url: url, title: "試乗レビュー | YouTube"))
+        let model = VideoSubtitlePreloadStore(connection: reader)
+        model.connect(prepareCaptions: true)
+        try await waitForPlayback { !model.isConnecting && model.connectionStatus == "JavaScript disabled" }
+        #expect(model.videoURL == url)
+        #expect(model.currentVideoTitle == "試乗レビュー")
+        #expect(!model.isConnected && !model.isPreparing)
+        #expect(await reader.requests.first?.videoID == videoID)
+        model.setVideoURLManually("https://www.youtube.com/watch?v=abcdefghijk")
+        #expect(model.currentVideoTitle == nil)
+    }
+
+    @Test func manualLanguageChoiceAppliesOnlyToTheSelectedVideo() async throws {
+        let original = "https://www.youtube.com/watch?v=PMGSdzyRZUw"
+        let title = "How to understand the world through stories and everyday conversations"
+        let reader = ScriptedPlaybackReader(steps: [.failure(.configuration("Playback unavailable"))],
+            locatedVideo: .init(url: original, title: title))
+        let model = VideoSubtitlePreloadStore(connection: reader)
+        model.setVideoURLManually(original)
         model.setSourceLanguageManually(.korean)
-        await tabs.release()
-        await pending.value
+        model.connect(prepareCaptions: true)
+        try await waitForPlayback { !model.isConnecting && model.connectionStatus == "Playback unavailable" }
         #expect(model.sourceLanguage == .korean)
         #expect(model.titleLanguageSuggestion == .english)
+        let next = "https://www.youtube.com/watch?v=abcdefghijk"
+        await reader.setLocatedVideo(.init(url: next, title: title))
+        model.connect(prepareCaptions: true)
+        try await waitForPlayback { !model.isConnecting && model.connectionStatus == "Playback unavailable" }
+        #expect(model.videoURL == next)
+        #expect(model.currentVideoTitle == title)
+        #expect(model.sourceLanguage == .english)
     }
 
-    @Test func uncertainTitleKeepsExistingSourceAndLockedSelectionIgnoresManualChanges() async {
-        let model = VideoSubtitlePreloadStore(browserTabs: ScriptedBrowserTabReader(
-            url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", title: "AI"))
-        model.sourceLanguage = .korean
-        await model.refreshCurrentBrowserTab()
-        #expect(model.sourceLanguage == .korean)
-        #expect(model.titleLanguageSuggestion == nil)
-        model.isConnected = true
-        model.setSourceLanguageManually(.english)
-        #expect(model.sourceLanguage == .korean)
-    }
-
-    @Test func currentTabDiscoveryFillsVideoURLAndRestoresCacheWithoutStartingPreparation() async throws {
+    @Test func manualVideoURLRestoresOnlyMatchingCachedTitleWithoutConnecting() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = VideoSubtitleCache(root: folder)
         try await cache.save(.init(videoID: "PMGSdzyRZUw", title: "Cached video", sourceLanguage: "ja-JP",
             targetLanguage: "zh-CN", provider: "index", input: "youtube",
             cues: [.init(id: 0, start: 0, end: 3, source: "Cached source", translation: "Cached translation")], completed: true))
-        let tabs = ScriptedBrowserTabReader(url: "https://youtu.be/PMGSdzyRZUw?t=30")
-        let model = VideoSubtitlePreloadStore(cache: cache, browserTabs: tabs)
-        await model.refreshCurrentBrowserTab()
-        await model.restoreCachedSelection()
-        #expect(model.videoURL == "https://www.youtube.com/watch?v=PMGSdzyRZUw")
-        #expect(model.document == nil)
+        let reader = ScriptedPlaybackReader(steps: [.failure(.configuration("Unexpected browser read"))])
+        let model = VideoSubtitlePreloadStore(connection: reader, cache: cache)
         model.input = .youtube
+        model.setVideoURLManually("https://youtu.be/PMGSdzyRZUw?t=30")
         await model.restoreCachedSelection()
-        #expect(model.document?.input == "youtube")
         #expect(model.document?.completed == true)
-        #expect(model.document?.cues.first?.translation == "Cached translation")
+        #expect(model.currentVideoTitle == "Cached video")
         #expect(!model.isPreparing && !model.isConnecting && !model.isConnected)
-        #expect(await tabs.requests == [.chrome])
+        #expect(await reader.locations.isEmpty)
+        #expect(await reader.requests.isEmpty)
+        model.setVideoURLManually("https://www.youtube.com/watch?v=abcdefghijk")
+        #expect(model.currentVideoTitle == nil)
     }
 
-    @Test(arguments: ["preparing", "connecting", "playing", "paused"])
-    func tabDiscoveryCannotReplaceAnActiveVideo(phase: String) async {
-        let tabs = ScriptedBrowserTabReader(url: "https://www.youtube.com/watch?v=abcdefghijk")
-        let model = VideoSubtitlePreloadStore(browserTabs: tabs)
-        model.videoURL = "https://www.youtube.com/watch?v=PMGSdzyRZUw"
-        model.isPreparing = phase == "preparing"
-        model.isConnecting = phase == "connecting"
-        model.isConnected = phase == "playing" || phase == "paused"
-        model.isPaused = phase == "paused"
-        await model.refreshCurrentBrowserTab()
-        #expect(model.videoURL.contains("PMGSdzyRZUw"))
-        #expect(await tabs.requests.isEmpty)
+    @Test func explicitConnectionDuringPreparationKeepsThePreparedVideoAndLanguage() async throws {
+        let videoID = "PMGSdzyRZUw"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        let reader = ScriptedPlaybackReader(steps: [.failure(.configuration("Playback unavailable"))],
+            locatedVideo: .init(url: url, title: "How to understand the world through stories and everyday conversations"))
+        let model = VideoSubtitlePreloadStore(connection: reader)
+        model.videoURL = url
+        model.sourceLanguage = .korean
+        model.isPreparing = true
+        model.connect(prepareCaptions: true)
+        try await waitForPlayback { !model.isConnecting && model.connectionStatus == "Playback unavailable" }
+        #expect(model.videoURL == url)
+        #expect(model.sourceLanguage == .korean)
+        #expect(model.isPreparing)
+        #expect(await reader.locations == [.init(browser: .chrome, videoID: videoID)])
+        #expect(await reader.requests.first?.videoID == videoID)
     }
 
-    @Test(arguments: ["manual", "browser", "stopped"])
-    func lateTabReadsCannotOverrideANewerSelection(change: String) async throws {
-        let tabs = ScriptedBrowserTabReader(url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", holdResponse: true)
-        let model = VideoSubtitlePreloadStore(browserTabs: tabs)
-        let pending = Task { await model.refreshCurrentBrowserTab() }
-        try await waitForTabRequest(tabs)
-        if change == "manual" { model.setVideoURLManually("https://www.youtube.com/watch?v=abcdefghijk") }
-        if change == "browser" { model.browser = .safari }
-        if change == "stopped" { model.disconnect() }
-        let selectedURL = model.videoURL
-        await tabs.release()
-        await pending.value
-        #expect(model.videoURL == selectedURL)
-        if change == "manual" { #expect(!model.automaticallyReadsBrowserTab) }
+    @Test func disconnectDiscardsPendingVideoLookup() async throws {
+        let reader = ScriptedPlaybackReader(steps: [.failure(.configuration("Unexpected browser read"))],
+            locatedVideo: .init(url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", title: "Late response title"),
+            holdLocation: true)
+        let model = VideoSubtitlePreloadStore(connection: reader)
+        model.connect(prepareCaptions: true)
+        try await waitForBrowserRequest { await reader.locations.count == 1 }
+        model.disconnect()
+        model.setVideoURLManually("https://www.youtube.com/watch?v=abcdefghijk")
+        await reader.releaseLocation()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.videoURL == "https://www.youtube.com/watch?v=abcdefghijk")
+        #expect(model.currentVideoTitle == nil)
+        #expect(!model.isConfigurationLocked)
+        #expect(await reader.requests.isEmpty)
     }
 
-    @Test func permissionDenialEndsDiscoveryAndLeavingMediaDiscardsPendingReads() async throws {
-        let denied = ScriptedBrowserTabReader(url: nil, failure: .configuration("Permission denied"))
-        let blocked = VideoSubtitlePreloadStore(browserTabs: denied)
-        await blocked.monitorCurrentBrowserTab()
-        #expect(blocked.browserTabNeedsAttention)
-        #expect(blocked.browserTabStatus == "Permission denied")
-        #expect(await denied.requests.count == 1)
+    @Test func noVideoTabAllowsExplicitReconnect() async throws {
+        let videoID = "PMGSdzyRZUw"
+        let url = "https://www.youtube.com/watch?v=\(videoID)"
+        let reader = ScriptedPlaybackReader(steps: [.failure(.configuration("Playback unavailable"))],
+            locationError: .configuration("No YouTube tab"))
+        let model = VideoSubtitlePreloadStore(connection: reader)
+        model.browser = .safari
+        model.connect(prepareCaptions: true)
+        try await waitForPlayback { !model.isConnecting && model.connectionStatus == "No YouTube tab" }
+        #expect(!model.isConfigurationLocked)
+        #expect(await reader.locations == [.init(browser: .safari, videoID: nil)])
+        #expect(await reader.requests.isEmpty)
 
-        let tabs = ScriptedBrowserTabReader(url: "https://www.youtube.com/watch?v=PMGSdzyRZUw", holdResponse: true)
-        let model = VideoSubtitlePreloadStore(browserTabs: tabs)
-        let monitoring = Task { await model.monitorCurrentBrowserTab() }
-        try await waitForTabRequest(tabs)
-        monitoring.cancel()
-        await tabs.release()
-        await monitoring.value
-        #expect(model.videoURL.isEmpty)
-        #expect(await tabs.requests.count == 1)
+        await reader.setLocatedVideo(.init(url: url, title: "Found video"))
+        model.connect(prepareCaptions: true)
+        try await waitForPlayback { !model.isConnecting && model.connectionStatus == "Playback unavailable" }
+        #expect(model.videoURL == url)
+        #expect(model.currentVideoTitle == "Found video")
+        #expect(await reader.locations.count == 2)
+        #expect(await reader.requests.first?.videoID == videoID)
     }
 
-    @Test(arguments: [nil, "https://example.com/watch?v=abcdefghijk", "https://youtube.com.evil.example/watch?v=abcdefghijk"] as [String?])
-    func unrelatedTabsKeepTheSelectedVideoAndCachedCaptions(url: String?) async {
-        let model = VideoSubtitlePreloadStore(browserTabs: ScriptedBrowserTabReader(url: url))
-        model.videoURL = "https://www.youtube.com/watch?v=PMGSdzyRZUw"
-        model.document = .init(videoID: "PMGSdzyRZUw", title: "Cached", sourceLanguage: "ja-JP", targetLanguage: "zh-CN",
-            provider: "index", input: "youtube", cues: [.init(id: 0, start: 0, end: 3, source: "Retained")])
-        await model.refreshCurrentBrowserTab()
-        #expect(model.videoURL.contains("PMGSdzyRZUw"))
-        #expect(model.document?.cues.first?.source == "Retained")
-        model.automaticallyReadsBrowserTab = false
-        await model.refreshCurrentBrowserTab()
-        #expect(!model.isPreparing)
-    }
-
-    @Test func currentTabDiscoveryScriptsCompileWithoutJavaScriptAccess() {
+    @Test func browserDiscoveryScriptsCompileWithoutJavaScriptAccess() {
         for browser in VideoPlaybackBrowser.allCases {
             let appPath = browser == .chrome ? "/Applications/Google Chrome.app" : "/Applications/Safari.app"
-            let source = VideoBrowserConnection.currentTabScriptSource(browser)
-                .replacingOccurrences(of: "tell application id \"\(browser.bundleID)\"", with: "tell application \"\(appPath)\"")
-            #expect(!source.localizedCaseInsensitiveContains("javascript"))
-            var details: NSDictionary?
-            #expect(NSAppleScript(source: source)?.compileAndReturnError(&details) == true, "\(details?.description ?? "")")
+            for videoID in [nil, "PMGSdzyRZUw"] {
+                let source = VideoBrowserConnection.discoveryScriptSource(browser, videoID: videoID)
+                    .replacingOccurrences(of: "tell application id \"\(browser.bundleID)\"", with: "tell application \"\(appPath)\"")
+                #expect(!source.localizedCaseInsensitiveContains("javascript"))
+                var details: NSDictionary?
+                #expect(NSAppleScript(source: source)?.compileAndReturnError(&details) == true, "\(details?.description ?? "")")
+            }
         }
     }
 
@@ -1035,7 +1023,7 @@ struct MediaWorkspaceTests {
             let outputWidth = [ConsoleLayoutMetrics.originalOnly, ConsoleLayoutMetrics.bilingual].reduce(CGFloat(0)) { $0 + ($1 as NSString).size(withAttributes: [.font: font]).width + 24 }
             #expect(inputWidth <= metrics.inputWidth)
             #expect(outputWidth <= metrics.outputWidth)
-            #expect(model.status == AppText.ui("输入 YouTube 链接，先准备字幕，再连接浏览器播放。", "Enter a YouTube link, prepare captions, then connect your browser.", "YouTube リンクを入力し、字幕を準備してからブラウザに接続してください。"))
+            #expect(model.status == AppText.ui("连接浏览器中的视频，或手动输入 YouTube 链接准备字幕。", "Connect to a video in your browser or enter a YouTube link to prepare captions.", "ブラウザの動画に接続するか、YouTube リンクを入力して字幕を準備してください。"))
             #expect(model.connectionStatus == AppText.ui("未连接浏览器", "Browser not connected", "ブラウザ未接続"))
             if language == .english {
                 #expect(VideoSubtitleInput.allCases.allSatisfy { item in !item.title.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } })
@@ -1368,37 +1356,19 @@ private final class HeldCaptionTranslationProtocol: URLProtocol, @unchecked Send
     override func stopLoading() {}
 }
 
-private actor ScriptedBrowserTabReader: VideoBrowserTabReading {
-    private var url: String?
-    let title: String
-    let failure: VideoPlaybackReadError?
-    var holdResponse: Bool
-    private var pending: CheckedContinuation<Void, Never>?
-    private(set) var requests: [VideoPlaybackBrowser] = []
-    init(url: String?, title: String = "", failure: VideoPlaybackReadError? = nil, holdResponse: Bool = false) {
-        self.url = url; self.title = title; self.failure = failure; self.holdResponse = holdResponse
-    }
-    func currentVideoTab(_ browser: VideoPlaybackBrowser) async throws -> VideoBrowserTabSnapshot? {
-        requests.append(browser)
-        if holdResponse { await withCheckedContinuation { pending = $0 } }
-        if let failure { throw failure }
-        return url.map { VideoBrowserTabSnapshot(url: $0, title: title) }
-    }
-    func release() { holdResponse = false; pending?.resume(); pending = nil }
-    func setVideoURL(_ value: String) { url = value }
-}
-
-private func waitForTabRequest(_ reader: ScriptedBrowserTabReader) async throws {
+@MainActor
+private func waitForBrowserRequest(_ predicate: () async -> Bool) async throws {
     for _ in 0..<200 {
-        if await !reader.requests.isEmpty { return }
+        if await predicate() { return }
         try await Task.sleep(for: .milliseconds(10))
     }
-    throw VideoPlaybackReadError.temporary("Tab read did not start")
+    throw VideoPlaybackReadError.temporary("Browser request did not start")
 }
 
 private actor ScriptedPlaybackReader: VideoPlaybackReading {
     enum Step: Sendable { case snapshot(VideoPlaybackSnapshot), failure(VideoPlaybackReadError) }
-    struct Request: Sendable { let initial: Bool; let videoID: String? }
+    struct Request: Sendable { let browser: VideoPlaybackBrowser; let initial: Bool; let videoID: String? }
+    struct Location: Sendable, Equatable { let browser: VideoPlaybackBrowser; let videoID: String? }
     struct Control: Sendable { let paused: Bool; let videoID: String }
     private(set) var controls: [Control] = []
     private var controlledPaused: Bool?
@@ -1416,9 +1386,40 @@ private actor ScriptedPlaybackReader: VideoPlaybackReading {
     let steps: [Step]
     private var cursor = 0
     private(set) var requests: [Request] = []
-    init(steps: [Step]) { self.steps = steps }
+    private(set) var locations: [Location] = []
+    private var locatedVideo: VideoBrowserTabSnapshot?
+    private var locationError: VideoPlaybackReadError?
+    private var holdLocation: Bool
+    private var pendingLocation: CheckedContinuation<Void, Never>?
+
+    init(steps: [Step], locatedVideo: VideoBrowserTabSnapshot? = nil,
+         locationError: VideoPlaybackReadError? = nil, holdLocation: Bool = false) {
+        self.steps = steps
+        self.locatedVideo = locatedVideo
+        self.locationError = locationError
+        self.holdLocation = holdLocation
+    }
+
+    func locateVideo(_ browser: VideoPlaybackBrowser, videoID: String?) async throws -> VideoBrowserTabSnapshot? {
+        locations.append(.init(browser: browser, videoID: videoID))
+        if holdLocation { await withCheckedContinuation { pendingLocation = $0 } }
+        if let locationError { throw locationError }
+        return locatedVideo
+    }
+
+    func setLocatedVideo(_ value: VideoBrowserTabSnapshot) {
+        locatedVideo = value
+        locationError = nil
+    }
+
+    func releaseLocation() {
+        holdLocation = false
+        pendingLocation?.resume()
+        pendingLocation = nil
+    }
+
     func read(_ browser: VideoPlaybackBrowser, initial: Bool, videoID: String?) async throws -> VideoPlaybackSnapshot {
-        requests.append(.init(initial: initial, videoID: videoID))
+        requests.append(.init(browser: browser, initial: initial, videoID: videoID))
         let step = steps[min(cursor, steps.count - 1)]
         cursor += 1
         switch step {

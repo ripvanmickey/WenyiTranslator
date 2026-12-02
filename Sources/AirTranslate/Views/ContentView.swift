@@ -1,3 +1,4 @@
+import AirTranslateCore
 import AppKit
 import SwiftUI
 
@@ -105,8 +106,8 @@ struct ContentView: View {
         .onAppear { [videoSubtitles] in
             videoSubtitles.captionSession = session
             session.videoTranscriptionContext = { [weak videoSubtitles, liveVideoBrowser] in
-                guard let videoSubtitles, videoSubtitles.automaticallyReadsBrowserTab else { return nil }
-                return await liveVideoBrowser.liveVideoContext(videoSubtitles.browser)
+                guard let videoSubtitles, let video = try? YouTubeVideoReference(videoSubtitles.videoURL) else { return nil }
+                return await liveVideoBrowser.liveVideoContext(videoSubtitles.browser, videoID: video.id)
             }
             syncFloatingCaptionVisibility()
         }
