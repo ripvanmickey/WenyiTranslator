@@ -395,11 +395,11 @@ struct VideoSubtitlePreloadView: View {
     }
     private var browserPicker: some View {
         Picker(AppText.ui("浏览器", "Browser", "ブラウザ"), selection: $model.browser) {
-            ForEach(VideoPlaybackBrowser.allCases) { Text($0.title).tag($0) }
+            ForEach(VideoPlaybackBrowser.allCases) { VideoBrowserLabel(browser: $0).tag($0) }
         }.pickerStyle(.menu).labelsHidden().disabled(model.isConfigurationLocked)
     }
     private var connectionButton: some View {
-        Button(model.isConnected || model.isConnecting ? AppText.ui("断开连接", "Disconnect", "接続を解除") : AppText.ui("连接当前视频", "Connect video", "動画に接続")) {
+        Button(model.isConnected || model.isConnecting ? AppText.ui("断开连接", "Disconnect", "接続を解除") : AppText.locateCurrentVideo) {
             if model.isConnected || model.isConnecting { model.disconnect() } else { model.connect(prepareCaptions: true) }
         }
     }

@@ -735,7 +735,7 @@ final class VideoSubtitlePreloadStore {
         if isPreparing { return AppText.ui("停止准备", "Stop preparation", "準備を停止") }
         if isConnected { return AppText.ui("停止同步", "Stop sync", "同期を停止") }
         if isConnecting { return AppText.ui("停止连接", "Cancel connection", "接続を中止") }
-        if document != nil { return AppText.ui("连接视频", "Connect video", "動画に接続") }
+        if document != nil { return AppText.locateCurrentVideo }
         return AppText.ui("开始预加载", "Prepare captions", "字幕を準備")
     }
     var canPerformMainAction: Bool { !isClearingCache && (isPreparing || isConnected || isConnecting || document != nil || canPrepare) }

@@ -2,6 +2,12 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.32 - 2026-12-02
+
+- Add Chrome and Safari application icons to the browser picker. **Locate current video** searches the selected browser's open tabs for a YouTube video, displays its title, and starts subtitle preparation. A manually entered link limits the search to that video.
+- Install the Nemotron Transcribe 30B runtime when downloading or importing the model. The installer includes the prerequisites for setting up the runtime on demand.
+- Show estimated memory and storage requirements for local speech recognition models. Apply the chosen model when the user confirms the selection. Keep the build number and update controls in About.
+
 ## 1.16.31 - 2026-12-02
 
 - Release local models that Wenyi started when a task ends. Confirm the previous model has unloaded before switching. Pause when a model already loaded in Bionic or LM Studio conflicts.

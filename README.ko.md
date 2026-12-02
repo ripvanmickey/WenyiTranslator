@@ -1,9 +1,3 @@
-**1.16.31 (빌드 1316)**에서는 작업이 끝나면 Wenyi가 시작한 로컬 모델을 해제합니다. YouTube 오디오나 자막을 가져오지 못한 경우에는 구체적인 원인을 표시합니다. [릴리스 노트](docs/releases/1.16.31.md)
-
-**1.16.6 / build 1268:** 로컬 음성 인식 및 미디어 자막의 텍스트 번역에 Cloudflare Workers AI를 추가했습니다. Account ID, Token, 모델을 별도로 설정하고 제공자 로고를 앱에 포함합니다. [설정 및 검증 범위](docs/cloudflare-workers-ai.md).
-
-**Build 1267:** Azure/MAI, Nari 및 Jev 연동을 일시 중단하고 설정 항목을 제거했습니다. 이전 버전의 관련 설정 안내는 현재 빌드에 적용되지 않습니다. [자세히](docs/paused-integrations.md).
-
 <p align="center">
   <img src="docs/assets/airtranslate-readme-hero.png" alt="AirTranslate" width="720">
 </p>
@@ -59,7 +53,7 @@ AirTranslate **1.16.0/build1160**은 Apple 번역 옵션, 실험적 Jev 후보 �
 DMG에는 ad hoc 서명이 적용되어 있으며 Apple 공증은 받지 않았습니다. 다운로드한 두 파일이 같은 폴더에 있으면 다음 명령으로 DMG의 해시를 확인할 수 있습니다.
 
 ```bash
-shasum -a 256 -c Wenyi-1.16.31-1316-macOS14-arm64.dmg.sha256
+shasum -a 256 -c Wenyi-1.16.32-1318-macOS14-arm64.dmg.sha256
 ```
 
 

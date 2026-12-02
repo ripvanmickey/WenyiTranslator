@@ -1266,7 +1266,7 @@ struct MediaWorkspaceTests {
         let model = VideoSubtitlePreloadStore()
         model.document = .init(videoID: "PMGSdzyRZUw", title: "Fixture", sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "index", input: "youtube", cues: [.init(id: 0, start: 0, end: 3, source: "こんにちは", translation: "你好")], completed: true)
         model.activeCue = model.document?.cues.first
-        #expect(model.mainActionTitle == AppText.ui("连接视频", "Connect video", "動画に接続"))
+        #expect(model.mainActionTitle == AppText.locateCurrentVideo)
         model.showsTranslation = false
         #expect(model.document?.cues.first?.translation == "你好")
         #expect(model.activeCue?.source == "こんにちは")

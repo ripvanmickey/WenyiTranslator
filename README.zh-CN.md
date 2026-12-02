@@ -1,9 +1,3 @@
-**1.16.31（构建 1316）** 在本地任务结束后释放闻译启动的模型，并显示 YouTube 音轨或字幕获取失败的具体原因。[发布说明](docs/releases/1.16.31.md)
-
-**1.16.6 / build 1268：** 新增 Cloudflare Workers AI，本地识别和媒体字幕均可使用其文字翻译；独立配置 Account ID、Token 与模型，内置各服务 Logo。[配置与验证范围](docs/cloudflare-workers-ai.md)。
-
-**Build 1267：** 暂停 Azure／MAI、Nari 和 Jev，移除其配置入口。下方历史版本介绍中的相关配置不适用于当前构建。[变更说明](docs/paused-integrations.md)。
-
 <p align="center">
   <a href="#安装与配置"><img src="./docs/readme-banner.svg" alt="闻译 Wenyi｜实时语音转写、双语字幕与本地翻译" width="100%"></a>
 </p>
@@ -19,7 +13,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.31（构建 1316）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.32（构建 1318）
 </p>
 
 <p align="center">
@@ -42,7 +36,7 @@
 
 ## YouTube 字幕预加载与同步
 
-视频继续在 Chrome 或 Safari 播放。选择底部「媒体」，点击「连接当前视频」或手动输入链接。默认用 OpenAI GPT-Transcribe 识别音轨，需要配置 OpenAI API 密钥。字幕文字默认由 Index 翻译。选择「YouTube 已有字幕」时直接翻译字幕文字。也可选择本机 Nemotron、Gemini 或导入 SRT/VTT。字幕来源、翻译模型和语言与缓存一致时可直接载入。连接浏览器需允许自动化访问，并开启「允许 Apple 事件中的 JavaScript」。详见[配置与限制](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)。
+视频继续在 Chrome 或 Safari 播放。选择底部「媒体」，选定 Chrome 或 Safari 后，点击「自动定位当前视频」。闻译会在该浏览器中查找已打开的 YouTube 视频并显示标题。也可以手动输入链接。默认用 OpenAI GPT-Transcribe 识别音轨，需要配置 OpenAI API 密钥。字幕文字默认由 Index 翻译。选择「YouTube 已有字幕」时直接翻译字幕文字。也可选择本机 Nemotron、Gemini 或导入 SRT/VTT。字幕来源、翻译模型和语言与缓存一致时可直接载入。连接浏览器需允许自动化访问，并开启「允许 Apple 事件中的 JavaScript」。详见[配置与限制](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)。
 
 ## 实时字幕与本地翻译
 

@@ -1,9 +1,3 @@
-**1.16.31 (build 1316)** releases idle local models started by Wenyi and shows specific YouTube audio and subtitle retrieval errors. [Release notes](docs/releases/1.16.31.md)
-
-**1.16.6 / build 1268:** Cloudflare Workers AI translates on-device recognition and media captions, with separate Account ID, Token and model settings. Provider logos are bundled offline. [Setup and test limits](docs/cloudflare-workers-ai.md).
-
-**Build 1267:** Azure/MAI, Nari and Jev integrations are paused and their configuration entries removed. Older setup descriptions do not apply to this build. [Details](docs/paused-integrations.md).
-
 <p align="center">
   <a href="#installation-and-setup"><img src="./docs/readme-banner-en.svg" alt="Wenyi — Live Captions &amp; Translation for Mac" width="100%"></a>
 </p>
@@ -19,7 +13,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.31 (build 1316)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.32 (build 1318)
 </p>
 
 <p align="center">
@@ -42,7 +36,7 @@ Choose **English**, **日本語**, **简体中文**, or **System** under **Setti
 
 ## YouTube subtitle preloading
 
-Keep watching YouTube in Chrome or Safari while Wenyi prepares timed captions. Select **Media** in the bottom bar and use **Connect video**, or paste its link. Audio recognition defaults to OpenAI GPT-Transcribe and requires an OpenAI API key. Index translates caption text by default. Select **YouTube captions** to translate existing captions directly. You can also use on-device Nemotron, Gemini, or import an SRT/VTT file. Complete caches load when their caption source, translation model, and languages match. The browser needs automation permission and JavaScript from Apple Events. See the [setup and limitations](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md).
+Keep watching YouTube in Chrome or Safari while Wenyi prepares timed captions. Select **Media** in the bottom bar, choose Chrome or Safari, and click **Locate current video**. Wenyi finds an open YouTube video in that browser and shows its title. You can also paste a video link. Audio recognition defaults to OpenAI GPT-Transcribe and requires an OpenAI API key. Index translates caption text by default. Select **YouTube captions** to translate existing captions directly. You can also use on-device Nemotron, Gemini, or import an SRT/VTT file. Complete caches load when their caption source, translation model, and languages match. The browser needs automation permission and JavaScript from Apple Events. See the [setup and limitations](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md).
 
 ## Live captions and local translation
 

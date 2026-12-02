@@ -1,9 +1,3 @@
-**1.16.31（ビルド 1316）** では、処理終了時に聞訳が起動したローカルモデルを解放します。YouTube の音声や字幕を取得できない場合は、理由を表示します。[リリースノート](docs/releases/1.16.31.md)
-
-**1.16.6 / build 1268：** 端末内認識・メディア字幕の翻訳に Cloudflare Workers AI を追加しました。Account ID、Token、モデルを個別に設定し、サービスのロゴを同梱します。[設定と検証範囲](docs/cloudflare-workers-ai.md)。
-
-**Build 1267：** Azure／MAI、Nari、Jev の連携を一時停止し、設定項目を削除しました。旧バージョンの設定手順は現在のビルドには適用されません。[詳細](docs/paused-integrations.md)。
-
 <p align="center">
   <a href="#インストールと設定"><img src="./docs/readme-banner-ja.svg" alt="聞訳 Wenyi｜リアルタイム文字起こし、二言語字幕、ローカル翻訳" width="100%"></a>
 </p>
@@ -19,7 +13,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.31（ビルド 1316）
+  <strong>Apple Silicon</strong> · macOS 14 以降 · macOS 27 対応 · 1.16.32（ビルド 1318）
 </p>
 
 <p align="center">
@@ -42,7 +36,7 @@
 
 ## YouTube 字幕の事前読み込みと同期
 
-Chrome または Safari で YouTube を再生しながら、聞訳で字幕を準備できます。画面下部の **メディア** を選び、**動画に接続** をクリックするか、リンクを入力します。音声認識の既定は OpenAI GPT-Transcribe で、OpenAI の API キーが必要です。字幕テキストは既定で Index が翻訳します。**YouTube 字幕** を選ぶと既存の字幕を直接翻訳できます。端末内の Nemotron、Gemini、SRT/VTT の読み込みも選べます。字幕ソース・翻訳モデル・言語が一致するキャッシュを読み込めます。ブラウザの自動化権限と Apple Events からの JavaScript の許可が必要です。[設定と制限](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)をご覧ください。
+Chrome または Safari で YouTube を再生しながら、聞訳で字幕を準備できます。画面下部で **メディア** を選び、Chrome または Safari を選択して **現在の動画を自動検出** をクリックします。選択したブラウザで開いている YouTube 動画を探し、タイトルを表示します。動画のリンクを直接入力することもできます。音声認識の既定は OpenAI GPT-Transcribe で、OpenAI の API キーが必要です。字幕テキストは既定で Index が翻訳します。**YouTube 字幕** を選ぶと既存の字幕を直接翻訳できます。端末内の Nemotron、Gemini、SRT/VTT の読み込みも選べます。字幕ソース・翻訳モデル・言語が一致するキャッシュを読み込めます。ブラウザの自動化権限と Apple Events からの JavaScript の許可が必要です。[設定と制限](./docs/VIDEO-SUBTITLE-PRELOAD.zh-CN.md)をご覧ください。
 
 ## リアルタイム字幕とローカル翻訳
 

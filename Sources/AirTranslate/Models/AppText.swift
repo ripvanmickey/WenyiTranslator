@@ -226,6 +226,7 @@ enum AppText {
     static var paused: String { localized(english: "Paused", korean: "일시정지됨", japanese: "一時停止中", chineseSimplified: "已暂停") }
     static var capture: String { localized(english: "Capture", korean: "캡처", japanese: "キャプチャ", chineseSimplified: "捕获") }
     static var start: String { localized(english: "Start", korean: "시작", japanese: "開始", chineseSimplified: "开始") }
+    static var locateCurrentVideo: String { localized(english: "Locate current video", korean: "현재 동영상 자동 찾기", japanese: "現在の動画を自動検出", chineseSimplified: "自动定位当前视频") }
     static var stop: String { localized(english: "Stop", korean: "중지", japanese: "停止", chineseSimplified: "停止") }
     static var close: String { localized(english: "Close", korean: "닫기", japanese: "閉じる", chineseSimplified: "关闭") }
     static var cancel: String { localized(english: "Cancel", korean: "취소", japanese: "キャンセル", chineseSimplified: "取消") }
