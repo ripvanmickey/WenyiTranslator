@@ -35,6 +35,16 @@ struct ManagedASRRuntimeTests {
         let installed = ManagedASRRuntime.environment(engine: modelID, resourceRoot: resources, modelData: modelData)
         #expect(installed["PYTHONPATH"]?.split(separator: ":").first == Substring(profile.path))
 
+        let library = profile.appendingPathComponent("mlx/lib/mlx.metallib")
+        try manager.removeItem(at: library)
+        try manager.createDirectory(at: library, withIntermediateDirectories: false)
+        #expect(ManagedASRRuntime.transcribeProfile(resourceRoot: resources, modelData: modelData) == nil)
+        try manager.removeItem(at: library)
+        let linkedLibrary = library.deletingLastPathComponent().appendingPathComponent("bundled.metallib")
+        try Data([0]).write(to: linkedLibrary)
+        try manager.createSymbolicLink(at: library, withDestinationURL: linkedLibrary)
+        #expect(ManagedASRRuntime.transcribeProfile(resourceRoot: resources, modelData: modelData)?.path == profile.path)
+
         let streaming = ManagedASRRuntime.environment(engine: "nemotron", resourceRoot: resources, modelData: modelData)
         #expect(streaming["PYTHONPATH"]?.split(separator: ":").first == Substring(runtime.appendingPathComponent("packages/legacy").path))
         try Data("updated runtime dependencies".utf8).write(to: lock)

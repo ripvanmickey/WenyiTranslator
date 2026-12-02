@@ -1,6 +1,6 @@
-# Apple Translation Options and Jev
+# Apple Translation Options
 
-AirTranslate 1.16.0 adds two separate optional controls. Apple translation options use the system translation service. Jev sends text to an external service only when enabled.
+Apple translation uses the system translation service.
 
 ## Apple Translation
 
@@ -11,20 +11,6 @@ These controls require macOS 26.4 or later and apply only to workflows using App
 Under **Keep these terms unchanged**, enter one product name or technical term per line. The list supports up to 100 unique terms, 80 characters per term, and 8,000 characters overall. Overlong terms are excluded. Terms are stored locally in app preferences. This is spelling preservation during translation, not speech-recognition correction.
 
 If Apple changes a registered term, AirTranslate keeps the affected segment in its original language rather than displaying or speaking that invalid translation. Remove the term from the list if full translation is more useful for that segment.
-
-## Experimental Jev Candidate Selection
-
-1. In **Settings > API Keys > TypeSafe · Jev**, save your own TypeSafe API key.
-2. Select Apple transcription with translation output.
-3. In **Settings > General**, enable **Jev candidate selection (experimental)** after reading the data-transfer notice.
-
-The option starts off. Jev selects only from recognition candidates already supplied by Apple. It does not generate a rewritten transcript. Candidates, source and target languages, and up to six recent transcript segments are sent directly to TypeSafe over HTTPS. Context is limited to 1,000 UTF-8 bytes, each candidate to 4,000 UTF-8 bytes, with up to three alternatives alongside the original. Audio is not sent to Jev.
-
-AirTranslate uses a separate device-local Keychain entry. Requests use an ephemeral HTTP session without persistent cookies or a disk response cache, and redirects are rejected. Provider account access, data handling, retention, quotas, and charges remain subject to TypeSafe's terms. AirTranslate does not bundle a key or operate a relay.
-
-Each request can add up to 1.2 seconds of response waiting, in addition to any existing translation queue wait and processing time. Already queued segments may share a request, up to four per batch, without waiting to fill a batch. Missing alternatives, low confidence, abstention, invalid responses, service errors, and timeouts keep the original transcript. Stop capture before changing this setting.
-
-This remains experimental. A configured key does not confirm service access. Broad recognition accuracy, billing, quotas, retention, and general end-to-end latency have not been verified, and accuracy improvement is not guaranteed.
 
 ## Floating-only Workflow
 

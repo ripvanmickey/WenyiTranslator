@@ -121,7 +121,7 @@ private enum SettingsKey {
     static let translatedVoiceVolume = "translatedVoiceVolume"
     static let appleTranslationQuality = "appleTranslationQuality"
     static let appleProtectedTermsText = "appleProtectedTermsText"
-    static let isJevSelectionEnabled = "isJevSelectionEnabled"
+    static let retiredJevSelectionEnabled = "isJevSelectionEnabled"
     static let isTranscriptLintEnabled = "isTranscriptLintEnabled"
     static let isTranscriptPersistenceEnabled = "isTranscriptPersistenceEnabled"
     static let savesTranscriptTimestamps = "savesTranscriptTimestamps"
@@ -162,7 +162,6 @@ private struct TranslationRequest {
     let preservesOrdering: Bool
     let bypassesDebounce: Bool
     let appleIdentity: AppleTranslationRequestIdentity?
-    var jevInput: JevTranscriptSelectionInput? = nil
 }
 
 private struct ActiveTranslationRequest {
@@ -201,7 +200,6 @@ enum LocalRecognitionEngine: String {
     case nemotron
     case nemotronTranscribe
     case qwen
-    case multitalker
 
     var qwenModelID: String {
         self == .qwen ? ManagedASRRuntime.qwenModelID : ""
@@ -211,7 +209,7 @@ enum LocalRecognitionEngine: String {
         switch self {
         case .apple: nil
         case .qwen: ManagedASRRuntime.modelID(qwen: qwenModelID)
-        case .nemotron, .nemotronTranscribe, .multitalker: rawValue
+        case .nemotron, .nemotronTranscribe: rawValue
         }
     }
 }
@@ -244,7 +242,6 @@ struct StartConfiguration: Equatable {
     let maiStreamingDeployment: String
     let usesMetaSpeakerLabels: Bool
     let usesAppleSourceAutoDetection: Bool
-    let usesJevSelection: Bool
     let appleTranslationOptions: AppleTranslationOptions
     let localTranslation: LocalTranslationConfiguration
 
@@ -276,7 +273,6 @@ struct StartConfiguration: Equatable {
         maiStreamingDeployment: String = "",
         usesMetaSpeakerLabels: Bool = true,
         usesAppleSourceAutoDetection: Bool,
-        usesJevSelection: Bool = false,
         appleTranslationOptions: AppleTranslationOptions = .init(),
         localTranslation: LocalTranslationConfiguration = .init()
     ) {
@@ -307,7 +303,6 @@ struct StartConfiguration: Equatable {
         self.maiStreamingDeployment = maiStreamingDeployment
         self.usesMetaSpeakerLabels = usesMetaSpeakerLabels
         self.usesAppleSourceAutoDetection = usesAppleSourceAutoDetection
-        self.usesJevSelection = usesJevSelection
         self.localTranslation = localTranslation
         self.appleTranslationOptions = appleTranslationOptions
     }
@@ -657,11 +652,6 @@ final class TranslationSessionStore {
     var hasCloudflareAPIKey = CloudflareAPIKeyStore.hasAPIKey()
     var hasAzureSpeechAPIKey = false // Integration paused; do not query its credentials on launch.
     var hasOpenRouterAPIKey = OpenRouterAPIKeyStore.hasAPIKey()
-    var hasJevAPIKey = false // Integration paused; do not query its credentials on launch.
-    var jevSelectionStatus = JevCopy.ready
-    @ObservationIgnored private let jevSelector = JevTranscriptSelector()
-    // 이미 큐에 있던 확정 요청의 판단만 다음 번역까지 보관한다. 다른 세션이나 입력에 재사용하지 않는다.
-    @ObservationIgnored private var bufferedJevSelections: [UUID: JevTranscriptSelection] = [:]
     var hasNariAPIKey = false // Integration paused; do not query its credentials on launch.
     var nariTranscriptionModel = NariTranscriptionModel.off {
         didSet {
@@ -1000,7 +990,6 @@ final class TranslationSessionStore {
         guard enabled || PlatformSupport.supportsAppleSpeech else { return }
         if enabled {
             useAppleDefaultMode()
-            isJevSelectionEnabled = false
             speechSynthesisModel = .appleSystem
             isDubbingEnabled = false
         }
@@ -1011,7 +1000,6 @@ final class TranslationSessionStore {
     func useCloudflareTranslation() {
         guard !isRunning, !isStarting else { return }
         useAppleDefaultMode()
-        isJevSelectionEnabled = false
         localTranslation.enabled = true
         localTranslation.managedHyMT3 = nil
         localTranslation.cloudflare = true
@@ -1030,7 +1018,6 @@ final class TranslationSessionStore {
     func enableOnlineIndexTranslation() {
         guard !isRunning, !isStarting else { return }
         useAppleDefaultMode()
-        isJevSelectionEnabled = false
         localTranslation.managedHyMT3 = nil
         localTranslation.onlineIndex = true
     }
@@ -1101,15 +1088,6 @@ final class TranslationSessionStore {
         !isUsingLocalTranslation && !isTranscribeOnlyMode && !openAITranslationModel.isEnabled
             && !geminiTranslationModel.isEnabled && !isUsingQwenTranslation
     }
-    var isJevSelectionEnabled = false {
-        didSet {
-            persistSelectedSettings()
-            jevSelectionStatus = JevCopy.ready
-        }
-    }
-    var isJevSelectionAvailable: Bool {
-        false // Jev is paused; legacy preferences must never activate requests.
-    }
     var processingEngineTitle: String {
         let quality = isUsingAppleTextTranslation && appleTranslationOptions.effectiveQuality == .highQuality
             ? " · " + (isUsingAppleRealtimeFallback ? AppleTranslationCopy.fallbackTitle : AppleTranslationCopy.title(for: .highQuality)) : ""
@@ -1129,9 +1107,8 @@ final class TranslationSessionStore {
                 return "\(recognitionEngineTitle) + \(apple)" + quality
             }
         }
-        return engine.title + (isUsingJevSelection ? " + Jev" : "") + quality
+        return engine.title + quality
     }
-    var isUsingJevSelection: Bool { !isUsingLocalTranslation && isJevSelectionEnabled && isJevSelectionAvailable }
 
     var isTranscriptLintEnabled = false {
         didSet { persistSelectedSettings() }
@@ -1264,7 +1241,6 @@ final class TranslationSessionStore {
         set {
             guard let engine = LocalRecognitionEngine(rawValue: newValue),
                   engine != recognitionEngine,
-                  engine != .multitalker,
                   engine != .apple || PlatformSupport.supportsAppleSpeech else { return }
             recognitionEngine = engine
         }
@@ -1275,10 +1251,6 @@ final class TranslationSessionStore {
         case .nemotron: "Nemotron 3.5 · 0.6B"
         case .nemotronTranscribe: ASRManagedModel.transcribeTitle
         case .qwen: "Qwen3-ASR · 0.6B"
-        case .multitalker:
-            AppText.ui("Multitalker Parakeet · 0.6B（段尾校正）",
-                       "Multitalker Parakeet · 0.6B (Segment-End Correction)",
-                       "Multitalker Parakeet · 0.6B（区間確定時に補正）")
         }
     }
     var audioOnlySystemCapture = false {
@@ -1389,9 +1361,6 @@ final class TranslationSessionStore {
     private var isLargeTranscriptRecognitionCoalescingActive = false
 #if DEBUG
     var usesManualCaptionDeliveryForTesting = false
-    var jevSelectionForTesting: (@MainActor @Sendable (JevTranscriptSelectionInput) async throws -> JevTranscriptSelection)?
-    var jevBatchSelectionForTesting: (@MainActor @Sendable ([JevTranscriptSelectionInput]) async throws -> [JevTranscriptSelection])?
-    var bufferedJevSelectionCountForTesting: Int { bufferedJevSelections.count }
     var translationForTesting: (@MainActor @Sendable (TranslationInvocationForTesting) async throws -> String)?
     var translationEventForTesting: ((String, UUID, [String: Double]) -> Void)?
 
@@ -1751,13 +1720,6 @@ final class TranslationSessionStore {
                     AppText.ui("Nemotron 30B 转写需要独占本地大模型资源。请切换到在线翻译、Apple 翻译或仅转写。",
                                "Nemotron 30B requires exclusive access to local model resources. Choose online translation, Apple Translation, or transcription only.",
                                "Nemotron 30B はローカルの大規模モデル用リソースを専有します。オンライン翻訳、Apple 翻訳、または文字起こしのみを選んでください。"),
-                    recoveryAction: .generalSettings
-                )
-                return
-            }
-            if recognitionEngine == .multitalker && !sourceLanguage.id.lowercased().hasPrefix("en") {
-                presentCaptureStartFailure(
-                    AppText.ui("Multitalker Parakeet 仅支持英语，请切换源语言或识别引擎。", "Multitalker Parakeet supports English only. Change the source language or engine.", "Multitalker Parakeet は英語のみ対応しています。原文の言語またはエンジンを変更してください。"),
                     recoveryAction: .generalSettings
                 )
                 return
@@ -2245,7 +2207,6 @@ final class TranslationSessionStore {
             maiStreamingDeployment: maiStreamingDeployment,
             usesMetaSpeakerLabels: isMetaSpeakerLabelsEnabled,
             usesAppleSourceAutoDetection: isUsingAppleSourceAutoDetection,
-            usesJevSelection: isUsingJevSelection,
             appleTranslationOptions: appleTranslationOptions,
             localTranslation: localTranslation
         )
@@ -2943,20 +2904,6 @@ final class TranslationSessionStore {
         guard !isRunning, !isStarting else { return }
         try GrokAPIKeyStore.deleteAPIKey()
         hasGrokAPIKey = false
-    }
-
-    func saveJevAPIKey(_ key: String) throws {
-        guard !isRunning && !isStarting else { return }
-        try JevAPIKeyStore.saveAPIKey(key)
-        hasJevAPIKey = true
-        jevSelectionStatus = JevCopy.ready
-    }
-
-    func removeJevAPIKey() throws {
-        guard !isRunning && !isStarting else { return }
-        try JevAPIKeyStore.deleteAPIKey()
-        hasJevAPIKey = false
-        jevSelectionStatus = JevCopy.keyRequired
     }
 
     func saveOpenRouterAPIKey(_ key: String) throws {
@@ -3958,7 +3905,7 @@ final class TranslationSessionStore {
         stopCaptioners()
         let engine = configuration.recognitionEngine
         let candidate = NemotronSpeechTranscriber(qwenModel: engine.qwenModelID,
-            multitalker: engine == .multitalker, model: engine == .nemotronTranscribe ? .transcribe : .streaming,
+            model: engine == .nemotronTranscribe ? .transcribe : .streaming,
             speechActivity: configuration.speechActivity)
         if engine == .nemotronTranscribe {
             // The model guard can report a conflict immediately after the ready reply.
@@ -4047,7 +3994,7 @@ final class TranslationSessionStore {
 
             let languages = await appleSpeechLanguages(for: configuration)
             try Task.checkCancellation()
-            try await candidate.start(languages: languages, includesAlternatives: configuration.usesJevSelection && !configuration.isTranscribeOnlyMode)
+            try await candidate.start(languages: languages)
             try validatePipelineStart(generation: generation, configuration: configuration)
 
             stopCaptioners()
@@ -5185,7 +5132,7 @@ final class TranslationSessionStore {
         appleTranslationQuality = defaults.string(forKey: SettingsKey.appleTranslationQuality)
             .flatMap(AppleTranslationQuality.init(rawValue:)) ?? .realtime
         appleProtectedTermsText = String((defaults.string(forKey: SettingsKey.appleProtectedTermsText) ?? "").prefix(8_000))
-        isJevSelectionEnabled = false
+        defaults.removeObject(forKey: SettingsKey.retiredJevSelectionEnabled)
         if defaults.object(forKey: SettingsKey.isTranscriptLintEnabled) != nil {
             isTranscriptLintEnabled = defaults.bool(forKey: SettingsKey.isTranscriptLintEnabled)
         }
@@ -5380,8 +5327,7 @@ final class TranslationSessionStore {
 
     private func restoredRecognitionEngine(from defaults: UserDefaults) -> LocalRecognitionEngine {
         if let saved = defaults.string(forKey: SettingsKey.localRecognitionEngine) {
-            guard let engine = LocalRecognitionEngine(rawValue: saved), engine != .multitalker else { return .nemotron }
-            return engine
+            return LocalRecognitionEngine(rawValue: saved) ?? .nemotron
         }
 
         // Older builds stored independent switches for the selected local recognizer.
@@ -5442,7 +5388,6 @@ final class TranslationSessionStore {
         defaults.set(translatedVoiceVolume, forKey: SettingsKey.translatedVoiceVolume)
         defaults.set(appleTranslationQuality.rawValue, forKey: SettingsKey.appleTranslationQuality)
         defaults.set(appleProtectedTermsText, forKey: SettingsKey.appleProtectedTermsText)
-        defaults.set(isJevSelectionEnabled, forKey: SettingsKey.isJevSelectionEnabled)
         defaults.set(isTranscriptLintEnabled, forKey: SettingsKey.isTranscriptLintEnabled)
         defaults.set(isTranscriptPersistenceEnabled, forKey: SettingsKey.isTranscriptPersistenceEnabled)
         defaults.set(savesTranscriptTimestamps, forKey: SettingsKey.savesTranscriptTimestamps)
@@ -8123,8 +8068,7 @@ final class TranslationSessionStore {
                 preservesOrdering: identity.isFinal ? true : nil,
                 bypassesDebounce: true,
                 force: identity.isFinal,
-                appleIdentity: identity,
-                jevInput: jevSelectionInput(for: line, source: source, target: target, metadata: metadata)
+                appleIdentity: identity
             )
         case .hold(let until):
             scheduleAppleRecognitionTranslationRetry(
@@ -8137,34 +8081,6 @@ final class TranslationSessionStore {
         case .ignoreStale, .unchanged:
             break
         }
-    }
-
-    private func jevSelectionInput(
-        for line: CaptionLine, source: LanguageOption, target: LanguageOption,
-        metadata: AppleSpeechRecognitionMetadata
-    ) -> JevTranscriptSelectionInput? {
-        guard isUsingJevSelection, metadata.isFinal else { return nil }
-        let input = JevTranscriptSelectionInput(
-            original: line.sourceText,
-            alternatives: metadata.matchesSourceText(line.sourceText) ? metadata.alternatives : [],
-            previousContext: lines.reversed().lazy
-                .filter { $0.id != line.id && $0.isFinal && self.sourceLanguageByLineID[$0.id] == source }
-                .prefix(6).reversed().map(\.sourceText).joined(separator: " "),
-            sourceLanguage: source.id, targetLanguage: target.id
-        )
-        guard JevTranscriptSelector.hasAlternativeCandidates(input) else {
-            jevSelectionStatus = JevCopy.status(.noCandidates)
-            return nil
-        }
-        var canSelect = hasJevAPIKey
-#if DEBUG
-        canSelect = canSelect || jevSelectionForTesting != nil || jevBatchSelectionForTesting != nil
-#endif
-        guard canSelect else {
-            jevSelectionStatus = JevCopy.keyRequired
-            return nil
-        }
-        return input
     }
 
     private func scheduleAppleRecognitionTranslationRetry(
@@ -8261,8 +8177,7 @@ final class TranslationSessionStore {
         preservesOrdering: Bool? = nil,
         bypassesDebounce: Bool = false,
         force: Bool = false,
-        appleIdentity: AppleTranslationRequestIdentity? = nil,
-        jevInput: JevTranscriptSelectionInput? = nil
+        appleIdentity: AppleTranslationRequestIdentity? = nil
     ) {
         guard !openAITranslationModel.usesRealtimeAudioTranslation else { return }
         guard !isUsingQwenTranslation, !isUsingGeminiTranslation else { return }
@@ -8285,7 +8200,7 @@ final class TranslationSessionStore {
         contextualCaptionCorrectionTask?.cancel()
         let sourceText = line.sourceText
         let preservesOrdering = preservesOrdering ?? (isUsingMetaScribe || isUsingAzureMAI || isUsingNariSTT || isUsingGrokSTT)
-        if appleIdentity?.isFinal == true, jevInput == nil,
+        if appleIdentity?.isFinal == true,
            let active = activeTranslationRequest,
            active.request.line.id == line.id,
            active.request.sourceText == sourceText,
@@ -8324,8 +8239,7 @@ final class TranslationSessionStore {
             target: target,
             preservesOrdering: preservesOrdering,
             bypassesDebounce: bypassesDebounce,
-            appleIdentity: appleIdentity,
-            jevInput: jevInput
+            appleIdentity: appleIdentity
         )
         if let timing = recognitionTimingByLineID[line.id] {
             request.audioEndUptime = timing.0
@@ -8402,11 +8316,8 @@ final class TranslationSessionStore {
                 }
 
                 translationBurstStartedAt = .distantPast
-                let selectedSourceText = try await selectJevTranscriptIfNeeded(for: request)
-                try Task.checkCancellation()
-                guard acceptsTranslationUpdates(for: request) else { throw CancellationError() }
                 let translationSourceText = try await preparedTranslationSourceText(
-                    selectedSourceText,
+                    request.translationSourceText,
                     language: request.source
                 )
                 try Task.checkCancellation()
@@ -8578,7 +8489,6 @@ final class TranslationSessionStore {
         contextualCaptionCorrectionTask?.cancel()
         punctuatedDisplayByLine.removeAll()
         translationTaskGeneration &+= 1
-        bufferedJevSelections.removeAll()
         if let pending = latestTranslationRequest {
             recordTranslationEvent("translation.cancelled", request: pending)
         }
@@ -8670,75 +8580,6 @@ final class TranslationSessionStore {
         return result
     }
 #endif
-
-    private func selectJevTranscriptIfNeeded(for request: TranslationRequest) async throws -> String {
-        guard let input = request.jevInput else { return request.translationSourceText }
-        let startedAt = ProcessInfo.processInfo.systemUptime
-        let selection: JevTranscriptSelection
-        var batchSize = 0
-        let reused = bufferedJevSelections.removeValue(forKey: request.requestID)
-        if let reused {
-            selection = reused
-        } else {
-            // 전사를 더 모으려고 기다리지 않는다. 현재 요청과 이미 대기 중인 final만 함께 판단한다.
-            let pending = bufferedJevSelections.isEmpty
-                ? Array(orderedTranslationRequests.lazy.filter {
-                    $0.jevInput != nil && $0.appleIdentity?.isFinal == true
-                        && $0.generation == request.generation
-                        && $0.pipelineGeneration == request.pipelineGeneration
-                }.prefix(JevTranscriptSelector.maximumBatchSize - 1))
-                : []
-            let inputs = [input] + pending.compactMap(\.jevInput)
-            batchSize = inputs.count
-            let returned = try await performJevSelections(inputs)
-            try Task.checkCancellation()
-            guard acceptsTranslationUpdates(for: request) else { throw CancellationError() }
-            let results = returned.count == inputs.count ? returned : inputs.map {
-                JevTranscriptSelection(text: $0.original, outcome: .invalidResponse, confidence: nil)
-            }
-            selection = results[0]
-            for (index, queued) in pending.enumerated() where orderedTranslationRequests.contains(where: {
-                $0.requestID == queued.requestID && $0.generation == request.generation
-                    && $0.pipelineGeneration == request.pipelineGeneration
-            }) {
-                bufferedJevSelections[queued.requestID] = results[index + 1]
-            }
-        }
-        try Task.checkCancellation()
-        guard acceptsTranslationUpdates(for: request) else { throw CancellationError() }
-        jevSelectionStatus = JevCopy.status(selection.outcome)
-        recordTranslationEvent("jev.selection", request: request, values: [
-            "duration_ms": max(0, (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000),
-            "selected": selection.outcome == .selected ? 1 : 0,
-            "candidate_count": Double(input.alternatives.count),
-            "confidence": selection.confidence ?? -1,
-            "batch_size": Double(batchSize),
-            "buffered": reused == nil ? 0 : 1
-        ])
-        return selection.text
-    }
-
-    private func performJevSelections(_ inputs: [JevTranscriptSelectionInput]) async throws -> [JevTranscriptSelection] {
-#if DEBUG
-        if let jevBatchSelectionForTesting {
-            return try await jevBatchSelectionForTesting(inputs)
-        }
-        if let jevSelectionForTesting {
-            var results: [JevTranscriptSelection] = []
-            for input in inputs { results.append(try await jevSelectionForTesting(input)) }
-            return results
-        }
-#endif
-        guard hasJevAPIKey else {
-            return inputs.map { JevTranscriptSelection(text: $0.original, outcome: .unavailable, confidence: nil) }
-        }
-        // 다른 앱의 자격증명은 재사용하지 않는다. 키 조회 실패도 전사 원문으로 복귀한다.
-        let key = await Task.detached(priority: .userInitiated) {
-            (try? JevAPIKeyStore.readAPIKey()) ?? ""
-        }.value
-        try Task.checkCancellation()
-        return try await jevSelector.selectBatch(inputs, apiKey: key)
-    }
 
     func preparedTranslationSourceText(
         _ sourceText: String,

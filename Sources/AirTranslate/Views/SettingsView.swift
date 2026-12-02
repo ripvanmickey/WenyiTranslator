@@ -921,29 +921,7 @@ struct SettingsView: View {
         Binding {
             selectedProcessingMode
         } set: { mode in
-            guard !isSessionConfigurationLocked, mode.isAvailable, mode != selectedProcessingMode else { return }
-            switch mode {
-            case .apple:
-                session.useAppleDefaultMode()
-            case .indexOnline:
-                session.enableOnlineIndexTranslation()
-            case .cloudflare:
-                session.useCloudflareTranslation()
-            case .openAI:
-                session.useOpenAIMode()
-            case .gemini:
-                session.usePreferredGeminiMode()
-            case .azure:
-                session.useAzureMAIMode()
-            case .qwen:
-                session.useQwenTranslationMode()
-            case .grok:
-                session.useGrokSTTMode()
-            case .nari:
-                session.useNariSTTMode()
-            case .meta:
-                session.useMetaScribeMode()
-            }
+            mode.select(in: session, requiresAPIKey: false, isMediaActive: videoSubtitles.isConfigurationLocked)
         }
     }
 

@@ -142,6 +142,7 @@ struct AppleSpeechInputAdapterTests {
     }
 
     @Test func stoppedGenerationCannotEnqueueLateConvertedInputOrReportLateFailure() async throws {
+        guard #available(macOS 26.0, *) else { return }
         for fails in [false, true] {
             let transcriber = LiveSpeechTranscriber(authorizationRequester: { false })
             let recorder = SpeechInputFailureRecorder()
@@ -167,6 +168,7 @@ struct AppleSpeechInputAdapterTests {
     }
 
     @Test func transcriberFlushesAdapterBeforeClosingItsInputQueue() async throws {
+        guard #available(macOS 26.0, *) else { return }
         let transcriber = LiveSpeechTranscriber(authorizationRequester: { false })
         let queue: SpeechAnalyzerInputQueue<AnalyzerInput> = transcriber.makeInputQueueForTesting()
         let adapter = TailSpeechInputAdapter()
@@ -249,6 +251,7 @@ private final class SpeechInputFailureRecorder: LiveSpeechTranscriberDelegate, @
     func liveSpeechTranscriber(_ transcriber: LiveSpeechTranscriber, didFail error: Error) { lock.withLock { errors += 1 } }
 }
 
+@available(macOS 26.0, *)
 private final class LateSpeechInputAdapter: SpeechAnalyzerInputAdapting, @unchecked Sendable {
     private let lock = NSLock()
     private let gate: SpeechInputTestGate
@@ -268,6 +271,7 @@ private final class LateSpeechInputAdapter: SpeechAnalyzerInputAdapting, @unchec
     func finish() throws -> [AnalyzerInput] { lock.withLock { finishes += 1 }; return [] }
 }
 
+@available(macOS 26.0, *)
 private final class TailSpeechInputAdapter: SpeechAnalyzerInputAdapting, @unchecked Sendable {
     private let lock = NSLock()
     private var finishes = 0

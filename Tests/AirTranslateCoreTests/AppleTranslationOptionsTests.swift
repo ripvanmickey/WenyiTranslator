@@ -119,6 +119,7 @@ struct AppleTranslationOptionsTests {
     }
 
     @Test func strategyAwareCacheSeparatesQualitiesAndLanguageDirections() {
+        guard #available(macOS 15.0, *) else { return }
         let realtime = cacheKey(.init(), supportsStrategySelection: true)
         let highQuality = cacheKey(.init(quality: .highQuality), supportsStrategySelection: true)
         let reverse = AppleTranslationService.cacheKey(

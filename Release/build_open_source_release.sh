@@ -11,12 +11,6 @@ RELEASE_DIR="$ROOT_DIR/Release"
 BUILD_DIR="$RELEASE_DIR/build"
 PRODUCT_DIR="$RELEASE_DIR/product"
 APP_BUNDLE="$PRODUCT_DIR/$APP_NAME.app"
-APP_CONTENTS="$APP_BUNDLE/Contents"
-APP_MACOS="$APP_CONTENTS/MacOS"
-APP_RESOURCES="$APP_CONTENTS/Resources"
-APP_BINARY="$APP_MACOS/$APP_NAME"
-INFO_PLIST="$APP_CONTENTS/Info.plist"
-ENTITLEMENTS_PATH="$ROOT_DIR/Resources/AirTranslate.entitlements"
 ZIP_PATH="$PRODUCT_DIR/$APP_NAME-$VERSION-$BUILD_NUMBER.zip"
 STABLE_ZIP_PATH="$PRODUCT_DIR/$APP_NAME-$VERSION.zip"
 DMG_STAGING_DIR="$BUILD_DIR/dmg"
@@ -51,12 +45,10 @@ case "$MODE" in
     ;;
 esac
 
-SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
-
 cd "$ROOT_DIR"
 
 rm -rf "$BUILD_DIR" "$APP_BUNDLE"
-mkdir -p "$BUILD_DIR" "$PRODUCT_DIR" "$APP_MACOS" "$APP_RESOURCES"
+mkdir -p "$BUILD_DIR" "$PRODUCT_DIR"
 rm -f \
   "$ZIP_PATH" \
   "$STABLE_ZIP_PATH" \
@@ -65,47 +57,8 @@ rm -f \
   "$VERSIONED_DMG_PATH" \
   "$VERSIONED_DMG_SHA256_PATH"
 
-swift build -c release --build-system native
-BUILD_BINARY="$(swift build -c release --build-system native --show-bin-path)/$APP_NAME"
-
-install -m 755 "$BUILD_BINARY" "$APP_BINARY"
-cp -R "$ROOT_DIR/Resources/ProviderLogos" "$APP_RESOURCES/"
-# 배포 실행 파일의 디버그 심볼을 제거한 뒤 서명한다.
-/usr/bin/strip -S "$APP_BINARY"
-set +e
-/usr/bin/grep -aEq '/(Users|home)/[^[:space:]]+' "$APP_BINARY"
-build_path_status=$?
-set -e
-if [[ "$build_path_status" -eq 0 ]]; then
-  echo "Release executable contains a local build path." >&2
-  exit 1
-elif [[ "$build_path_status" -ne 1 ]]; then
-  echo "Release executable path scan failed." >&2
-  exit 1
-fi
-install -m 644 "$ROOT_DIR/Resources/AppIcon.icns" "$APP_RESOURCES/AppIcon.icns"
-install -m 644 "$ROOT_DIR/LICENSE" "$APP_RESOURCES/LICENSE"
-install -m 644 "$ROOT_DIR/NOTICE" "$APP_RESOURCES/NOTICE"
-
-"$SCRIPT_DIR/write_info_plist.sh" "$INFO_PLIST" release
-
-/usr/bin/plutil -lint "$INFO_PLIST"
-
-CODESIGN_ARGS=(
-  --force
-  --deep
-  --strict
-  --options runtime
-  --entitlements "$ENTITLEMENTS_PATH"
-  --sign "$SIGNING_IDENTITY"
-)
-
-if [[ "$SIGNING_IDENTITY" == "-" ]]; then
-  CODESIGN_ARGS+=(--timestamp=none)
-fi
-
-/usr/bin/codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
-/usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+BUNDLE_ID="$BUNDLE_ID" bash "$SCRIPT_DIR/stage_release_app.sh" \
+  "$APP_BUNDLE" "$PRODUCT_DIR/$APP_NAME-$VERSION-$BUILD_NUMBER"
 
 if [[ "$MODE" == "zip" || "$MODE" == "all" ]]; then
   /usr/bin/ditto -c -k --norsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"

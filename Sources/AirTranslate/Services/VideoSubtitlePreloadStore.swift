@@ -894,6 +894,8 @@ final class VideoSubtitlePreloadStore {
                         guard key?.isEmpty == false else { throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 OpenAI。", "Configure OpenAI in Settings → API Keys first.", "先に「設定 → API キー」で OpenAI を設定してください。")) }
                     }
                     try Task.checkCancellation()
+                    var checkpoint: VideoSubtitleCache.Checkpoint?
+                    if let saved { checkpoint = try await cache.beginPreparation(saved) }
                     if selectedInput.requiresAudioRecognition && (document == nil || document?.audioProgress?.isRecognitionComplete == false) {
                         if let localEngine = selectedInput.audioEngine.managedLocalEngine {
                             try LocalVideoAudioRecognizer.validate(engine: localEngine)
@@ -904,9 +906,9 @@ final class VideoSubtitlePreloadStore {
                             throw VideoPreloadProblem(message: AppText.ui("请先在设置 → API 密钥中配置 Gemini。", "Configure Gemini in Settings → API Keys first.", "先に「設定 → API キー」で Gemini を設定してください。"))
                         }
                         // Finish a cached phrase whose recognition succeeded but translation was interrupted.
-                        if !deferTranslation {
+                        if !deferTranslation, let checkpoint {
                             try await translatePending(source: source, target: target, provider: provider, token: token,
-                                                       retryingSavedCaptions: saved != nil)
+                                                       checkpoint: checkpoint, retryingSavedCaptions: true)
                         }
                         statusText = MediaLocalizedText("正在获取视频音轨…已有字幕可先播放。", "Fetching video audio… Ready captions can already be played.", "動画の音声を取得中…準備済みの字幕は再生できます。")
                         let result = try await VideoMediaTools.shared.audio(for: video, directory: folder)
@@ -920,28 +922,31 @@ final class VideoSubtitlePreloadStore {
                             document = .init(videoID: video.id, title: context.title ?? video.id, sourceLanguage: source.id,
                                 targetLanguage: target.id, provider: providerKey, input: inputKey, cues: [], videoContext: context,
                                 audioProgress: .init(ranges: detection.ranges, usedVoiceDetection: detection.usedVoiceDetection))
-                            if let document { try await cache.save(document) }
+                            if let document { checkpoint = try await cache.beginPreparation(document) }
                         } else if document?.videoContext == nil {
                             document?.videoContext = context
+                            if let document { checkpoint = try await cache.beginPreparation(document) }
                         }
-                        guard let checkpoint = document?.audioProgress else { throw VideoSubtitleError.invalidAudio }
-                        try await audio.transcribe(result.url, language: source, ranges: checkpoint.ranges,
-                                                   from: checkpoint.nextRange, engine: selectedInput.audioEngine, geminiAPIKey: geminiKey,
+                        guard let checkpoint, let audioProgress = document?.audioProgress else { throw VideoSubtitleError.invalidAudio }
+                        try await audio.transcribe(result.url, language: source, ranges: audioProgress.ranges,
+                                                   from: audioProgress.nextRange, engine: selectedInput.audioEngine, geminiAPIKey: geminiKey,
                                                    context: context) { [weak self] cue, done, total in
                             guard let self, self.generation == token else { throw CancellationError() }
                             try Task.checkCancellation()
                             if let cue { self.document?.cues.append(cue) }
                             self.document?.audioProgress?.nextRange = done
-                            self.document?.updatedAt = Date()
+                            let updatedAt = Date()
+                            self.document?.updatedAt = updatedAt
                             // Persist recognition before translating: a failed translation must not resend audio.
-                            if let document = self.document { try await self.cache.save(document) }
+                            try await self.cache.recordRecognition(cue, nextRange: done, updatedAt: updatedAt, checkpoint: checkpoint)
                             self.progress = Double(done) / Double(max(1, total))
                             if deferTranslation {
                                 self.statusText = MediaLocalizedText("正在识别音轨（\(done) / \(total)）。识别结束后开始本地翻译。", "Recognizing audio (\(done) / \(total)). Local translation will follow.", "音声を認識中（\(done) / \(total)）。認識完了後にローカル翻訳を開始します。")
                             } else {
                                 self.statusText = MediaLocalizedText("识别音轨 \(done) / \(total)，正在准备本段译文…", "Audio recognition \(done) / \(total). Translating this phrase…", "音声認識 \(done) / \(total)。この区間を翻訳中…")
                                 if cue != nil, let index = self.document?.cues.indices.last {
-                                    try await self.translateCue(at: index, source: source, target: target, provider: provider, token: token)
+                                    try await self.translateCue(at: index, source: source, target: target, provider: provider,
+                                                                token: token, checkpoint: checkpoint)
                                 }
                                 self.statusText = MediaLocalizedText("正在准备后续字幕（\(done) / \(total)），已有字幕可先播放。", "Preparing remaining captions (\(done) / \(total)). Ready captions can already be played.", "残りの字幕を準備中（\(done) / \(total)）。準備済みの字幕は再生できます。")
                             }
@@ -952,7 +957,7 @@ final class VideoSubtitlePreloadStore {
                         }
                         if deferTranslation {
                             try await translatePending(source: source, target: target, provider: provider, token: token,
-                                                       retryingSavedCaptions: saved != nil)
+                                                       checkpoint: checkpoint, retryingSavedCaptions: saved != nil)
                         }
                         finishedNewPreparation = try await finishCaptionPreparation()
                         return
@@ -980,11 +985,11 @@ final class VideoSubtitlePreloadStore {
                         document = .init(videoID: video.id, title: title, sourceLanguage: source.id,
                             targetLanguage: target.id, provider: providerKey, input: inputKey, cues: Self.group(cues),
                             videoContext: videoContext)
-                        if let document { try await cache.save(document) }
+                        if let document { checkpoint = try await cache.beginPreparation(document) }
                     }
-                    guard document?.cues.isEmpty == false else { throw VideoSubtitleError.noSubtitles }
+                    guard let checkpoint, document?.cues.isEmpty == false else { throw VideoSubtitleError.noSubtitles }
                     try await translatePending(source: source, target: target, provider: provider, token: token,
-                                               retryingSavedCaptions: saved != nil)
+                                               checkpoint: checkpoint, retryingSavedCaptions: saved != nil)
                     finishedNewPreparation = try await finishCaptionPreparation()
                 }
             } catch {
@@ -1196,12 +1201,13 @@ final class VideoSubtitlePreloadStore {
     }
 
     private func translatePending(source: LanguageOption, target: LanguageOption,
-                                  provider: VideoSubtitleTranslator, token: UUID, retryingSavedCaptions: Bool) async throws {
+                                  provider: VideoSubtitleTranslator, token: UUID, checkpoint: VideoSubtitleCache.Checkpoint,
+                                  retryingSavedCaptions: Bool) async throws {
         let total = document?.cues.count ?? 0
         for index in 0..<total {
             statusText = MediaLocalizedText("正在准备译文 \(index + 1) / \(total)，已完成的字幕可先播放。", "Translating \(index + 1) / \(total). Ready captions can already be played.", "翻訳中 \(index + 1) / \(total)。完了した字幕は再生できます。")
             try await translateCue(at: index, source: source, target: target, provider: provider, token: token,
-                                   retryingSavedCaption: retryingSavedCaptions)
+                                   checkpoint: checkpoint, retryingSavedCaption: retryingSavedCaptions)
             if let audio = document?.audioProgress, !audio.isRecognitionComplete {
                 progress = Double(audio.nextRange) / Double(max(1, audio.ranges.count))
             } else {
@@ -1231,7 +1237,8 @@ final class VideoSubtitlePreloadStore {
     }
 
     private func translateCue(at index: Int, source: LanguageOption, target: LanguageOption,
-                              provider: VideoSubtitleTranslator, token: UUID, retryingSavedCaption: Bool = false) async throws {
+                              provider: VideoSubtitleTranslator, token: UUID, checkpoint: VideoSubtitleCache.Checkpoint,
+                              retryingSavedCaption: Bool = false) async throws {
         try Task.checkCancellation()
         guard generation == token else { throw CancellationError() }
         guard let cue = document?.cues[index], cue.translation.isEmpty else { return }
@@ -1250,9 +1257,10 @@ final class VideoSubtitlePreloadStore {
         try Task.checkCancellation()
         guard generation == token else { throw CancellationError() }
         document?.cues[index].translation = translated
-        document?.updatedAt = Date()
+        let updatedAt = Date()
+        document?.updatedAt = updatedAt
         refreshCue()
-        if let document { try await cache.save(document) }
+        try await cache.recordTranslation(translated, at: index, updatedAt: updatedAt, checkpoint: checkpoint)
     }
 
     private func translatedText(_ text: String, source: LanguageOption, target: LanguageOption,

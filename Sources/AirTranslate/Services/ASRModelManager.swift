@@ -36,7 +36,6 @@ struct ASRManagedModel: Identifiable {
                 downloadSize: AppText.ui("约 21.6 GB", "About 21.6 GB", "約 21.6 GB")
             ),
             .init(id: "qwen06", title: "Qwen3-ASR · 0.6B", detail: AppText.ui("适合英语实时字幕。", "Suited to live English captions.", "英語のリアルタイム字幕に適しています。"), downloadSize: AppText.ui("约 1.88 GB", "About 1.88 GB", "約 1.88 GB")),
-            .init(id: "multitalker", title: AppText.ui("Multitalker Parakeet（实验）", "Multitalker Parakeet (Experimental)", "Multitalker Parakeet（実験的）"), detail: AppText.ui("仅英语；实时单路草稿，段尾多人校正，不保证比 Nemotron 更快。", "English only. Shows a live draft and corrects speaker turns at the end of each segment.", "英語のみ対応。暫定字幕を表示し、区間の確定時に話者の区切りを修正します。"), downloadSize: AppText.ui("约 833 MB", "About 833 MB", "約 833 MB"))
         ]
     }
 }
@@ -117,7 +116,7 @@ final class ModelAssetOperation: @unchecked Sendable {
             return complete ? (record["bytes"] as? NSNumber)?.int64Value ?? 0 : nil
         }
         let vadInstalled = installedBytes(for: "vad") != nil
-        for model in ASRManagedModel.all where model.id == "multitalker" || vadInstalled {
+        for model in ASRManagedModel.all where vadInstalled {
             available[model.id] = installedBytes(for: model.id)
         }
         needsTranscribeRuntime = available[ASRManagedModel.transcribeID] != nil

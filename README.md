@@ -89,7 +89,7 @@ cd WenyiTranslator
 swift build -c release
 ```
 
-The main Swift executable builds independently. A complete installer also needs the Python/MLX runtime and ARM64 libraries for multi-speaker recognition.
+The main Swift executable builds independently. A complete installer also needs the Python/MLX runtime.
 
 | Item | Location |
 | --- | --- |
@@ -97,7 +97,6 @@ The main Swift executable builds independently. A complete installer also needs 
 | CPython dependency versions | `requirements-*.txt` in [Resources/ASRRuntime/](./Resources/ASRRuntime/) |
 | macOS 14 MLX wheels and checksums | [macos14-wheels.json](./Resources/ASRRuntime/macos14-wheels.json) |
 | Runtime setup | [bundle_asr_runtime.py](./script/bundle_asr_runtime.py), [prepare_macos14_mlx.py](./script/prepare_macos14_mlx.py) |
-| Multi-speaker native libraries | License information in [Resources/MultitalkerNative/](./Resources/MultitalkerNative/). Provide generic ARM64 libraries targeting macOS 14 for packaging. |
 | DMG packaging, component checks, and local signing | [build_local_dmg.sh](./script/build_local_dmg.sh) |
 
 On a fresh development Mac, prepare the runtime and libraries manually before packaging. The packaging script also needs working disk image services.

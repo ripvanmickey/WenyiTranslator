@@ -160,7 +160,6 @@ struct APIKeySettingsView: View {
     private var activeProvider: CredentialProvider? {
         if session.isUsingLocalTranslation && session.localTranslation.usesCloudflare { return .cloudflare }
         if session.localTranslation.usesOnlineIndex { return .indexOnline }
-        if session.isUsingJevSelection { return .jev }
         if session.isUsingQwenTranslation { return .qwen }
         if session.isUsingGrokSTT { return .grok }
         if session.isUsingNariSTT { return .nari }
@@ -179,7 +178,6 @@ struct APIKeySettingsView: View {
         case .meta: session.hasMetaAPIKey
         case .cloudflare: session.hasCloudflareAPIKey
         case .azure: session.hasAzureSpeechAPIKey
-        case .jev: session.hasJevAPIKey
         case .openRouter: session.hasOpenRouterAPIKey
         case .nari: session.hasNariAPIKey
         case .qwen: session.hasQwenAPIKey
@@ -196,7 +194,6 @@ struct APIKeySettingsView: View {
         case .cloudflare: session.localTranslation.cloudflareConfiguration.modelID
         case .meta: MetaTranscriptionModel.museVoiceTranscribe.title
         case .azure: session.azureTranscriptionModel.title
-        case .jev: "jev-latest"
         case .openRouter: "MAI-Voice-2.1 · Flash"
         case .nari: "Qwen3-ASR"
         case .qwen: selectedQwenModel.rawValue
@@ -214,7 +211,6 @@ struct APIKeySettingsView: View {
         case .meta: AppText.metaScribeDetail + "\n" + CloudflareCopy.notTested
         case .cloudflare: CloudflareCopy.detail + "\n" + CloudflareCopy.quota
         case .azure: AzureMAICopy.detail(for: session.azureTranscriptionModel)
-        case .jev: JevCopy.detail
         case .openRouter: MAIVoiceCopy.detail
         case .nari: NariCopy.detail + "\n\n" + NariCopy.modelDetail
         case .qwen: QwenCopy.detail(for: selectedQwenModel) + "\n\n" + QwenCopy.price(for: selectedQwenModel)
@@ -234,7 +230,6 @@ struct APIKeySettingsView: View {
         case .cloudflare: try CloudflareAPIKeyStore.readAPIKey(retryAfterFailure: true)
         case .meta: try MetaAPIKeyStore.readAPIKey()
         case .azure: try AzureSpeechAPIKeyStore.readAPIKey()
-        case .jev: try JevAPIKeyStore.readAPIKey()
         case .openRouter: try OpenRouterAPIKeyStore.readAPIKey()
         case .nari: try NariAPIKeyStore.readAPIKey()
         case .qwen: try QwenAPIKeyStore.readAPIKey()
@@ -251,7 +246,6 @@ struct APIKeySettingsView: View {
         case .cloudflare: try session.saveCloudflareAPIKey(key)
         case .meta: try session.saveMetaAPIKey(key)
         case .azure: try session.saveAzureSpeechAPIKey(key)
-        case .jev: try session.saveJevAPIKey(key)
         case .openRouter: try session.saveOpenRouterAPIKey(key)
         case .nari: try session.saveNariAPIKey(key)
         case .qwen: try session.saveQwenAPIKey(key)
@@ -268,7 +262,6 @@ struct APIKeySettingsView: View {
         case .cloudflare: try session.removeCloudflareAPIKey()
         case .meta: try session.removeMetaAPIKey()
         case .azure: try session.removeAzureSpeechAPIKey()
-        case .jev: try session.removeJevAPIKey()
         case .openRouter: try session.removeOpenRouterAPIKey()
         case .nari: try session.removeNariAPIKey()
         case .qwen: try session.removeQwenAPIKey()
@@ -278,7 +271,7 @@ struct APIKeySettingsView: View {
 }
 
 enum CredentialProvider: String, CaseIterable, Identifiable {
-    case openAI, gemini, cloudflare, meta, azure, nari, grok, qwen, openRouter, jev, indexOnline
+    case openAI, gemini, cloudflare, meta, azure, nari, grok, qwen, openRouter, indexOnline
     // Retain legacy identifiers for compatibility, without configuration entries.
     static let selectableCases: [Self] = [.openAI, .gemini, .cloudflare, .meta, .grok, .qwen, .indexOnline]
     var isAvailable: Bool { Self.selectableCases.contains(self) }
@@ -291,7 +284,6 @@ enum CredentialProvider: String, CaseIterable, Identifiable {
         case .cloudflare: CloudflareCopy.title
         case .meta: "Meta"
         case .azure: "Azure / Microsoft Foundry"
-        case .jev: "TypeSafe · Jev"
         case .openRouter: "OpenRouter"
         case .nari: "Nari"
         case .qwen: QwenCopy.provider
@@ -306,7 +298,6 @@ enum CredentialProvider: String, CaseIterable, Identifiable {
         case .cloudflare: "cloud"
         case .meta: "person.2.wave.2"
         case .azure: "cloud"
-        case .jev: "text.badge.checkmark"
         case .openRouter: "speaker.wave.2"
         case .nari: "waveform.badge.mic"
         case .qwen: "globe"
@@ -321,7 +312,6 @@ enum CredentialProvider: String, CaseIterable, Identifiable {
         case .cloudflare: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai"
         case .meta: "https://dev.meta.ai"
         case .azure: "https://ai.azure.com"
-        case .jev: "https://typesafe.ai"
         case .openRouter: "https://openrouter.ai/settings/keys"
         case .nari: "https://app.narilabs.com/keys"
         case .qwen: "https://modelstudio.console.alibabacloud.com"

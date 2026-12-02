@@ -44,22 +44,6 @@ struct AppleSpeechFinalizationTests {
         #expect(builder.trackedSegmentCount == 1)
     }
 
-    @Test func watermarkFinalPreservesLatestCandidatesWithoutLeakingToNextSegment() throws {
-        var builder = AppleSpeechRecognitionMetadataBuilder()
-        _ = builder.metadata(sourceText: "cash", alternatives: ["cache"], language: .english, isFinal: false,
-                             audioRange: range(start: 0, end: 1), emittedAt: now)
-        _ = builder.metadata(sourceText: "cash size", alternatives: ["cache size"], language: .english, isFinal: false,
-                             audioRange: range(start: 0, end: 1), emittedAt: now)
-        let finalized = builder.finalizedPreviousResult(before: range(start: 1, end: 2), finalizedThrough: time(1), language: .english, emittedAt: now)
-        let final = try #require(finalized)
-        #expect(final.metadata.alternatives == ["cache size"])
-        #expect(final.metadata.matchesSourceText("cash size"))
-        #expect(!final.metadata.matchesSourceText("cache size"))
-        let next = builder.metadata(sourceText: "next", language: .english, isFinal: false,
-                                    audioRange: range(start: 1, end: 2), emittedAt: now)
-        #expect(next.alternatives.isEmpty)
-    }
-
     @Test func anExplicitFinalIsNotEmittedAgainAtTheNextBoundary() {
         var builder = AppleSpeechRecognitionMetadataBuilder()
         let first = builder.metadata(

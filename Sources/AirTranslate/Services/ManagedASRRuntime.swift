@@ -32,8 +32,10 @@ enum ManagedASRRuntime {
             let marker = profile.appendingPathComponent(".requirements")
             return (try? profile.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
                 && (try? Data(contentsOf: marker)) == requirements
-                && FileManager.default.fileExists(atPath: profile.appendingPathComponent("mlx/lib/mlx.metallib").path)
-                && FileManager.default.fileExists(atPath: profile.appendingPathComponent("mlx_audio/stt/__init__.py").path)
+                && ["mlx/lib/mlx.metallib", "mlx_audio/stt/__init__.py"].allSatisfy { path in
+                    let file = profile.appendingPathComponent(path).resolvingSymlinksInPath()
+                    return (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                }
         }
     }
 
@@ -65,7 +67,7 @@ enum ManagedASRRuntime {
         qwen == qwenModelID ? "qwen06" : "nemotron"
     }
     static func validate(_ id: String, resourceRoot: URL? = nil, modelData: URL? = nil) throws {
-        guard ["nemotron", "qwen06", "multitalker", ManagedNemotronModel.transcribe.modelID].contains(id) else {
+        guard ["nemotron", "qwen06", ManagedNemotronModel.transcribe.modelID].contains(id) else {
             throw LocalSpeechRecognitionError(message: "不支持的本地识别模型。")
         }
         let runtime = (resourceRoot ?? resources).appendingPathComponent("ASRRuntime")
@@ -73,11 +75,10 @@ enum ManagedASRRuntime {
         guard FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.12").path) else {
             throw LocalSpeechRecognitionError(message: "应用缺少内置识别组件，请重新安装完整版本。")
         }
-        let ids = id == "multitalker" ? [id] : [id, "vad"]
-        for key in ids {
+        for key in [id, "vad"] {
             let base = data.appendingPathComponent("models/" + key)
             guard FileManager.default.fileExists(atPath: base.appendingPathComponent("ready.json").path),
-                  FileManager.default.fileExists(atPath: base.appendingPathComponent(key == "multitalker" ? "files/multitalker-parakeet-streaming-0.6b-v1-Q8_0.gguf" : "files/config.json").path) else {
+                  FileManager.default.fileExists(atPath: base.appendingPathComponent("files/config.json").path) else {
                 throw LocalSpeechRecognitionError(message: "请先在语音识别设置的模型管理中下载或导入所选模型。")
             }
         }

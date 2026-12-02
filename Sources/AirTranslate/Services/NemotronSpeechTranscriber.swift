@@ -84,17 +84,15 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
     private var deliveryTask: Task<Void, Never>?
     private let resources: URL
     private let modelData: URL
-    private let multitalker: Bool
     private let model: ManagedNemotronModel
     private let speechActivity: SpeechActivitySettings
     private let qwenModel: String
     private var retiringTranscribeWorker: Process?
-    init(resources: URL? = nil, qwenModel: String = "", multitalker: Bool = false,
+    init(resources: URL? = nil, qwenModel: String = "",
          model: ManagedNemotronModel = .streaming, modelData: URL? = nil,
          speechActivity: SpeechActivitySettings = .balanced) {
         self.modelData = modelData ?? ManagedASRRuntime.data
         self.model = model
-        self.multitalker = multitalker
         self.resources = resources ?? Bundle.main.resourceURL ?? Bundle.main.bundleURL
         self.qwenModel = qwenModel
         self.speechActivity = speechActivity
@@ -104,15 +102,13 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
     static var defaultRuntimeFolder: String { "" }
     // Legacy folder arguments remain only for loading older preferences; production always uses managed data.
     static func validate(folder: String) throws { try ManagedASRRuntime.validate("nemotron") }
-    static func multitalkerFolder(nemotronFolder: String) -> URL { ManagedASRRuntime.data }
-    static func validateMultitalker(folder: String) throws { try ManagedASRRuntime.validate("multitalker") }
     func start(folder: String, language: LanguageOption, update: @escaping Update,
                recovery: (@Sendable () -> Void)?, failure: @escaping Failure) async throws {
         stop()
         guard qwenModel.isEmpty || qwenModel == ManagedASRRuntime.qwenModelID else {
             throw LocalSpeechRecognitionError(message: "不支持的 Qwen 识别模型。")
         }
-        let modelID = multitalker ? "multitalker" : qwenModel.isEmpty ? model.modelID : ManagedASRRuntime.modelID(qwen: qwenModel)
+        let modelID = qwenModel.isEmpty ? model.modelID : ManagedASRRuntime.modelID(qwen: qwenModel)
         try ManagedASRRuntime.validate(modelID, resourceRoot: resources, modelData: modelData)
         if let worker = lock.withLock({ retiringTranscribeWorker }) {
             let deadline = ContinuousClock.now + .seconds(5)
@@ -125,7 +121,7 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
             }
         }
         try Task.checkCancellation()
-        let script = resources.appendingPathComponent(multitalker ? "MultitalkerBridge.py" : "NemotronBridge.py")
+        let script = resources.appendingPathComponent("NemotronBridge.py")
         guard FileManager.default.fileExists(atPath: script.path) else {
             throw LocalSpeechRecognitionError(message: "应用缺少 Nemotron 桥接组件，请重新解压安装。")
         }
@@ -135,7 +131,7 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
         child.arguments = ["-u", script.path, "--runtime", root.path, "--language", language.id]
         if !qwenModel.isEmpty { child.arguments! += ["--qwen-model", qwenModel] }
         if model == .transcribe { child.arguments! += ["--engine", modelID] }
-        if !multitalker { child.arguments! += speechActivity.bridgeArguments }
+        child.arguments! += speechActivity.bridgeArguments
         child.environment = ManagedASRRuntime.environment(engine: qwenModel.isEmpty ? model.modelID : "qwen", resourceRoot: resources, modelData: root)
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         let token = UUID()
@@ -339,7 +335,7 @@ final class NemotronSpeechTranscriber: LocalSpeechTranscriber, @unchecked Sendab
     }
     func diagnosticsSummary() -> String {
         lock.withLock {
-            let title = multitalker ? "Multitalker Parakeet · 实时草稿＋段尾多人校正" : (qwenModel.isEmpty ? "Nemotron 3.5" : "Qwen3-ASR")
+            let title = qwenModel.isEmpty ? "Nemotron 3.5" : "Qwen3-ASR"
             let mode = model == .transcribe ? "Nemotron 3.5 Transcribe · 30B 本地分段识别" : title + " 本地流式识别"
             return String(format: mode + "\n已接收 %.2f 秒 · 已处理至 %.2f 秒 · 写入队列 %.2f 秒\n累计识别计算 %.2f 秒 · 字幕更新 %d 次\n音频队列恢复 %d 次 · 跳过 %.2f 秒\n识别时序按输入块末端估算，不包含准确的词级声学对齐。", Double(frames)/16000, Double(processedFrame)/16000, Double(pendingFrames)/16000, computeSeconds, textCount, resets, Double(skippedFrames)/16000)
         }

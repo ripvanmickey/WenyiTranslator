@@ -282,6 +282,17 @@ struct ProcessingModePickerTests {
         }
     }
 
+    @Test func generalSettingsPermitSelectionWithoutAKeyAndRespectMediaLock() throws {
+        try withSession { session in
+            #expect(!ProcessingEngine.gemini.select(in: session))
+            #expect(!ProcessingEngine.gemini.select(in: session, requiresAPIKey: false, isMediaActive: true))
+            #expect(ProcessingEngine.current(for: session) == .apple)
+            #expect(ProcessingEngine.gemini.select(in: session, requiresAPIKey: false))
+            #expect(ProcessingEngine.current(for: session) == .gemini)
+            #expect(!session.hasGeminiAPIKey)
+        }
+    }
+
     @Test func onlineIndexSwitchesIndependentlyOfLocalTranslation() throws {
         try withSession { session in
             var config = session.localTranslation

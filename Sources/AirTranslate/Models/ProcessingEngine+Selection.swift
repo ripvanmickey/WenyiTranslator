@@ -38,15 +38,27 @@ extension ProcessingEngine {
     }
 
     @MainActor
-    func canSelect(in session: TranslationSessionStore) -> Bool {
-        isAvailable && hasRequiredKey(in: session)
-            && !SidebarSessionConfigurationAccess.isLocked(isRunning: session.isRunning, isStarting: session.isStarting)
+    func canSelect(
+        in session: TranslationSessionStore,
+        requiresAPIKey: Bool = true,
+        isMediaActive: Bool = false
+    ) -> Bool {
+        isAvailable && (!requiresAPIKey || hasRequiredKey(in: session))
+            && !SidebarSessionConfigurationAccess.isLocked(
+                isRunning: session.isRunning,
+                isStarting: session.isStarting,
+                isMediaActive: isMediaActive
+            )
     }
 
     @MainActor
     @discardableResult
-    func select(in session: TranslationSessionStore) -> Bool {
-        guard canSelect(in: session) else { return false }
+    func select(
+        in session: TranslationSessionStore,
+        requiresAPIKey: Bool = true,
+        isMediaActive: Bool = false
+    ) -> Bool {
+        guard canSelect(in: session, requiresAPIKey: requiresAPIKey, isMediaActive: isMediaActive) else { return false }
         // 같은 모드를 다시 누르면 전사/번역 등 기존 세부 설정을 그대로 유지한다.
         guard self != Self.current(for: session) else { return true }
         switch self {

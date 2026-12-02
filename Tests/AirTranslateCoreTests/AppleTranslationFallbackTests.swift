@@ -58,6 +58,7 @@ struct AppleTranslationFallbackTests {
     }
 
     @Test func frameworkCancelledSessionNeverInvokesFallback() async {
+        guard #available(macOS 26.0, *) else { return }
         let calls = Calls()
         let service = AppleTranslationService { _, options in
             await calls.record(options)

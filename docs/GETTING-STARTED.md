@@ -46,11 +46,11 @@ When troubleshooting permissions, check which app copy is running. Older or diff
 
 Provider keys are managed in **Settings > API Keys**. A configured key means AirTranslate has local provider settings; it does not prove provider account authorization until a session starts.
 
-## Apple Translation and Jev (1.16.0+)
+## Apple Translation
 
 Settings > General > Apple translation offers Realtime (default), Quality first, and protected terms on macOS 26.4+. Failed quality-first requests return to realtime for that language pair until restart. If a protected term is changed, its segment stays in the original language.
 
-Experimental Jev candidate selection is separate and starts off. Add your own TypeSafe key in API Keys, then enable Jev in General only if you agree to send final recognition candidates and recent transcript context to TypeSafe. API usage and up to 1.2 seconds of response waiting per request are added. Uncertain or failed selections keep the original. See [configuration and data handling](apple-translation-options.md).
+See [Apple translation options](apple-translation-options.md) for setup details.
 
 ## Download Local Language Assets
 

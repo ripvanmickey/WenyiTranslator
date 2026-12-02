@@ -4,6 +4,59 @@ import AirTranslateCore
 @testable import AirTranslate
 
 struct VideoSubtitleCacheTests {
+    @Test func incrementalPreparationRecoversAfterAStoppedWriteAndKeepsOldSnapshotsReadable() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VideoSubtitleCache(root: folder)
+        let original = VideoSubtitleDocument(videoID: "PMGSdzyRZUw", title: "Test video",
+            sourceLanguage: "ja-JP", targetLanguage: "zh-CN", provider: "openAI", input: "nemotron", cues: [],
+            audioProgress: .init(ranges: [.init(start: 0, end: 1), .init(start: 1, end: 2), .init(start: 2, end: 3)]))
+        let checkpoint = try await cache.beginPreparation(original)
+        let snapshot = try #require(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        let base = try Data(contentsOf: snapshot)
+        #expect(try JSONDecoder().decode(VideoSubtitleDocument.self, from: base).cues.isEmpty)
+
+        var first = VideoSubtitleCue(id: 0, start: 0, end: 1, source: "最初の区間")
+        let firstTime = Date(timeIntervalSince1970: 100)
+        try await cache.recordRecognition(first, nextRange: 1, updatedAt: firstTime, checkpoint: checkpoint)
+        // A failed translation after recognition resumes from the next audio range.
+        let reopened = VideoSubtitleCache(root: folder)
+        let recognized = try #require(try await reopened.load(videoID: original.videoID, source: original.sourceLanguage,
+            target: original.targetLanguage, provider: original.provider, input: original.input))
+        #expect(recognized.cues == [first])
+        #expect(recognized.audioProgress?.nextRange == 1)
+
+        first.translation = "第一段"
+        try await cache.recordTranslation(first.translation, at: 0, updatedAt: firstTime, checkpoint: checkpoint)
+        let updates = snapshot.deletingPathExtension().appendingPathExtension("updates")
+        let handle = try FileHandle(forWritingTo: updates)
+        _ = try handle.seekToEnd()
+        try handle.write(contentsOf: Data("\n{\"revision\":".utf8))
+        try handle.close()
+        let lastTime = Date(timeIntervalSince1970: 300)
+        try await cache.recordRecognition(nil, nextRange: 2, updatedAt: lastTime, checkpoint: checkpoint)
+        #expect(try Data(contentsOf: snapshot) == base)
+        let history = try await reopened.history()
+        let entry = try #require(history.first)
+        let restored = try #require(try await reopened.load(entry))
+        #expect(restored.cues == [first])
+        #expect(restored.audioProgress?.nextRange == 2)
+        #expect(restored.updatedAt == lastTime)
+
+        let staleWrites = try Data(contentsOf: updates)
+        var compacted = restored
+        compacted.cues[0].translation = "最终译文"
+        try await cache.save(compacted)
+        #expect(!FileManager.default.fileExists(atPath: updates.path))
+        try staleWrites.write(to: updates)
+        let final = try #require(try await reopened.load(entry))
+        #expect(final.cues == compacted.cues)
+        #expect(final.audioProgress?.nextRange == 2)
+        let removed = try await reopened.remove(.video(original.videoID))
+        #expect(removed.removed == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     @Test func restoresOnlyAffectedIndexTranslationsAsPendingFromLegacyCache() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }

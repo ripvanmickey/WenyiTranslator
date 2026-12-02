@@ -6,7 +6,7 @@ import signal
 from tempfile import TemporaryDirectory
 from pathlib import Path
 CATALOG=json.loads(Path(__file__).with_name('ASRModelCatalog.json').read_text())
-PUBLIC=('nemotron','nemotronTranscribe','qwen06','multitalker')
+PUBLIC=('nemotron','nemotronTranscribe','qwen06')
 TRANSCRIBE = 'nemotronTranscribe'
 TRANSCRIBE_FILES = ('mlx/lib/mlx.metallib', 'mlx_audio/stt/__init__.py')
 OUTPUT_LOCK=threading.Lock()
@@ -71,12 +71,8 @@ def verify_artifacts(model_files, artifacts):
 def complete(root,key,origin):
  dest=folder(root,key);files=dest/'files';entries=[]
  artifacts=CATALOG[key].get('artifacts')
- if key=='multitalker':
-  weight=files/CATALOG[key]['filename']
-  if not weight.is_file() or checksum(weight)!=CATALOG[key]['sha256']:raise ValueError('多人模型校验失败')
- else:
-  if not (files/'config.json').is_file():raise ValueError('模型缺少配置文件')
-  if not any(files.rglob('*.safetensors')):raise ValueError('模型缺少权重文件')
+ if not (files/'config.json').is_file():raise ValueError('模型缺少配置文件')
+ if not any(files.rglob('*.safetensors')):raise ValueError('模型缺少权重文件')
  candidates=artifact_paths(files,artifacts).values() if artifacts else sorted(files.rglob('*'))
  for file in candidates:
   if not file.is_file() or '.cache' in file.relative_to(files).parts:continue
@@ -105,13 +101,12 @@ def download(root,key):
    verify_artifacts(files,artifacts)
   return complete(root,key,'download')
  metadata=HfApi().model_info(spec['repo'],revision=spec['revision'],files_metadata=True)
- files=Path(snapshot_download(spec['repo'],revision=spec['revision'],local_dir=str(dest/'files'),tqdm_class=Progress,max_workers=3,allow_patterns=[spec['filename'],'README.md','LICENSE*'] if 'filename' in spec else None))
+ files=Path(snapshot_download(spec['repo'],revision=spec['revision'],local_dir=str(dest/'files'),tqdm_class=Progress,max_workers=3))
  # Verify large-file checksums against metadata for the pinned revision, not a mutable latest tag.
  for entry in metadata.siblings or []:
   lfs=getattr(entry,'lfs',None);sha=getattr(lfs,'sha256',None) if lfs else None
   if not sha and isinstance(lfs,dict):sha=lfs.get('sha256')
   if sha:
-   if 'filename' in spec and entry.rfilename!=spec['filename']:continue
    path=files/entry.rfilename
    if not path.resolve().is_relative_to(files.resolve()):raise ValueError('下载文件路径无效')
    emit(type='progress',message='正在校验 '+path.name,completed=0,total=0)
@@ -145,8 +140,6 @@ def import_old(root,key,old):
   verify_artifacts(dest,artifacts)
   return complete(root,key,'import')
  from huggingface_hub import snapshot_download
- if key=='multitalker':
-  source=old.parent/'MultitalkerTrial/.runtime/models'/spec['filename'];dest=folder(root,key)/'files';dest.mkdir(parents=True,exist_ok=True);copy_model_file(source,dest/spec['filename']);return complete(root,key,'import')
  source=Path(snapshot_download(spec['repo'],revision=spec['revision'],cache_dir=str(old/'.runtime/models/hub'),local_files_only=True))
  dest=folder(root,key)/'files';dest.mkdir(parents=True,exist_ok=True)
  for file in source.rglob('*'):
@@ -230,7 +223,7 @@ def main():
   if a.model==TRANSCRIBE:manage_transcribe_runtime(root,delete=True)
  else:
   if a.model==TRANSCRIBE:manage_transcribe_runtime(root)
-  for key in ([a.model,'vad'] if a.model != 'multitalker' else [a.model]):
+  for key in (a.model,'vad'):
    if state(root,key):
     if a.action=='download' and (artifacts:=CATALOG[key].get('artifacts')):
      dest=folder(root,key)

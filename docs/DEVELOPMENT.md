@@ -55,7 +55,9 @@ Wenyi serializes local text model requests. At the end of a job or before a mode
 
 When 30B is used for media recognition with local translation, translation starts after the recognition worker exits. Advanced review uses the 0.6B worker for local audio verification when its review or retranslation also uses a local text model. The 30B guard checks for external inference processes and pauses its own worker if it detects a conflict.
 
-`script/build_local_dmg.sh` bundles CPython, pip and the pinned Transcribe requirements. When a user downloads or imports the 30B model, Wenyi installs the separate Transcribe profile from official PyPI wheels in the user's application support folder. Model weights are also managed in that folder.
+The local DMG builder and the ZIP/DMG builder under `Release/` share `script/stage_release_app.sh`. Set `WENYI_ASR_RUNTIME_SOURCE` to a prepared Python 3.12 runtime directory with the legacy and Qwen profiles, or place it in `Resources/ASRRuntime`. CI verifies the checksum of the 1320 DMG before reusing its runtime, then builds and checks the same distribution DMG as the local release command. When the pinned legacy or Qwen runtime changes, update the CI runtime source and checksum together.
+
+The release bundle includes CPython, pip and the pinned Transcribe requirements. When a user downloads or imports the 30B model, Wenyi installs the separate Transcribe profile from official PyPI wheels in the user's application support folder. Model weights are also managed in that folder.
 
 ## Version Metadata
 

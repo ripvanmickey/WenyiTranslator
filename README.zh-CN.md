@@ -89,7 +89,7 @@ cd WenyiTranslator
 swift build -c release
 ```
 
-Swift 主程序可独立编译。完整安装包还需要准备 Python/MLX 运行环境及多人识别的 ARM64 动态库。相关版本和构建脚本如下。
+Swift 主程序可独立编译。完整安装包还需要准备 Python/MLX 运行环境。相关版本和构建脚本如下。
 
 | 内容 | 位置 |
 | --- | --- |
@@ -97,7 +97,6 @@ Swift 主程序可独立编译。完整安装包还需要准备 Python/MLX 运�
 | CPython 依赖版本 | [Resources/ASRRuntime/](./Resources/ASRRuntime/) 中的 `requirements-*.txt` |
 | macOS 14 MLX wheel 来源和校验和 | [macos14-wheels.json](./Resources/ASRRuntime/macos14-wheels.json) |
 | 运行环境准备 | [bundle_asr_runtime.py](./script/bundle_asr_runtime.py)、[prepare_macos14_mlx.py](./script/prepare_macos14_mlx.py) |
-| 多人识别原生库 | [Resources/MultitalkerNative/](./Resources/MultitalkerNative/) 中的许可说明，打包前需提供以 macOS 14 为目标的通用 ARM64 库 |
 | DMG 打包、组件检查和本地签名 | [build_local_dmg.sh](./script/build_local_dmg.sh) |
 
 完整打包流程需要上述运行组件和可用的磁盘镜像服务。全新开发机仍需手动准备这些组件。

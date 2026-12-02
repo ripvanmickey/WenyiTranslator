@@ -311,6 +311,7 @@ struct PipelineLifecycleTests {
 
     @Test
     func cancelledAppleSpeechPermissionCallbackCleansUpLocallyAndKeepsNewerRequestPending() async {
+        guard #available(macOS 26.0, *) else { return }
         let firstAuthorization = SuspendedSpeechAuthorization()
         let secondAuthorization = SuspendedSpeechAuthorization()
         let firstTranscriber = LiveSpeechTranscriber(
@@ -365,6 +366,7 @@ struct PipelineLifecycleTests {
 
     @Test
     func stopInvalidatesPermissionSuspendedAppleSpeechStartWithoutTaskCancellation() async {
+        guard #available(macOS 26.0, *) else { return }
         let authorization = SuspendedSpeechAuthorization()
         let transcriber = LiveSpeechTranscriber(
             authorizationRequester: { await authorization.requestAuthorization() }
@@ -392,6 +394,7 @@ struct PipelineLifecycleTests {
 
     @Test
     func stopThenRestartWaitsForSerializedSpeechAssetCleanup() async {
+        guard #available(macOS 26.0, *) else { return }
         let cleanup = SuspendedSpeechCleanup()
         let authorization = SpeechAuthorizationRecorder()
         let transcriber = LiveSpeechTranscriber(
@@ -429,6 +432,7 @@ struct PipelineLifecycleTests {
 
     @Test
     func lifecycleCancellationRunsAfterStateLockIsReleased() async {
+        guard #available(macOS 26.0, *) else { return }
         let probe = SpeechStateLockProbe()
         let transcriber = LiveSpeechTranscriber()
         transcriber.installAnalyzeTaskCancellationLockProbeForTesting {
@@ -446,6 +450,7 @@ struct PipelineLifecycleTests {
 
     @Test
     func stopBeforeProducerOwnershipDoesNotCreateOrphanOrDoubleCleanAssets() async throws {
+        guard #available(macOS 26.0, *) else { return }
         let recorder = SpeechLifecycleOwnershipRecorder()
         let coordinator = SpeechAssetReservationCoordinator(
             reserveLocale: { _ in
@@ -498,6 +503,7 @@ struct PipelineLifecycleTests {
 
     @Test
     func stopAfterProducerOwnershipCancelsBeforeStartGateAndCleansOnce() async throws {
+        guard #available(macOS 26.0, *) else { return }
         let recorder = SpeechLifecycleOwnershipRecorder()
         let suspendedGate = SuspendedProducerStartGate()
         let coordinator = SpeechAssetReservationCoordinator(
@@ -566,6 +572,7 @@ struct PipelineLifecycleTests {
 
     @Test
     func staleInFlightReserveReleasesBeforeNewOwnerAndCannotReleaseItLater() async throws {
+        guard #available(macOS 26.0, *) else { return }
         let inventory = SuspendedAssetInventory()
         let coordinator = SpeechAssetReservationCoordinator(
             reserveLocale: { try await inventory.reserve($0) },

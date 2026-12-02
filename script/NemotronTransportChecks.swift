@@ -1,6 +1,10 @@
 import Foundation
 import AVFoundation
 struct LanguageOption: Sendable { let id: String }
+// Use deterministic local messages without linking the application UI in this transport check.
+enum AppText {
+    static func ui(_ chinese: String, _: String, _: String) -> String { chinese }
+}
 final class Recorder: @unchecked Sendable {
  let lock=NSLock(); var ids:[String]=[];var finals:[Bool]=[];var failures=0
  func add(_ metadata:AppleSpeechRecognitionMetadata){lock.withLock{ids.append(metadata.segmentID);finals.append(metadata.isFinal)}}
@@ -124,13 +128,13 @@ for line in sys.stdin:
   for _ in 0..<100 {if qrec.count>=2{break};try await Task.sleep(for:.milliseconds(20))}
   precondition(qrec.count==2 && qwen.diagnosticsSummary().contains("Qwen3-ASR"));qwen.stop()
   print("PASS Qwen environment selection, process startup and subtitle delivery")
-  try script.write(to:root.appendingPathComponent("MultitalkerBridge.py"),atomically:true,encoding:.utf8)
-  let multi=NemotronSpeechTranscriber(resources:root,multitalker:true,modelData:modelData);let mr=Recorder()
-  try await multi.start(folder:"",language:.init(id:"en-US"),update:{_,meta in mr.add(meta)},recovery:nil,failure:{_ in mr.fail()})
-  multi.append(sample);multi.append(sample)
-  for _ in 0..<100 {if mr.count>=2{break};try await Task.sleep(for:.milliseconds(20))}
-  precondition(mr.count==2 && multi.diagnosticsSummary().contains("Multitalker Parakeet"));multi.stop()
-  print("PASS Multitalker runtime routing, process startup and paragraph revisions")
+  do {
+      try ManagedASRRuntime.validate("multitalker", resourceRoot: root, modelData: modelData)
+      fatalError("Retired Multitalker was accepted despite the old cache")
+  } catch let error as LocalSpeechRecognitionError {
+      precondition(error.message == "不支持的本地识别模型。")
+  }
+  print("PASS retired Multitalker cache cannot activate recognition")
 
  }
 }

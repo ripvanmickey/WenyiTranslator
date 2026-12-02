@@ -17,7 +17,6 @@ struct LocalTranslationSettingsTests {
         session.enableLocalTranslation(true)
         #expect(session.isUsingLocalTranslation)
         #expect(!session.isUsingAppleTextTranslation)
-        #expect(!session.isUsingJevSelection)
         #expect(!session.isDubbingEnabled)
         let restored = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
         defer { restored.prepareForTermination() }

@@ -4,7 +4,6 @@ import Foundation
 struct AppleSpeechRecognitionMetadata: Equatable, @unchecked Sendable {
     let segmentID: String
     let revision: Int
-    let alternatives: [String]
     let isFinal: Bool
     let audioRange: CMTimeRange
     let sourceTextFingerprint: UInt64
@@ -18,12 +17,10 @@ struct AppleSpeechRecognitionMetadata: Equatable, @unchecked Sendable {
         isFinal: Bool,
         audioRange: CMTimeRange,
         sourceText: String,
-        alternatives: [String] = [],
         emittedAt: Date,
         emittedAtUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         self.segmentID = segmentID
-        self.alternatives = Array(alternatives.prefix(3))
         self.revision = revision
         self.isFinal = isFinal
         self.audioRange = audioRange
@@ -31,8 +28,6 @@ struct AppleSpeechRecognitionMetadata: Equatable, @unchecked Sendable {
         self.emittedAt = emittedAt
         self.emittedAtUptime = emittedAtUptime
     }
-
-    func matchesSourceText(_ text: String) -> Bool { Self.fingerprint(text) == sourceTextFingerprint }
 
     var audioStartSeconds: Double {
         audioRange.start.seconds
@@ -70,7 +65,6 @@ struct AppleSpeechRecognitionMetadataBuilder: Sendable {
     private var lastSegmentID: String?
     private var lastAudioRange: CMTimeRange?
     private var lastSourceText: String?
-    private var lastAlternatives: [String] = []
     private var lastRevision = 0
     private var lastSegmentIsFinal = false
     private var nextFallbackSegmentIndex = 0
@@ -81,7 +75,6 @@ struct AppleSpeechRecognitionMetadataBuilder: Sendable {
 
     mutating func metadata(
         sourceText: String,
-        alternatives: [String] = [],
         language: LanguageOption,
         isFinal: Bool,
         audioRange: CMTimeRange,
@@ -93,7 +86,6 @@ struct AppleSpeechRecognitionMetadataBuilder: Sendable {
         lastSegmentID = segmentID
         lastAudioRange = audioRange
         lastSourceText = sourceText
-        lastAlternatives = Array(alternatives.prefix(3))
         lastRevision = revision
         lastSegmentIsFinal = isFinal
 
@@ -103,7 +95,6 @@ struct AppleSpeechRecognitionMetadataBuilder: Sendable {
             isFinal: isFinal,
             audioRange: audioRange,
             sourceText: sourceText,
-            alternatives: lastAlternatives,
             emittedAt: emittedAt,
             emittedAtUptime: emittedAtUptime
         )
@@ -142,7 +133,6 @@ struct AppleSpeechRecognitionMetadataBuilder: Sendable {
 
         let finalMetadata = metadata(
             sourceText: previousText,
-            alternatives: lastAlternatives,
             language: language,
             isFinal: true,
             audioRange: previousRange,

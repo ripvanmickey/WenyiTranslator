@@ -109,6 +109,7 @@ struct TranslationAssetDownloadTests {
     }
 
     @Test func earlyPreparationReturnWaitsForActualInstallation() async throws {
+        guard #available(macOS 15.0, *) else { return }
         var statusChecks = 0
         var waits = 0
         try await TranslationAssetDownloader.waitUntilInstalled(
@@ -129,6 +130,7 @@ struct TranslationAssetDownloadTests {
     }
 
     @Test func installationWaitStopsOnWindowOrRequestCancellation() async throws {
+        guard #available(macOS 15.0, *) else { return }
         var cancelled = false
         var statusChecks = 0
         do {
@@ -143,6 +145,7 @@ struct TranslationAssetDownloadTests {
     }
 
     @Test func unsupportedPairDoesNotWaitOrSucceed() async throws {
+        guard #available(macOS 15.0, *) else { return }
         do {
             try await TranslationAssetDownloader.waitUntilInstalled(
                 source: .english, target: .korean, isCancelled: { false },

@@ -511,7 +511,7 @@ final class ModernLiveSpeechTranscriber: @unchecked Sendable {
         return installedLanguages
     }
 
-    func start(languages: [LanguageOption], includesAlternatives: Bool = false) async throws {
+    func start(languages: [LanguageOption]) async throws {
         let lifecycleTransition = takeLifecycleTransition()
         let lifecycleGeneration = lifecycleTransition.generation
         await lifecycleTransition.cleanupTask.value
@@ -555,8 +555,7 @@ final class ModernLiveSpeechTranscriber: @unchecked Sendable {
                         locale: supportedLocale,
                         transcriptionOptions: [],
                         // 문맥 창을 줄이는 fastResults 대신 기본 정확도를 유지하고 중간 결과만 받는다.
-                        reportingOptions: includesAlternatives
-                            ? [.volatileResults, .alternativeTranscriptions] : [.volatileResults],
+                        reportingOptions: [.volatileResults],
                         attributeOptions: [.transcriptionConfidence]
                     )
                 ))
@@ -662,8 +661,6 @@ final class ModernLiveSpeechTranscriber: @unchecked Sendable {
                                 }
                                 var metadata = metadataBuilder.metadata(
                                     sourceText: text,
-                                    alternatives: includesAlternatives
-                                        ? result.alternatives.prefix(3).map { String($0.characters).trimmingCharacters(in: .whitespacesAndNewlines) } : [],
                                     language: entry.language,
                                     isFinal: result.isFinal,
                                     audioRange: result.range,
@@ -1207,9 +1204,9 @@ final class LiveSpeechTranscriber: @unchecked Sendable {
         if #available(macOS 26.0, *) { return await ModernLiveSpeechTranscriber.installedSupportedLanguages(from: languages) }
         return []
     }
-    func start(languages: [LanguageOption], includesAlternatives: Bool = false) async throws {
+    func start(languages: [LanguageOption]) async throws {
         if #available(macOS 26.0, *), let modern {
-            try await modern.start(languages: languages, includesAlternatives: includesAlternatives)
+            try await modern.start(languages: languages)
         } else { throw PlatformSupport.appleFeatureUnavailable }
     }
     func append(_ buffer: CMSampleBuffer) { if #available(macOS 26.0, *) { modern?.append(buffer) } }

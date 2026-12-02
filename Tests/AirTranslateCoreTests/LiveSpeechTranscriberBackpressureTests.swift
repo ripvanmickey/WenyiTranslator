@@ -31,6 +31,7 @@ private final class AppleSpeechBackpressureRecorder: LiveSpeechTranscriberDelega
 struct LiveSpeechTranscriberBackpressureTests {
     @Test
     func suspendedAnalyzerReportsFirstDroppedInputAndTerminatesTheStream() async {
+        guard #available(macOS 26.0, *) else { return }
         let bufferLimit = 32
         let recorder = AppleSpeechBackpressureRecorder()
         let transcriber = LiveSpeechTranscriber(authorizationRequester: { false })
@@ -59,6 +60,7 @@ struct LiveSpeechTranscriberBackpressureTests {
 
     @Test
     func consumedInputsRemainOrderedAndLosslessAcrossMoreThanTheBufferLimit() async {
+        guard #available(macOS 26.0, *) else { return }
         let recorder = AppleSpeechBackpressureRecorder()
         let transcriber = LiveSpeechTranscriber(authorizationRequester: { false })
         transcriber.delegate = recorder
@@ -84,6 +86,7 @@ struct LiveSpeechTranscriberBackpressureTests {
 
     @Test
     func finishedBackpressuredQueueDoesNotPoisonReplacementQueue() async {
+        guard #available(macOS 26.0, *) else { return }
         let recorder = AppleSpeechBackpressureRecorder()
         let transcriber = LiveSpeechTranscriber(authorizationRequester: { false })
         transcriber.delegate = recorder

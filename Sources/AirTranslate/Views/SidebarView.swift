@@ -243,7 +243,7 @@ struct StageHeaderView: View {
         case .grok: !session.hasGrokAPIKey
         case .nari: !session.hasNariAPIKey
         case .meta: !session.hasMetaAPIKey
-        case .apple: session.isUsingJevSelection && !session.hasJevAPIKey
+        case .apple: false
         case .cloudflare: !session.hasCloudflareAPIKey || !session.hasCloudflareConfiguration
         case .indexOnline: false
         }
@@ -258,7 +258,7 @@ struct StageHeaderView: View {
         case .grok: GrokCopy.configurationRequired
         case .nari: NariCopy.configurationRequired
         case .meta: AppText.metaAPIKeyNotConfigured
-        case .apple: session.isUsingJevSelection ? JevCopy.keyRequired : AppText.configureTranslationSettings
+        case .apple: AppText.configureTranslationSettings
         case .cloudflare: CloudflareCopy.configure
         case .indexOnline: AppText.configureTranslationSettings
         }

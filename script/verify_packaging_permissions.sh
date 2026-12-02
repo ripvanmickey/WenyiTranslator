@@ -8,6 +8,7 @@ ENTITLEMENTS_PATH="$ROOT_DIR/Resources/AirTranslate.entitlements"
 DEBUG_ENTITLEMENTS_PATH="$ROOT_DIR/Resources/AirTranslate.debug.entitlements"
 LOCAL_BUILD_SCRIPT="$ROOT_DIR/script/build_and_run.sh"
 RELEASE_BUILD_SCRIPT="$ROOT_DIR/Release/build_open_source_release.sh"
+RELEASE_STAGING_SCRIPT="$ROOT_DIR/script/stage_release_app.sh"
 PLIST_WRITER="$ROOT_DIR/script/write_info_plist.sh"
 TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airtranslate-packaging-permissions.XXXXXX")"
 
@@ -84,11 +85,13 @@ if entitlement_is_true "$FALSE_ENTITLEMENTS" 'com.apple.security.device.audio-in
   exit 1
 fi
 
-for signing_script in "$LOCAL_BUILD_SCRIPT" "$RELEASE_BUILD_SCRIPT"; do
+for signing_script in "$LOCAL_BUILD_SCRIPT" "$RELEASE_STAGING_SCRIPT"; do
   require_pattern '--options runtime' "$signing_script"
   require_pattern '--entitlements "$ENTITLEMENTS_PATH"' "$signing_script"
 done
 
+require_pattern 'stage_release_app.sh' "$RELEASE_BUILD_SCRIPT"
+require_pattern 'stage_release_app.sh' "$ROOT_DIR/script/build_local_dmg.sh"
 require_pattern 'rm -rf "$BUILD_DIR" "$APP_BUNDLE"' "$RELEASE_BUILD_SCRIPT"
 require_pattern 'mkdir -p "$BUILD_DIR" "$PRODUCT_DIR"' "$RELEASE_BUILD_SCRIPT"
 if /usr/bin/grep -Fq 'rm -rf "$BUILD_DIR" "$PRODUCT_DIR"' "$RELEASE_BUILD_SCRIPT"; then

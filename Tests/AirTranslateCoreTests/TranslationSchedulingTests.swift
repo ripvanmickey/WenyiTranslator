@@ -78,7 +78,7 @@ private enum DelayedSchedulingError: LocalizedError {
 @MainActor
 struct TranslationSchedulingTests {
     @Test
-    func identicalPartialAndFinalReuseOneTranslationAndIdenticalResultDoesNotReapply() async throws {
+    func identicalPartialAndFinalReuseOneTranslationAndCompleteOnce() async throws {
         let fixture = makeFixture(cooperatesWithCancellation: true)
         defer { fixture.cleanup() }
         let session = fixture.session
@@ -89,17 +89,24 @@ struct TranslationSchedulingTests {
         #expect(session.lines.last?.isFinal == true)
         #expect(!fixture.translator.calls[0].cancellationObserved)
 
-        fixture.translator.publish("변하지 않은 문장입니다.", from: 0)
-        let revisionAfterProgress = session.lines.last?.revision
-        fixture.translator.complete(0, with: .success("변하지 않은 문장입니다."))
+        let translated = "변하지 않은 문장입니다."
+        fixture.translator.publish(translated, from: 0)
+        let revisionAfterProgress = try #require(session.lines.last?.revision)
+        #expect(session.lines.last?.isTranslationComplete == false)
+        fixture.translator.publish(translated, from: 0)
+        #expect(session.lines.last?.revision == revisionAfterProgress)
+        #expect(fixture.recorder.events.filter { $0.stage == "translation.apply" }.count == 1)
+
+        fixture.translator.complete(0, with: .success(translated))
         #expect(await waitUntil { fixture.recorder.events.contains { $0.stage == "translation.result" } })
         #expect(fixture.translator.calls.count == 1)
-        #expect(session.lines.last?.revision == revisionAfterProgress)
+        #expect(session.lines.last?.revision == revisionAfterProgress + 1)
         #expect(session.lines.last?.isFinal == true)
+        #expect(session.lines.last?.isTranslationComplete == true)
         #expect(session.pendingTranslationSourceTextForTesting.isEmpty)
         #expect(fixture.recorder.events.filter { $0.stage == "translation.queued" }.count == 1)
         #expect(fixture.recorder.events.filter { $0.stage == "translation.coalesced_final" }.count == 1)
-        #expect(fixture.recorder.events.filter { $0.stage == "translation.apply" }.count == 1)
+        #expect(fixture.recorder.events.filter { $0.stage == "translation.apply" }.count == 2)
         assertCompleteEventAccounting(fixture.recorder)
     }
 
@@ -317,243 +324,17 @@ struct TranslationSchedulingTests {
     }
 
     @Test
-    func jevFinalSelectionChangesOnlyTranslationInputAndDoesNotCoalesceWithPartial() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
+    func legacyJevPreferenceIsClearedAndTranslatesOriginalText() async throws {
+        let fixture = makeFixture(cooperatesWithCancellation: true, hadJevEnabled: true)
         defer { fixture.cleanup() }
-        let original = "Please check the cash size."
-        let selected = "Please check the cache size."
-        var inputs: [JevTranscriptSelectionInput] = []
-        fixture.session.jevSelectionForTesting = { input in
-            inputs.append(input)
-            return JevTranscriptSelection(text: selected, outcome: .selected, confidence: 0.95)
-        }
-        deliver(original, segment: 1, revision: 1, final: false, to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        #expect(inputs.isEmpty)
-        deliver(original, segment: 1, revision: 2, final: true, alternatives: [selected], to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 2 })
-        #expect(fixture.translator.calls[0].cancellationObserved)
-        #expect(inputs.count == 1)
-        #expect(inputs.first?.original == original)
-        #expect(inputs.first?.alternatives == [selected])
-        #expect(fixture.translator.calls[1].invocation.text == selected)
-        fixture.translator.complete(1, with: .success("캐시 크기를 확인하세요."))
-        try #require(await waitUntil { fixture.session.lines.last?.translatedText == "캐시 크기를 확인하세요." })
-        #expect(fixture.session.lines.last?.sourceText == original)
-        #expect(fixture.session.lines.last?.translatedSourceText == original)
-        #expect(!fixture.recorder.events.contains { $0.stage == "translation.coalesced_final" })
-        #expect(fixture.recorder.events.filter { $0.stage == "jev.selection" }.count == 1)
-        assertCompleteEventAccounting(fixture.recorder)
-    }
-
-    @Test
-    func disabledJevNeverInvokesSelectorEvenWithCandidates() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true)
-        defer { fixture.cleanup() }
-        var count = 0
-        fixture.session.jevSelectionForTesting = { input in
-            count += 1
-            return JevTranscriptSelection(text: input.original, outcome: .original, confidence: 1)
-        }
+        #expect(fixture.defaults.object(forKey: "isJevSelectionEnabled") == nil)
         let source = "Keep the original text."
-        deliver(source, segment: 1, revision: 1, final: true, alternatives: ["Another sentence."], to: fixture.session)
+        deliver(source, segment: 1, revision: 1, final: true, to: fixture.session)
         try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        #expect(count == 0)
         #expect(fixture.translator.calls[0].invocation.text == source)
-    }
-
-    @Test
-    func jevWithoutDistinctCandidatesReusesIdenticalPartialTranslation() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        defer { fixture.cleanup() }
-        var selectionCount = 0
-        fixture.session.jevSelectionForTesting = { input in
-            selectionCount += 1
-            return JevTranscriptSelection(text: input.original, outcome: .original, confidence: 1)
-        }
-        let source = "Keep the current recognized sentence."
-        deliver(source, segment: 1, revision: 1, final: false, to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        deliver(source, segment: 1, revision: 2, final: true, alternatives: ["  " + source + "  "], to: fixture.session)
-        #expect(selectionCount == 0)
-        #expect(!fixture.translator.calls[0].cancellationObserved)
-        #expect(fixture.recorder.events.filter { $0.stage == "translation.coalesced_final" }.count == 1)
-        fixture.translator.complete(0, with: .success("기존 인식 문장을 유지하세요."))
-        try #require(await waitUntil { fixture.session.lines.last?.translatedText == "기존 인식 문장을 유지하세요." })
-        #expect(fixture.translator.calls.count == 1)
-    }
-
-    @Test
-    func jevLateResultAfterStopCannotReachTranslatorOrRestartedSession() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        let selector = ControlledScheduledTranslator(cooperatesWithCancellation: false)
-        defer { selector.releaseAll(); fixture.cleanup() }
-        fixture.session.jevSelectionForTesting = { input in
-            let text = try await selector.translate(TranslationInvocationForTesting(text: input.original, progress: { _ in }))
-            return JevTranscriptSelection(text: text, outcome: .selected, confidence: 1)
-        }
-        deliver("The previous session text.", segment: 1, revision: 1, final: true, alternatives: ["A corrected sentence."], to: fixture.session)
-        try #require(await waitUntil { selector.calls.count == 1 })
-        fixture.session.stop()
-        _ = fixture.session.activateLiveCallbackPipelineForTesting()
-        selector.complete(0, with: .success("A stale correction."))
-        try #require(await waitUntil { selector.activeCount == 0 })
-        #expect(fixture.translator.calls.isEmpty)
-        #expect(!fixture.recorder.events.contains { $0.stage == "jev.selection" })
-        #expect(!fixture.session.lines.contains { $0.translatedText == "A stale correction." })
-    }
-
-    @Test
-    func jevUsesAtMostSixPriorFinalSegmentsAsContext() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        defer { fixture.cleanup() }
-        var contexts: [String] = []
-        fixture.session.jevSelectionForTesting = { input in
-            contexts.append(input.previousContext)
-            return JevTranscriptSelection(text: input.original, outcome: .original, confidence: 1)
-        }
-        fixture.session.translationForTesting = { _ in "번역" }
-        for segment in 1...8 {
-            deliver("Context \(segment).", segment: segment, revision: 1, final: true,
-                    alternatives: ["Alternative \(segment)."], to: fixture.session)
-            try #require(await waitUntil { contexts.count == segment })
-        }
-        #expect(contexts.first == "")
-        #expect(contexts.last == "Context 2. Context 3. Context 4. Context 5. Context 6. Context 7.")
-    }
-
-    @Test
-    func jevOptionPersistsButIsUnavailableForTranscriptionOnlyAndCloudSpeech() {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        defer { fixture.cleanup() }
-        fixture.session.stop()
-        #expect(fixture.defaults.bool(forKey: "isJevSelectionEnabled"))
-        #expect(fixture.session.isJevSelectionAvailable)
-        fixture.session.selectedModel = .appleSpeechOnly
-        #expect(!fixture.session.isUsingJevSelection)
-        fixture.session.useTranslationMode()
-        fixture.session.nariTranscriptionModel = .qwen3ASR
-        #expect(!fixture.session.isUsingJevSelection)
-    }
-
-    @Test
-    func jevBatchesAlreadyQueuedFinalsInGroupsOfFourAndPreservesTranslationOrder() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        defer { fixture.cleanup() }
-        var batches: [[String]] = []
-        fixture.session.jevBatchSelectionForTesting = { inputs in
-            batches.append(inputs.map(\.original))
-            return inputs.map { .init(text: $0.alternatives[0], outcome: .selected, confidence: 0.95) }
-        }
-        deliver("The first sentence is already translating.", segment: 1, revision: 1, final: true, to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        for segment in 2...7 {
-            deliver("Original \(segment).", segment: segment, revision: 1, final: true,
-                    alternatives: ["Selected \(segment)."], to: fixture.session)
-        }
-        #expect(batches.isEmpty)
-        fixture.translator.complete(0, with: .success("첫 번역"))
-        for segment in 2...7 {
-            try #require(await waitUntil { fixture.translator.calls.count == segment })
-            #expect(fixture.translator.calls[segment - 1].invocation.text == "Selected \(segment).")
-            #expect(fixture.session.bufferedJevSelectionCountForTesting <= 3)
-            fixture.translator.complete(segment - 1, with: .success("번역 \(segment)"))
-        }
-        try #require(await waitUntil { fixture.recorder.events.filter { $0.stage == "translation.result" }.count == 7 })
-        #expect(batches == [["Original 2.", "Original 3.", "Original 4.", "Original 5."], ["Original 6.", "Original 7."]])
-        #expect(fixture.translator.maximumActiveCount == 1)
-        #expect(fixture.session.bufferedJevSelectionCountForTesting == 0)
-        #expect(fixture.session.lines.suffix(6).map(\.sourceText) == (2...7).map { "Original \($0)." })
-        #expect(fixture.session.lines.suffix(6).map(\.translatedSourceText) == (2...7).map { "Original \($0)." })
-        #expect(fixture.recorder.events.filter { $0.stage == "jev.selection" && $0.values["buffered"] == 1 }.count == 4)
+        fixture.translator.complete(0, with: .success("원문을 유지하세요."))
+        try #require(await waitUntil { fixture.session.lines.last?.translatedText == "원문을 유지하세요." })
         assertCompleteEventAccounting(fixture.recorder)
-    }
-
-    @Test
-    func singleJevFinalDoesNotWaitForMoreCandidatesAndNeverBatchesPartial() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        defer { fixture.cleanup() }
-        var batches: [[String]] = []
-        fixture.session.jevBatchSelectionForTesting = { inputs in
-            batches.append(inputs.map(\.original))
-            return inputs.map { .init(text: $0.original, outcome: .original, confidence: 1) }
-        }
-        deliver("A final sentence.", segment: 1, revision: 1, final: true,
-                alternatives: ["An alternate sentence."], to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        #expect(batches == [["A final sentence."]])
-        deliver("A pending partial phrase", segment: 2, revision: 1, final: false,
-                alternatives: ["An alternative partial phrase"], to: fixture.session)
-        fixture.translator.complete(0, with: .success("확정 번역"))
-        try #require(await waitUntil { fixture.translator.calls.count == 2 })
-        #expect(batches.count == 1)
-        #expect(fixture.translator.calls[1].invocation.text == "A pending partial phrase")
-    }
-
-    @Test
-    func completedJevBatchBufferIsClearedOnStopAndNotReusedAfterRestart() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        defer { fixture.cleanup() }
-        var callCount = 0
-        fixture.session.jevBatchSelectionForTesting = { inputs in
-            callCount += 1
-            return inputs.map { .init(text: $0.alternatives[0], outcome: .selected, confidence: 1) }
-        }
-        deliver("Blocker.", segment: 1, revision: 1, final: true, to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        for segment in 2...3 {
-            deliver("Original \(segment).", segment: segment, revision: 1, final: true,
-                    alternatives: ["Old selection \(segment)."], to: fixture.session)
-        }
-        fixture.translator.complete(0, with: .success("먼저 번역"))
-        try #require(await waitUntil { fixture.translator.calls.count == 2 })
-        #expect(fixture.session.bufferedJevSelectionCountForTesting == 1)
-        fixture.session.stop()
-        #expect(fixture.session.bufferedJevSelectionCountForTesting == 0)
-        _ = fixture.session.activateLiveCallbackPipelineForTesting()
-        deliver("Original 3.", segment: 30, revision: 1, final: true,
-                alternatives: ["New selection."], to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 3 })
-        #expect(callCount == 2)
-        #expect(fixture.translator.calls[2].invocation.text == "New selection.")
-        #expect(fixture.session.bufferedJevSelectionCountForTesting == 0)
-    }
-
-    @Test
-    func lateJevBatchCannotPopulateBufferOrTranslateAfterStop() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        let selector = ControlledScheduledTranslator(cooperatesWithCancellation: false)
-        defer { selector.releaseAll(); fixture.cleanup() }
-        fixture.session.jevBatchSelectionForTesting = { inputs in
-            _ = try await selector.translate(.init(text: "batch", progress: { _ in }))
-            return inputs.map { .init(text: $0.alternatives[0], outcome: .selected, confidence: 1) }
-        }
-        deliver("Blocker.", segment: 1, revision: 1, final: true, to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        for segment in 2...3 {
-            deliver("Original \(segment).", segment: segment, revision: 1, final: true,
-                    alternatives: ["Stale selection \(segment)."], to: fixture.session)
-        }
-        fixture.translator.complete(0, with: .success("먼저 번역"))
-        try #require(await waitUntil { selector.calls.count == 1 })
-        fixture.session.stop()
-        _ = fixture.session.activateLiveCallbackPipelineForTesting()
-        selector.complete(0, with: .success("ignored"))
-        try #require(await waitUntil { selector.activeCount == 0 })
-        #expect(fixture.translator.calls.count == 1)
-        #expect(fixture.session.bufferedJevSelectionCountForTesting == 0)
-        #expect(!fixture.recorder.events.contains { $0.stage == "jev.selection" })
-    }
-
-    @Test
-    func mismatchedJevBatchResultCountFallsBackToEachOriginal() async throws {
-        let fixture = makeFixture(cooperatesWithCancellation: true, jevEnabled: true)
-        defer { fixture.cleanup() }
-        fixture.session.jevBatchSelectionForTesting = { _ in [] }
-        deliver("Original words.", segment: 1, revision: 1, final: true,
-                alternatives: ["Alternate words."], to: fixture.session)
-        try #require(await waitUntil { fixture.translator.calls.count == 1 })
-        #expect(fixture.translator.calls[0].invocation.text == "Original words.")
     }
 
     private struct Fixture {
@@ -571,9 +352,10 @@ struct TranslationSchedulingTests {
         }
     }
 
-    private func makeFixture(cooperatesWithCancellation: Bool, jevEnabled: Bool = false) -> Fixture {
+    private func makeFixture(cooperatesWithCancellation: Bool, hadJevEnabled: Bool = false) -> Fixture {
         let suiteName = "TranslationSchedulingTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
+        if hadJevEnabled { defaults.set(true, forKey: "isJevSelectionEnabled") }
         let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
         let translator = ControlledScheduledTranslator(cooperatesWithCancellation: cooperatesWithCancellation)
         let recorder = SchedulingEventRecorder()
@@ -585,7 +367,6 @@ struct TranslationSchedulingTests {
         session.openAITranslationModel = .off
         session.geminiTranslationModel = .off
         session.useTranslationMode()
-        session.isJevSelectionEnabled = jevEnabled
         session.translationForTesting = { try await translator.translate($0) }
         session.translationEventForTesting = { stage, id, values in
             recorder.events.append(SchedulingEvent(stage: stage, id: id, values: values))
@@ -594,12 +375,12 @@ struct TranslationSchedulingTests {
         return Fixture(session: session, translator: translator, recorder: recorder, defaults: defaults, suiteName: suiteName)
     }
 
-    private func deliver(_ text: String, segment: Int, revision: Int, final: Bool, alternatives: [String] = [], to session: TranslationSessionStore) {
+    private func deliver(_ text: String, segment: Int, revision: Int, final: Bool, to session: TranslationSessionStore) {
         session.receiveCaptionForTesting(text, metadata: AppleSpeechRecognitionMetadata(
             segmentID: "apple:en:\(segment)", revision: revision, isFinal: final,
             audioRange: CMTimeRange(start: CMTime(seconds: Double(segment) * 2, preferredTimescale: 1_000),
                                     duration: CMTime(seconds: 1, preferredTimescale: 1_000)),
-            sourceText: text, alternatives: alternatives, emittedAt: Date()
+            sourceText: text, emittedAt: Date()
         ))
     }
 

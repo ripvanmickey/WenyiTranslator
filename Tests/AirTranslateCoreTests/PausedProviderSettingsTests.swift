@@ -29,7 +29,8 @@ struct PausedProviderSettingsTests {
             session.useNariSTTMode()
             #expect(!session.isUsingAzureMAI)
             #expect(!session.isUsingNariSTT)
-            for provider in [CredentialProvider.azure, .nari, .jev] {
+            #expect(CredentialProvider(rawValue: "jev") == nil)
+            for provider in [CredentialProvider.azure, .nari] {
                 #expect(!CredentialProvider.selectableCases.contains(provider))
                 session.requestAPIKeySettings(provider: provider)
                 #expect(session.requestedAPIKeyProvider == nil)
@@ -47,12 +48,7 @@ struct PausedProviderSettingsTests {
             try withSession(preferences) { session in
                 #expect(!session.isUsingAzureMAI)
                 #expect(!session.isUsingNariSTT)
-                #expect(!session.isJevSelectionEnabled)
-                #expect(!session.isJevSelectionAvailable)
-                #expect(!session.isUsingJevSelection)
                 #expect(ProcessingEngine.current(for: session) == .apple)
-                session.isJevSelectionEnabled = true
-                #expect(!session.isUsingJevSelection)
             }
         }
     }
@@ -64,7 +60,6 @@ struct PausedProviderSettingsTests {
             #expect(ProcessingEngine.current(for: session) == .gemini)
             #expect(session.sourceLanguage.id == "ja-JP")
             #expect(session.targetLanguage.id == "zh-CN")
-            #expect(!session.isUsingJevSelection)
         }
     }
 }

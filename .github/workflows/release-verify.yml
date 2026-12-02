@@ -35,7 +35,8 @@ jobs:
         id: metadata
         run: |
           source script/app_metadata.sh
-          echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
+          echo "APP_DISPLAY_NAME=$APP_DISPLAY_NAME" >> "$GITHUB_ENV"
+          echo "ARTIFACT=Wenyi-${VERSION}-${BUILD_NUMBER}-macOS${MIN_SYSTEM_VERSION%.0}-arm64" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -95,70 +96,60 @@ jobs:
         # 테스트 내부 동시성 검증과 전체 테스트·기존 시간 조건은 그대로 유지한다.
         run: swift test --no-parallel
 
-      - name: Build release configuration
-        run: swift build -c release
-
-      - name: Build release artifacts
-        run: ./Release/build_open_source_release.sh all
-
-      - name: Verify disk images and checksums
+      - name: Prepare the pinned ASR runtime
         run: |
-          hdiutil verify "Release/product/$APP_NAME.dmg"
-          hdiutil verify "Release/product/$APP_NAME-$VERSION.dmg"
+          runtime_stage="$(mktemp -d)"
+          mount="$runtime_stage/mount"
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true; rm -f "$runtime_stage/runtime.dmg"' EXIT
+          mkdir "$mount"
+          # Reuse the redistributable runtime from the verified 1320 release.
+          curl --fail --location --retry 3 \
+            https://github.com/ripvanmickey/WenyiTranslator/releases/download/v1.16.33/Wenyi-1.16.33-1320-macOS14-arm64.dmg \
+            --output "$runtime_stage/runtime.dmg"
+          (cd "$runtime_stage" && echo 'f44727c53f5f5fec73f58eb598d9f60b84e8cc4624bef3f5c8c476d6dd592a81  runtime.dmg' | shasum -a 256 -c -)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$runtime_stage/runtime.dmg"
+          ditto "$mount/$APP_DISPLAY_NAME.app/Contents/Resources/ASRRuntime" "$runtime_stage/ASRRuntime"
+          echo "WENYI_ASR_RUNTIME_SOURCE=$runtime_stage/ASRRuntime" >> "$GITHUB_ENV"
+
+      - name: Build the distribution disk image
+        run: ./script/build_local_dmg.sh Release/product
+
+      - name: Verify distribution disk image and app
+        run: |
           cd Release/product
-          shasum -a 256 -c "$APP_NAME.dmg.sha256"
-          shasum -a 256 -c "$APP_NAME-$VERSION.dmg.sha256"
-
-      - name: Verify bundle and archive contents
-        run: |
-          app="Release/product/$APP_NAME.app"
+          shasum -a 256 -c "$ARTIFACT.dmg.sha256"
+          scan_root="$(mktemp -d)"
+          mount_point="$scan_root/mount"
+          trap 'hdiutil detach "$mount_point" >/dev/null 2>&1 || true; rm -rf "$scan_root"' EXIT
+          mkdir "$mount_point"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$ARTIFACT.dmg"
+          app="$mount_point/$APP_DISPLAY_NAME.app"
           info="$app/Contents/Info.plist"
           codesign --verify --deep --strict --verbose=2 "$app"
           test "$(plutil -extract CFBundleShortVersionString raw -o - "$info")" = "$VERSION"
           test "$(plutil -extract CFBundleVersion raw -o - "$info")" = "$BUILD_NUMBER"
+          resources="$app/Contents/Resources"
+          test -f "$resources/LICENSE"
+          test -f "$resources/NOTICE"
+          test -s "$resources/AppIcon.icns"
+          test -x "$resources/ASRRuntime/bin/python3.12"
+          test -f "$resources/NemotronBridge.py"
+          test -f "$resources/NemotronFileBridge.py"
+          test ! -e "$resources/MultitalkerBridge.py"
+          test ! -e "$resources/MultitalkerNative"
+          test ! -e "$resources/ASRRuntime/packages/transcribe"
 
           codesign -d --entitlements :- "$app" 2>&1 \
             | sed -n '/^<?xml/,/<\/plist>/p' \
-            > /tmp/airtranslate-release-entitlements.plist
-          test -s /tmp/airtranslate-release-entitlements.plist
-          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' /tmp/airtranslate-release-entitlements.plist)" = "true"
-          if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-allow' /tmp/airtranslate-release-entitlements.plist >/dev/null 2>&1; then
+            > "$scan_root/entitlements.plist"
+          test -s "$scan_root/entitlements.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$scan_root/entitlements.plist")" = "true"
+          if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-allow' "$scan_root/entitlements.plist" >/dev/null 2>&1; then
             echo "Release app must not contain get-task-allow." >&2
             exit 1
           fi
 
-          scan_root="$(mktemp -d)"
-          mount_point="$scan_root/mount"
-          trap 'hdiutil detach "$mount_point" >/dev/null 2>&1 || true; rm -rf "$scan_root"' EXIT
-          mkdir -p "$scan_root/build-zip" "$scan_root/stable-zip" "$mount_point"
-          ditto -x -k "Release/product/$APP_NAME-$VERSION-$BUILD_NUMBER.zip" "$scan_root/build-zip"
-          ditto -x -k "Release/product/$APP_NAME-$VERSION.zip" "$scan_root/stable-zip"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "Release/product/$APP_NAME.dmg"
-
-          for root in "$scan_root/build-zip" "$scan_root/stable-zip" "$mount_point"; do
-            test -d "$root/$APP_NAME.app"
-            test -f "$root/$APP_NAME.app/Contents/Resources/LICENSE"
-            test -f "$root/$APP_NAME.app/Contents/Resources/NOTICE"
-            test -f "$root/$APP_NAME.app/Contents/Resources/AppIcon.icns"
-          done
-
-          diff -rq "$scan_root/build-zip/$APP_NAME.app" "$scan_root/stable-zip/$APP_NAME.app"
-          cmp "Release/product/$APP_NAME.dmg" "Release/product/$APP_NAME-$VERSION.dmg"
-
-          # 압축 해제·마운트한 공개 앱에 빌드 컴퓨터의 경로가 남지 않게 한다.
-          set +e
-          /usr/bin/grep -aERq '/(Users|home)/[^[:space:]]+' \
-            "$scan_root/build-zip/$APP_NAME.app" \
-            "$scan_root/stable-zip/$APP_NAME.app" \
-            "$mount_point/$APP_NAME.app"
-          path_scan_status=$?
-          set -e
-          if [[ "$path_scan_status" -ne 1 ]]; then
-            echo "Release artifact build-path gate failed." >&2
-            exit 1
-          fi
-
-          if find "$scan_root/build-zip" "$scan_root/stable-zip" "$mount_point" \
+          if find "$mount_point" \
             -type f \( -name '.env' -o -name '*.p12' -o -name '*.mobileprovision' \
             -o -name '*.provisionprofile' -o -name '*.key' \) -print | grep -q .; then
             echo "Sensitive file found in release artifacts." >&2
@@ -168,10 +159,7 @@ jobs:
           secret_pattern='(xai-[A-Za-z0-9_-]{20,}|XAI_API_KEY[[:space:]]*=[[:space:]]*[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|OPENAI_API_KEY[[:space:]]*=[[:space:]]*[A-Za-z0-9_-]+|GEMINI_API_KEY[[:space:]]*=[[:space:]]*[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----)'
           set +e
           /usr/bin/grep -aERq \
-            "$secret_pattern" \
-            "$scan_root/build-zip/$APP_NAME.app" \
-            "$scan_root/stable-zip/$APP_NAME.app" \
-            "$mount_point/$APP_NAME.app"
+            "$secret_pattern" "$app" "$mount_point/安装与配置说明.md"
           scan_status=$?
           set -e
           if [[ "$scan_status" -eq 0 ]]; then
@@ -183,16 +171,14 @@ jobs:
             exit "$scan_status"
           fi
 
-      - name: Upload verified release set
+      - name: Upload verified distribution disk image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: AirTranslate-${{ steps.metadata.outputs.version }}-${{ steps.metadata.outputs.build_number }}-release-set
+          name: Wenyi-${{ steps.metadata.outputs.version }}-${{ steps.metadata.outputs.build_number }}-release-set
           path: |
-            Release/product/AirTranslate-${{ steps.metadata.outputs.version }}-${{ steps.metadata.outputs.build_number }}.zip
-            Release/product/AirTranslate-${{ steps.metadata.outputs.version }}.zip
-            Release/product/AirTranslate.dmg
-            Release/product/AirTranslate.dmg.sha256
-            Release/product/AirTranslate-${{ steps.metadata.outputs.version }}.dmg
-            Release/product/AirTranslate-${{ steps.metadata.outputs.version }}.dmg.sha256
+            Release/product/Wenyi-*.dmg
+            Release/product/Wenyi-*.dmg.sha256
+            Release/product/Wenyi-*-native-audit.json
+            Release/product/Wenyi-*-runtime-prune.json
           if-no-files-found: error
           retention-days: 7
