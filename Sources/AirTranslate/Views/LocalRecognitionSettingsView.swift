@@ -4,17 +4,24 @@ struct LocalRecognitionSettingsView: View {
     @Bindable var session: TranslationSessionStore
     let isOnlineIndex: Bool
     var managementOnly = false
-    var initialManagedModelID: String?
+    var mediaModel: ManagedNemotronModel?
+    var onConfirmMediaModel: (ManagedNemotronModel) -> Void = { _ in }
     let onManageModel: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var manager = ASRModelManager.shared
-    @State private var selectedManagementModelID: String?
+    @State private var selectedEngine: LocalRecognitionEngine?
+    @State private var selectedMediaModel: ManagedNemotronModel?
     @State private var confirmsDeletion = false
+    private var currentEngine: LocalRecognitionEngine {
+        LocalRecognitionEngine(rawValue: session.localRecognitionEngine) ?? .nemotron
+    }
+    private var draftEngine: LocalRecognitionEngine { selectedEngine ?? currentEngine }
     private var managedID: String {
-        if managementOnly, let id = selectedManagementModelID ?? initialManagedModelID {
-            return id
+        if let mediaModel {
+            return (selectedMediaModel ?? mediaModel).modelID
         }
-        return session.localRecognitionEngine == "multitalker" ? "multitalker" : ManagedASRRuntime.modelID(qwen: session.qwenASRModel)
+        let engine = managementOnly ? draftEngine : currentEngine
+        return engine == .qwen ? ManagedASRRuntime.modelID(qwen: engine.qwenModelID) : engine.rawValue
     }
     private var selectedManagedModel: ASRManagedModel { ASRManagedModel.all.first { $0.id == managedID } ?? ASRManagedModel.all[0] }
     private var locked: Bool { session.isRunning || session.isStarting || manager.isBusy }
@@ -24,7 +31,7 @@ struct LocalRecognitionSettingsView: View {
     private var hasSelectedModelFiles: Bool { manager.installed[managedID] != nil || needsRuntimeForSelectedModel }
 
     private var usesManagedModel: Bool {
-        managementOnly || session.usesManagedSpeechRecognition
+        managedID != LocalRecognitionEngine.apple.rawValue
     }
 
     private var modelManagementTitle: String {
@@ -50,16 +57,14 @@ struct LocalRecognitionSettingsView: View {
                     HStack(spacing: 10) {
                         recognitionEnginePicker
                             .fixedSize(horizontal: true, vertical: false)
-                        if usesManagedModel {
-                            Button {
-                                onManageModel()
-                            } label: {
-                                Image(systemName: "gearshape")
-                            }
-                            .help(modelManagementTitle)
-                            .accessibilityLabel(modelManagementTitle)
-                            .accessibilityIdentifier("manageSpeechRecognitionModel")
+                        Button {
+                            onManageModel()
+                        } label: {
+                            Image(systemName: "gearshape")
                         }
+                        .help(modelManagementTitle)
+                        .accessibilityLabel(modelManagementTitle)
+                        .accessibilityIdentifier("manageSpeechRecognitionModel")
                     }
                     if usesManagedModel && !isOnlineIndex {
                         Text(selectedManagedModel.detail)
@@ -74,6 +79,7 @@ struct LocalRecognitionSettingsView: View {
                         }
                         if manager.messageModelID == managedID && !manager.message.isEmpty { Text(manager.message).font(.caption).textSelection(.enabled) }
                     }
+                    minimumConfigurationHint
                 }
             }
         }
@@ -95,15 +101,62 @@ struct LocalRecognitionSettingsView: View {
     }
 
     private var recognitionEnginePicker: some View {
-        Picker(AppText.ui("语音识别引擎", "Speech Recognition Engine", "音声認識エンジン"), selection: $session.localRecognitionEngine) {
-            Label { Text(AppText.ui("Nemotron 3.5 · 0.6B（推荐）", "Nemotron 3.5 · 0.6B (Recommended)", "Nemotron 3.5 · 0.6B（推奨）")) } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia") }.tag("nemotron")
-            Label { Text(AppText.ui("Qwen3-ASR · 0.6B（英语试用）", "Qwen3-ASR · 0.6B (English Trial)", "Qwen3-ASR · 0.6B（英語の試用）")) } icon: { ProviderBrandIcon(provider: .qwen, size: 16, assetName: "qwen") }.tag("qwen")
-            if PlatformSupport.supportsAppleSpeech { Label { Text("Apple Speech") } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "apple") }.tag("apple") }
-            Label { Text(AppText.ui("Multitalker Parakeet（实验）", "Multitalker Parakeet (Experimental)", "Multitalker Parakeet（実験的）")) } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia") }.tag("multitalker")
+        Picker(AppText.ui("语音识别引擎", "Speech Recognition Engine", "音声認識エンジン"), selection: Binding(
+            get: { currentEngine }, set: { session.localRecognitionEngine = $0.rawValue }
+        )) {
+            recognitionEngineOptions
         }
         .pickerStyle(.menu)
         .labelsHidden()
         .disabled(locked)
+    }
+
+    @ViewBuilder
+    private var recognitionEngineOptions: some View {
+        streamingModelLabel.tag(LocalRecognitionEngine.nemotron)
+        Label {
+            let recommendation = Text(AppText.ui("英语推荐", "Recommended for English", "英語に推奨"))
+                .foregroundStyle(.secondary)
+            Text("Qwen3-ASR · 0.6B   \(recommendation)")
+        } icon: {
+            ProviderBrandIcon(provider: .qwen, size: 16, assetName: "qwen")
+        }
+        .tag(LocalRecognitionEngine.qwen)
+        if PlatformSupport.supportsAppleSpeech {
+            Label { Text("Apple Speech") } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "apple") }
+                .tag(LocalRecognitionEngine.apple)
+        }
+    }
+
+    private var streamingModelLabel: some View {
+        Label {
+            let recommendation = Text(AppText.ui("多语言推荐", "Recommended for multiple languages", "多言語に推奨"))
+                .foregroundStyle(.secondary)
+            Text("Nemotron 3.5 · 0.6B   \(recommendation)")
+        } icon: {
+            ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia")
+        }
+    }
+
+    @ViewBuilder
+    private var managementModelPicker: some View {
+        if let mediaModel {
+            Picker(modelManagementTitle, selection: Binding(
+                get: { selectedMediaModel ?? mediaModel }, set: { selectedMediaModel = $0 }
+            )) {
+                streamingModelLabel.tag(ManagedNemotronModel.streaming)
+                if let model = ASRManagedModel.all.first(where: { $0.id == ASRManagedModel.transcribeID }) {
+                    Label { Text(model.title) } icon: { ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia") }
+                        .tag(ManagedNemotronModel.transcribe)
+                }
+            }
+        } else {
+            Picker(modelManagementTitle, selection: Binding(
+                get: { draftEngine }, set: { selectedEngine = $0 }
+            )) {
+                recognitionEngineOptions
+            }
+        }
     }
 
     private var modelManagementSheet: some View {
@@ -124,26 +177,11 @@ struct LocalRecognitionSettingsView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Picker(modelManagementTitle, selection: Binding(
-                        get: { managedID }, set: { selectedManagementModelID = $0 }
-                    )) {
-                        ForEach(ASRManagedModel.all) { model in
-                            Label {
-                                Text(model.title)
-                            } icon: {
-                                if model.id == "qwen06" {
-                                    ProviderBrandIcon(provider: .qwen, size: 16, assetName: "qwen")
-                                } else {
-                                    ProviderBrandIcon(provider: nil, size: 16, assetName: "nvidia")
-                                }
-                            }
-                            .tag(model.id)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .disabled(locked)
-                    .accessibilityIdentifier("managedRecognitionModelPicker")
+                    managementModelPicker
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .disabled(locked)
+                        .accessibilityIdentifier("managedRecognitionModelPicker")
                     if usesManagedModel && hasSelectedModelFiles {
                         deleteModelButton
                     }
@@ -169,10 +207,13 @@ struct LocalRecognitionSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                minimumConfigurationHint
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { managedModelActions }
                     VStack(alignment: .leading, spacing: 8) { managedModelActions }
                 }
+            } else {
+                minimumConfigurationHint
             }
 
             if manager.isBusy {
@@ -184,9 +225,15 @@ struct LocalRecognitionSettingsView: View {
                 Text(manager.message).font(.caption).textSelection(.enabled)
             }
 
-            Button(AppText.ui("关闭", "Close", "閉じる")) { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: 8) {
+                Button(AppText.cancel, role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(AppText.localized(english: "OK", korean: "확인", japanese: "確定", chineseSimplified: "确定"), action: confirmManagedModel)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(locked)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(24)
         .frame(width: 520)
@@ -197,6 +244,30 @@ struct LocalRecognitionSettingsView: View {
                 Task { await manager.delete(id) }
             }
         }
+    }
+
+    @ViewBuilder
+    private var minimumConfigurationHint: some View {
+        let configuration = usesManagedModel ? selectedManagedModel.minimumConfiguration : AppText.ui(
+            "最低配置 · Apple 芯片 · macOS 26+ · 语言包空间由系统管理",
+            "Minimum configuration · Apple silicon · macOS 26+ · Language assets managed by macOS",
+            "最小構成 · Appleシリコン · macOS 26以降 · 言語データの容量は macOS が管理"
+        )
+        if let configuration {
+            Text(configuration)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func confirmManagedModel() {
+        if let selectedMediaModel {
+            onConfirmMediaModel(selectedMediaModel)
+        } else if let selectedEngine {
+            session.localRecognitionEngine = selectedEngine.rawValue
+        }
+        dismiss()
     }
 
     @ViewBuilder

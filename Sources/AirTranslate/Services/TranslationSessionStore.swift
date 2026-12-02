@@ -1248,6 +1248,7 @@ final class TranslationSessionStore {
         set {
             guard let engine = LocalRecognitionEngine(rawValue: newValue),
                   engine != recognitionEngine,
+                  engine != .multitalker,
                   engine != .apple || PlatformSupport.supportsAppleSpeech else { return }
             recognitionEngine = engine
         }
@@ -5302,7 +5303,8 @@ final class TranslationSessionStore {
 
     private func restoredRecognitionEngine(from defaults: UserDefaults) -> LocalRecognitionEngine {
         if let saved = defaults.string(forKey: SettingsKey.localRecognitionEngine) {
-            return LocalRecognitionEngine(rawValue: saved) ?? .nemotron
+            guard let engine = LocalRecognitionEngine(rawValue: saved), engine != .multitalker else { return .nemotron }
+            return engine
         }
 
         // Older builds stored independent switches for the selected local recognizer.
@@ -5310,7 +5312,7 @@ final class TranslationSessionStore {
             return .nemotron
         }
         if !usedExternalRecognizer { return .apple }
-        if defaults.bool(forKey: "multitalkerRecognitionEnabled") { return .multitalker }
+        if defaults.bool(forKey: "multitalkerRecognitionEnabled") { return .nemotron }
         if defaults.bool(forKey: "nemotronRecognitionEnabled"),
            defaults.string(forKey: "qwenASRModel") == ManagedASRRuntime.qwenModelID {
             return .qwen

@@ -113,9 +113,13 @@ struct VideoSubtitlePreloadView: View {
                     ScrollView { APIKeySettingsView(session: session, onlyProvider: provider) }
                         .frame(height: 360)
                 }
-            case let .speech(model):
+            case let .speech(speechModel):
                 LocalRecognitionSettingsView(session: session, isOnlineIndex: false,
-                                             managementOnly: true, initialManagedModelID: model.modelID,
+                                             managementOnly: true, mediaModel: speechModel,
+                                             onConfirmMediaModel: { selected in
+                                                 guard !model.isConfigurationLocked else { return }
+                                                 model.input = selected == .streaming ? .nemotron : .nemotronTranscribe
+                                             },
                                              onManageModel: {})
             }
         }
@@ -175,6 +179,10 @@ struct VideoSubtitlePreloadView: View {
                 }
             }
         }.disabled(model.isConfigurationLocked)
+        if let local = model.input.audioEngine.managedNemotronModel,
+           let configuration = ASRManagedModel.all.first(where: { $0.id == local.modelID })?.minimumConfiguration {
+            note(configuration)
+        }
         if model.input == .nemotronTranscribe {
             note(AppText.ui("检测到其他本地大模型时，30B 会暂停并保留已识别的字幕。",
                 "30B pauses if another local large model is detected and keeps recognized captions.",

@@ -143,13 +143,26 @@ struct ProcessingModePickerTests {
 
     @Test func savedEngineTakesPrecedenceOverLegacySwitches() throws {
         try withSession(preferences: [
-            "localRecognitionEngine": "multitalker",
+            "localRecognitionEngine": "qwen",
             "whisperRecognitionEnabled": true,
-            "nemotronRecognitionEnabled": true,
-            "qwenASRModel": "Qwen/Qwen3-ASR-1.7B",
+            "multitalkerRecognitionEnabled": true,
         ]) { session in
-            #expect(session.localRecognitionEngine == "multitalker")
-            #expect(session.qwenASRModel.isEmpty)
+            #expect(session.localRecognitionEngine == "qwen")
+            #expect(session.qwenASRModel == ManagedASRRuntime.qwenModelID)
+        }
+    }
+
+    @Test func retiredMultitalkerSelectionRestoresNemotron() throws {
+        let previousPreferences: [[String: Any]] = [
+            ["localRecognitionEngine": "multitalker"],
+            ["whisperRecognitionEnabled": true, "multitalkerRecognitionEnabled": true],
+        ]
+        for preferences in previousPreferences {
+            try withSession(preferences: preferences) { session in
+                #expect(session.localRecognitionEngine == "nemotron")
+                session.localRecognitionEngine = "multitalker"
+                #expect(session.localRecognitionEngine == "nemotron")
+            }
         }
     }
 

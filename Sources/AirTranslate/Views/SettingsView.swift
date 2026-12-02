@@ -761,8 +761,6 @@ struct SettingsView: View {
         let currentVersion = RunningAppVersion.current()
         return VStack(alignment: .leading, spacing: 24) {
             SettingsGroup(title: SettingsCopy.versionInformation) {
-                versionInfoRow(SettingsCopy.version, value: currentVersion.version, systemImage: "tag", identifier: "appVersionNumber")
-                Divider().padding(.leading, settingsLabelIndent)
                 versionInfoRow(SettingsCopy.buildNumber, value: currentVersion.build, systemImage: "hammer", identifier: "appBuildNumber")
                 Divider().padding(.leading, settingsLabelIndent)
                 SettingsControlRow(title: AppUpdateCopy.title, detail: updateStatus, systemImage: "arrow.down.circle") {
@@ -1832,14 +1830,6 @@ enum SettingsCopy {
     }
     static var required: String { AppText.localized(english: "Required", korean: "필수", japanese: "必須", chineseSimplified: "必需") }
     static var aboutAirTranslate: String { AppText.localized(english: "About Wenyi", korean: "Wenyi 정보", japanese: "聞訳について", chineseSimplified: "关于闻译") }
-    static var version: String {
-        AppText.localized(
-            english: "Version",
-            korean: "버전",
-            japanese: "バージョン",
-            chineseSimplified: "版本"
-        )
-    }
     static var versionInformation: String {
         AppText.localized(
             english: "Version Information",
