@@ -53,7 +53,7 @@ AirTranslate **1.16.0/build1160**은 Apple 번역 옵션, 실험적 Jev 후보 �
 DMG에는 ad hoc 서명이 적용되어 있으며 Apple 공증은 받지 않았습니다. 다운로드한 두 파일이 같은 폴더에 있으면 다음 명령으로 DMG의 해시를 확인할 수 있습니다.
 
 ```bash
-shasum -a 256 -c Wenyi-1.16.32-1318-macOS14-arm64.dmg.sha256
+shasum -a 256 -c Wenyi-1.16.33-1320-macOS14-arm64.dmg.sha256
 ```
 
 

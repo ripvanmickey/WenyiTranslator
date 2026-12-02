@@ -55,6 +55,7 @@ struct RunningAppVersionTests {
 
         #expect(version == RunningAppVersion(version: "1.5.1", build: "151", displayVersion: "0.1.0"))
         #expect(version.summary == "1.5.1 (151)")
+        #expect(version.aboutVersion(betaLabel: "Daily Beta") == "0.1.0")
     }
 
     @Test
@@ -69,6 +70,20 @@ struct RunningAppVersionTests {
 
         #expect(version.summary == "1.5.1 (151)")
         #expect(version.displayVersion == nil)
+        #expect(version.aboutVersion(betaLabel: "Daily Beta") == nil)
+    }
+
+    @Test
+    func labelsOnlyTheBetaDisplayVersionAndKeepsItsUpdatePath() {
+        let beta = RunningAppVersion(version: "1.16.32", build: "1319", displayVersion: "0.1.0-beta.1")
+        let previousStable = RunningAppVersion(version: "1.16.32", build: "1318", displayVersion: nil)
+        let stable = AppUpdateRelease(tagName: "v1.16.33", draft: false, prerelease: false,
+                                     assets: [.init(name: "Wenyi-1.16.33-1320-macOS14-arm64.dmg")])
+        let os = OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)
+
+        #expect(beta.aboutVersion(betaLabel: "Daily Beta") == "0.1.0-beta.1 · Daily Beta")
+        #expect(stable.update(for: beta, on: os)?.build == 1320)
+        #expect(stable.update(for: previousStable, on: os)?.build == 1320)
     }
 
     @Test

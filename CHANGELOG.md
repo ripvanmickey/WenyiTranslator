@@ -2,6 +2,13 @@
 
 All notable changes to AirTranslate are documented in this file.
 
+## 1.16.33 - 2026-12-02
+
+- Add Nemotron Transcribe 30B to on-device speech recognition. It produces captions in segments and releases the model on pause or stop.
+- Add Qwen3-ASR 0.6B as a media caption source, following the two Nemotron models. Recognition uses the same installed model files in both modes.
+- Keep the current window width when the media sidebar fits. Place local translation configuration within the translation engine settings.
+- Display `0.1.0` and the separate build number in About. Append the Daily Beta label to beta versions only.
+
 ## 1.16.32 - 2026-12-02
 
 - Add Chrome and Safari application icons to the browser picker. **Locate current video** searches the selected browser's open tabs for a YouTube video, displays its title, and starts subtitle preparation. A manually entered link limits the search to that video.

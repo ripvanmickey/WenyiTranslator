@@ -19,6 +19,15 @@ struct RunningAppVersion: Equatable {
         }
     }
 
+    func aboutVersion(betaLabel: String) -> String? {
+        guard let displayVersion else { return nil }
+        let prerelease = displayVersion.split(separator: "-", maxSplits: 1).dropFirst().first
+        if prerelease == "beta" || prerelease?.hasPrefix("beta.") == true {
+            return "\(displayVersion) · \(betaLabel)"
+        }
+        return displayVersion
+    }
+
     static func current(
         executableURL: URL = processExecutableURL(),
         fallbackInfoDictionary: [String: Any] = Bundle.main.infoDictionary ?? [:]

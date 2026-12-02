@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27 · 1.16.32（构建 1318）
+  <strong>Apple Silicon</strong> · macOS 14+ · 支持 macOS 27
 </p>
 
 <p align="center">

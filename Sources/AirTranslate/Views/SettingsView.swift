@@ -760,7 +760,7 @@ struct SettingsView: View {
     private var infoSettings: some View {
         let currentVersion = RunningAppVersion.current()
         let betaLabel = AppText.localized(english: "Daily Beta", korean: "일일 베타", japanese: "日次ベータ版", chineseSimplified: "日更 Beta 版")
-        let displayedVersion = currentVersion.displayVersion.map { "\($0) · \(betaLabel)" }
+        let displayedVersion = currentVersion.aboutVersion(betaLabel: betaLabel)
         return VStack(alignment: .leading, spacing: 24) {
             SettingsGroup(title: SettingsCopy.versionInformation) {
                 versionInfoRow(SettingsCopy.versionNumber, value: displayedVersion, systemImage: "tag", identifier: "appDisplayVersion")

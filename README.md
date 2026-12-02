@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported · 1.16.32 (build 1318)
+  <strong>Apple Silicon</strong> · macOS 14+ · macOS 27 supported
 </p>
 
 <p align="center">
