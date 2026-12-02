@@ -36,7 +36,7 @@ jobs:
         run: |
           source script/app_metadata.sh
           echo "APP_DISPLAY_NAME=$APP_DISPLAY_NAME" >> "$GITHUB_ENV"
-          echo "ARTIFACT=Wenyi-${VERSION}-${BUILD_NUMBER}-macOS${MIN_SYSTEM_VERSION%.0}-arm64" >> "$GITHUB_ENV"
+          echo "ARTIFACT=Wenyi-${ARTIFACT_VERSION}-${BUILD_NUMBER}-macOS${MIN_SYSTEM_VERSION%.0}-arm64" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -135,6 +135,7 @@ jobs:
           test -x "$resources/ASRRuntime/bin/python3.12"
           test -f "$resources/NemotronBridge.py"
           test -f "$resources/NemotronFileBridge.py"
+          test -s "$resources/Animations/SoundWaveRipples.json"
           test ! -e "$resources/MultitalkerBridge.py"
           test ! -e "$resources/MultitalkerNative"
           test ! -e "$resources/ASRRuntime/packages/transcribe"

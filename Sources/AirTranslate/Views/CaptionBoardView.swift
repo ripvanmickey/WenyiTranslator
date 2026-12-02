@@ -390,20 +390,12 @@ private struct StageEmptyStateView: View {
                 if session.isStarting {
                     ProgressView()
                         .controlSize(.large)
-                        .frame(width: 132, height: 54)
                         .accessibilityHidden(true)
                 } else {
-                    AudioLevelWaveform(
-                        level: nil,
-                        date: Date(timeIntervalSinceReferenceDate: 0),
-                        barCount: 13,
-                        width: 132,
-                        height: 54,
-                        barWidth: 5,
-                        barSpacing: 5
-                    )
+                    SoundWaveRipplesView()
                 }
             }
+            .frame(width: 152, height: 152)
             .padding(.bottom, AirTranslateDesign.Spacing.xs)
 
             VStack(spacing: AirTranslateDesign.Spacing.xs) {

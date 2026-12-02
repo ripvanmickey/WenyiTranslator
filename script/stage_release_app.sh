@@ -48,6 +48,7 @@ else
   [[ "$scan_status" -eq 1 ]] || exit "$scan_status"
 fi
 cp -R "$ROOT_DIR/Resources/ProviderLogos" "$APP/Contents/Resources/"
+cp -R "$ROOT_DIR/Resources/Animations" "$APP/Contents/Resources/"
 cp "$ROOT_DIR/Resources/NemotronBridge.py" "$ROOT_DIR/Resources/NemotronFileBridge.py" "$ROOT_DIR/Resources/NemotronModelGuard.py" "$ROOT_DIR/Resources/NemotronSourceManifest.json" "$APP/Contents/Resources/"
 APP_RUNTIME="$APP/Contents/Resources/ASRRuntime"
 mkdir -p "$APP_RUNTIME"

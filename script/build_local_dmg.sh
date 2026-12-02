@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/script/app_metadata.sh"
 APP_NAME="$APP_DISPLAY_NAME"
-ARTIFACT="Wenyi-${VERSION}-${BUILD_NUMBER}-macOS${MIN_SYSTEM_VERSION%.0}-arm64"
+ARTIFACT="Wenyi-${ARTIFACT_VERSION}-${BUILD_NUMBER}-macOS${MIN_SYSTEM_VERSION%.0}-arm64"
 OUTPUT_DIR="${1:-$ROOT_DIR/dist-local}"
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
