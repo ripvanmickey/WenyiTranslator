@@ -20,9 +20,9 @@ struct ConsoleLayoutMetrics {
     static var current: Self { forLanguage(InterfaceLocalization.interfaceLanguage) }
     static func forLanguage(_ language: InterfaceLocalization.InterfaceLanguage) -> Self {
         switch language {
-        case .english, .korean: .init(inputWidth: 330, outputWidth: 240, captionMinimumWidth: 1000)
-        case .japanese: .init(inputWidth: 350, outputWidth: 210, captionMinimumWidth: 940)
-        case .chineseSimplified: .init(inputWidth: 270, outputWidth: 180, captionMinimumWidth: 900)
+        case .english, .korean: .init(inputWidth: 300, outputWidth: 240, captionMinimumWidth: 1000)
+        case .japanese: .init(inputWidth: 270, outputWidth: 210, captionMinimumWidth: 940)
+        case .chineseSimplified: .init(inputWidth: 246, outputWidth: 180, captionMinimumWidth: 900)
         }
     }
     static var originalOnly: String { AppText.ui("仅原文", "Original Only", "原文のみ") }

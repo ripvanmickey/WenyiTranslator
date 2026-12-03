@@ -59,8 +59,8 @@ private struct ModernCaptionTranscriptFeed: View {
     }
 
     private var emptyStateDescription: String {
-        if session.audioInputSource == .musicApp {
-            return AppText.musicAppNoCaptionsDescription
+        if session.usesLocalApplicationAudio {
+            return session.applicationAudioEmptyDescription
         }
         if session.isUsingGeminiTranscriptionMode {
             return AppText.localized(
@@ -447,6 +447,7 @@ private struct StageEmptyStateView: View {
                     .frame(minHeight: 48)
             }
             .buttonStyle(AirPillButtonStyle(kind: session.isStarting ? .stop : .start))
+            .disabled(!session.canToggleSelectedLiveCapture)
             .accessibilityHint(session.isStarting ? session.statusMessage : description)
 
             Text(session.isStarting ? session.statusMessage : description)
@@ -1248,8 +1249,8 @@ private struct LegacyCaptionTranscriptFeed: View {
         if !session.hasTranscriptContent && !session.isRunning {
             StageEmptyStateView(
                 session: session,
-                description: session.audioInputSource == .musicApp
-                    ? AppText.musicAppNoCaptionsDescription
+                description: session.usesLocalApplicationAudio
+                    ? session.applicationAudioEmptyDescription
                     : AppText.noCaptionsDescription
             )
         } else {

@@ -1322,8 +1322,47 @@ struct MediaWorkspaceTests {
         #expect(model.activeCue?.source == "こんにちは")
         model.showsTranslation = true
         #expect(model.activeCue?.translation == "你好")
-        #expect(MainInputSelection.selectableCases == [.audio(.systemAudio), .audio(.microphone), .audio(.musicApp), .media])
     }
+
+    @Test func mainInputPickerKeepsApplicationAudioInsideTheMediaWorkspace() {
+        #expect(AudioInputSource.selectableCases == [.systemAudio, .microphone])
+        #expect(MainInputSelection.selectableCases == [.audio(.systemAudio), .audio(.microphone), .media])
+        #expect(MediaWorkspaceTab.allCases == [.local, .streaming])
+    }
+
+    @Test func mediaTabsRouteLocalAudioSeparatelyFromStreamingAndPreserveTheLiveInput() throws {
+        let suiteName = "MediaWorkspaceTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
+        session.audioInputSource = .microphone
+
+        #expect(session.mediaWorkspaceTab == nil)
+        #expect(session.effectiveAudioInputSource == .microphone)
+
+        session.mediaWorkspaceTab = .local
+        #expect(session.usesLocalApplicationAudio)
+        #expect(!session.usesStreamingMedia)
+        #expect(session.effectiveAudioInputSource == .application)
+        #expect(!session.canToggleSelectedLiveCapture)
+        let target = ApplicationAudioTarget(bundleIdentifier: "com.example.test-app", name: "Fixture")
+        session.selectedApplicationAudioTarget = target
+        #expect(session.canToggleSelectedLiveCapture == PlatformSupport.supportsAudioTap)
+
+        session.mediaWorkspaceTab = .streaming
+        #expect(!session.usesLocalApplicationAudio)
+        #expect(session.usesStreamingMedia)
+        #expect(!session.canToggleSelectedLiveCapture)
+        session.start()
+        #expect(!session.isRunning && !session.isStarting)
+
+        session.mediaWorkspaceTab = .local
+        #expect(session.selectedApplicationAudioTarget == target)
+        session.mediaWorkspaceTab = nil
+        #expect(session.effectiveAudioInputSource == .microphone)
+        #expect(session.audioInputSource == .microphone)
+    }
+
     @Test func captionHistoryIncludesEarlierCuesAndOnlyUsesTheSelectedDocument() {
         let model = VideoSubtitlePreloadStore()
         let videoID = "PMGSdzyRZUw"

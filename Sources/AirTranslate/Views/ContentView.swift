@@ -5,7 +5,6 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var session: TranslationSessionStore
     @Bindable var videoSubtitles: VideoSubtitlePreloadStore
-    @Binding var isMediaInputSelected: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
@@ -25,7 +24,7 @@ struct ContentView: View {
             // Keep the layout mounted when occlusion changes or the app is inactive.
             // Visibility notifications only gate accessibility announcements below.
             Group {
-                if isMediaInputSelected {
+                if session.usesStreamingMedia {
                     MediaCaptionBoardView(model: videoSubtitles)
                 } else {
                     VStack(spacing: 0) {
@@ -35,7 +34,7 @@ struct ContentView: View {
                 }
 
                 VStack(spacing: AirTranslateDesign.Spacing.xs) {
-                    if !isMediaInputSelected, let failureMessage = session.captureStartFailureMessage {
+                    if !session.usesStreamingMedia, let failureMessage = session.captureStartFailureMessage {
                         CaptureStartFailureView(
                             message: failureMessage,
                             recoveryAction: session.captureStartRecoveryAction,
@@ -45,7 +44,7 @@ struct ContentView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
-                    if !isMediaInputSelected, let toastMessage = session.toastMessage {
+                    if !session.usesStreamingMedia, let toastMessage = session.toastMessage {
                         ToastMessageView(message: toastMessage)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
@@ -63,7 +62,7 @@ struct ContentView: View {
                 captionWorkspace
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         Group {
-                            ConsoleBarView(session: session, isMediaInputSelected: $isMediaInputSelected, media: videoSubtitles)
+                            ConsoleBarView(session: session, media: videoSubtitles)
                                 .padding(.horizontal, 24)
                                 .padding(.top, isMediaInputSelected ? 18 : 8)
                                 .padding(.bottom, isMediaInputSelected ? 24 : 16)
@@ -72,9 +71,13 @@ struct ContentView: View {
                     .frame(minWidth: MediaWorkspaceLayout.captionMinimumWidth, maxWidth: .infinity, maxHeight: .infinity)
                 if isMediaInputSelected {
                     Divider()
-                    VideoSubtitlePreloadView(model: videoSubtitles, session: session) {
-                        isMediaInputSelected = false
-                    }
+                    MediaWorkspaceSidebar(
+                        model: videoSubtitles,
+                        session: session,
+                        tab: mediaTabBinding,
+                        selectedApplication: $session.selectedApplicationAudioTarget,
+                        onClose: { session.mediaWorkspaceTab = nil }
+                    )
                     .frame(width: MediaWorkspaceLayout.sidebarWidth(for: geometry.size.width))
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -83,8 +86,8 @@ struct ContentView: View {
         }
         .frame(minWidth: MediaWorkspaceLayout.minimumWindowWidth(media: isMediaInputSelected))
         .animation(reduceMotion ? nil : AirTranslateDesign.Motion.enter, value: isMediaInputSelected)
-        .onChange(of: isMediaInputSelected) { _, selected in
-            if !selected {
+        .onChange(of: session.usesStreamingMedia) { wasStreaming, isStreaming in
+            if wasStreaming && !isStreaming {
                 videoSubtitles.disconnect()
                 if videoSubtitles.overlayVisible { videoSubtitles.toggleOverlay() }
             }
@@ -100,7 +103,7 @@ struct ContentView: View {
         .sheet(isPresented: $isLibraryPresented) {
             TranscriptLibraryView(
                 session: session, subtitleCache: videoSubtitles.cache,
-                mediaTextModel: isMediaInputSelected ? videoSubtitles.translationTextModel : nil
+                mediaTextModel: session.usesStreamingMedia ? videoSubtitles.translationTextModel : nil
             )
         }
         .onAppear { [videoSubtitles] in
@@ -157,6 +160,18 @@ struct ContentView: View {
         case .retry:
             session.start()
         }
+    }
+
+    private var isMediaInputSelected: Bool { session.mediaWorkspaceTab != nil }
+
+    private var mediaTabBinding: Binding<MediaWorkspaceTab> {
+        Binding(
+            get: { session.mediaWorkspaceTab ?? session.lastMediaWorkspaceTab },
+            set: { tab in
+                guard !session.isLiveCaptureConfigurationLocked, !videoSubtitles.isConfigurationLocked else { return }
+                session.mediaWorkspaceTab = tab
+            }
+        )
     }
 
     @ToolbarContentBuilder
@@ -220,11 +235,11 @@ struct ContentView: View {
     }
 
     private var floatingCaptionsVisible: Bool {
-        isMediaInputSelected ? videoSubtitles.overlayVisible : isFloatingCaptionVisible
+        session.usesStreamingMedia ? videoSubtitles.overlayVisible : isFloatingCaptionVisible
     }
 
     private func toggleFloatingCaptions() {
-        if isMediaInputSelected {
+        if session.usesStreamingMedia {
             videoSubtitles.toggleOverlay()
             return
         }

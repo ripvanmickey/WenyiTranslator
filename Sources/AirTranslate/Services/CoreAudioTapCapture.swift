@@ -2,12 +2,50 @@ import AppKit
 import AVFoundation
 import CoreAudio
 
+struct ApplicationAudioTarget: Identifiable, Hashable, Sendable {
+    let bundleIdentifier: String
+    let name: String
+
+    var id: String { bundleIdentifier }
+
+    static func runningApplications() -> [Self] {
+        var entries = [String: Self]()
+        for app in NSWorkspace.shared.runningApplications where isSelectable(app) {
+            guard let bundleIdentifier = app.bundleIdentifier else { continue }
+            entries[bundleIdentifier] = Self(
+                bundleIdentifier: bundleIdentifier,
+                name: app.localizedName ?? bundleIdentifier
+            )
+        }
+        return entries.values.sorted { first, second in
+            let order = first.name.localizedStandardCompare(second.name)
+            return order == .orderedSame ? first.id < second.id : order == .orderedAscending
+        }
+    }
+
+    fileprivate var runningInstances: [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .filter(Self.isSelectable)
+    }
+
+    var runningProcessIdentifiers: Set<pid_t> {
+        Set(runningInstances.map(\.processIdentifier))
+    }
+
+    private static func isSelectable(_ app: NSRunningApplication) -> Bool {
+        guard let bundleIdentifier = app.bundleIdentifier, !bundleIdentifier.isEmpty else { return false }
+        return app.activationPolicy == .regular
+            && !app.isTerminated
+            && app.processIdentifier > 0
+            && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            && bundleIdentifier != Bundle.main.bundleIdentifier
+    }
+}
+
 /// Pure audio capture. Lifecycle calls are serialized by SystemAudioCapture's gate.
 /// No screen capture, playback muting, default-device changes, or automatic fallback.
 final class CoreAudioTapCapture: @unchecked Sendable {
-    private static let musicBundleID = "com.apple.Music"
-
-    enum MusicAppError: Error {
+    enum ApplicationError: Error {
         case requiresNewerMacOS
         case audioUnavailable
     }
@@ -24,22 +62,22 @@ final class CoreAudioTapCapture: @unchecked Sendable {
     private var ioProc: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "AirTranslate.CoreAudioTap.samples")
 
-    static func validateMusicAppCapture() throws {
-        _ = try musicTapDescription()
+    static func validateApplicationCapture(_ target: ApplicationAudioTarget) throws {
+        _ = try applicationTapDescription(target)
     }
 
     func start(
         sampleRate: Int,
-        musicAppOnly: Bool = false,
+        application: ApplicationAudioTarget? = nil,
         deliver: @escaping @Sendable (CMSampleBuffer) -> Void
     ) throws {
         guard #available(macOS 14.2, *) else {
-            if musicAppOnly { throw MusicAppError.requiresNewerMacOS }
+            if application != nil { throw ApplicationError.requiresNewerMacOS }
             throw NSError(domain: "Wenyi.Audio", code: 142, userInfo: [NSLocalizedDescriptionKey: "纯音频采集需要 macOS 14.2或以上。请在音频设置中改用兼容方式，或使用麦克风。"])
         }
         stop()
         do {
-            let description = try musicAppOnly ? Self.musicTapDescription() : Self.systemTapDescription()
+            let description = try application.map(Self.applicationTapDescription) ?? Self.systemTapDescription()
             description.isPrivate = true
             description.muteBehavior = .unmuted
             try check(AudioHardwareCreateProcessTap(description, &tap), "创建音频 Tap")
@@ -84,42 +122,100 @@ final class CoreAudioTapCapture: @unchecked Sendable {
         return description
     }
 
-    private static func musicTapDescription() throws -> CATapDescription {
+    private static func applicationTapDescription(_ target: ApplicationAudioTarget) throws -> CATapDescription {
         guard #available(macOS 14.2, *) else {
-            throw MusicAppError.requiresNewerMacOS
+            throw ApplicationError.requiresNewerMacOS
         }
-        let processIDs = musicAudioProcessIDs()
+        let processIDs = applicationAudioProcessIDs(target)
         guard !processIDs.isEmpty else {
-            throw MusicAppError.audioUnavailable
+            throw ApplicationError.audioUnavailable
         }
 
         let description = CATapDescription(stereoMixdownOfProcesses: processIDs)
-        if #available(macOS 26.0, *) {
-            description.bundleIDs = [musicBundleID]
-            description.isProcessRestoreEnabled = true
-        }
-        description.name = "AirTranslate Music app audio"
+        // Keep the explicitly validated processes. Restoring helper bundle identifiers
+        // on restart could pick up a different application that uses the same helper.
+        description.name = "AirTranslate application audio"
         return description
     }
 
-    private static func musicAudioProcessIDs() -> [AudioObjectID] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: musicBundleID).compactMap { app in
-            var pid = app.processIdentifier
-            guard pid > 0, !app.isTerminated else { return nil }
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var objectID = AudioObjectID(kAudioObjectUnknown)
-            var size = UInt32(MemoryLayout<AudioObjectID>.size)
-            let status = AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject), &address,
-                UInt32(MemoryLayout<pid_t>.size), &pid, &size, &objectID
-            )
-            guard status == noErr, objectID != kAudioObjectUnknown else { return nil }
-            return objectID
+    private static func applicationAudioProcessIDs(_ target: ApplicationAudioTarget) -> [AudioObjectID] {
+        let applications = target.runningInstances
+        guard !applications.isEmpty else { return [] }
+        let applicationPIDs = Set(applications.map(\.processIdentifier))
+        let bundleRoots = applications.compactMap(\.bundleURL).map { canonicalPath($0) + "/" }
+        let direct = applicationPIDs.compactMap(audioProcessID)
+        let additional = allAudioProcessIDs().filter { audioProcess in
+            guard let pid = processPID(audioProcess),
+                  pid != ProcessInfo.processInfo.processIdentifier,
+                  !applicationPIDs.contains(pid),
+                  let path = processExecutablePath(pid)
+            else { return false }
+            // Chromium and similar apps can render through embedded helpers.
+            return bundleRoots.contains { path.hasPrefix($0) }
         }
+        return Array(Set(direct + additional)).sorted()
+    }
+
+    private static func propertyAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+    }
+
+    private static func audioProcessID(_ targetPID: pid_t) -> AudioObjectID? {
+        var pid = targetPID
+        var address = propertyAddress(kAudioHardwarePropertyTranslatePIDToProcessObject)
+        var objectID = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address,
+            UInt32(MemoryLayout<pid_t>.size), &pid, &size, &objectID
+        )
+        return status == noErr && objectID != kAudioObjectUnknown ? objectID : nil
+    }
+
+    private static func allAudioProcessIDs() -> ArraySlice<AudioObjectID> {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = propertyAddress(kAudioHardwarePropertyProcessObjectList)
+        var size: UInt32 = 0
+        let stride = MemoryLayout<AudioObjectID>.stride
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr,
+              size > 0,
+              Int(size).isMultiple(of: stride)
+        else { return [] }
+
+        var processes = [AudioObjectID](repeating: kAudioObjectUnknown, count: Int(size) / stride)
+        let status = processes.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return kAudioHardwareBadPropertySizeError }
+            return AudioObjectGetPropertyData(system, &address, 0, nil, &size, base)
+        }
+        guard status == noErr else { return [] }
+        return processes.prefix(Int(size) / stride)
+    }
+
+    private static func processPID(_ process: AudioObjectID) -> pid_t? {
+        var address = propertyAddress(kAudioProcessPropertyPID)
+        var pid: pid_t = 0
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        let status = AudioObjectGetPropertyData(process, &address, 0, nil, &size, &pid)
+        return status == noErr && pid > 0 ? pid : nil
+    }
+
+    private static func processExecutablePath(_ pid: pid_t) -> String? {
+        // PROC_PIDPATHINFO_MAXSIZE is defined as 4 * MAXPATHLEN in the SDK.
+        var path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let count = path.withUnsafeMutableBytes { buffer in
+            proc_pidpath(pid, buffer.baseAddress, UInt32(buffer.count))
+        }
+        guard count > 0, let end = path.firstIndex(of: 0) else { return nil }
+        let executable = URL(fileURLWithPath: String(decoding: path[..<end], as: UTF8.self))
+        return canonicalPath(executable)
+    }
+
+    private static func canonicalPath(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     func stop() {

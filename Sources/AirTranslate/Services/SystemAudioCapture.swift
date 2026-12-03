@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreGraphics
 import ScreenCaptureKit
@@ -143,6 +144,7 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable {
     private var audioTap: CoreAudioTapCapture?
     private var tapGeneration: UInt64?
     private var tapSampleCount = 0
+    private var applicationTerminationObserver: NSObjectProtocol?
 
     init(screenRecordingAccessPolicy: ScreenRecordingAccessPolicy? = nil) {
         self.screenRecordingAccessPolicy = screenRecordingAccessPolicy
@@ -163,11 +165,11 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable {
     }
 
     @MainActor
-    func validateMusicAppCapture() throws {
+    func validateApplicationCapture(_ application: ApplicationAudioTarget) throws {
         do {
-            try CoreAudioTapCapture.validateMusicAppCapture()
+            try CoreAudioTapCapture.validateApplicationCapture(application)
         } catch {
-            throw Self.musicAppCaptureError(error)
+            throw Self.applicationCaptureError(error, application: application)
         }
     }
 
@@ -176,7 +178,7 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable {
         sampleRate: Int = 16_000,
         generation: UInt64 = 0,
         audioOnly: Bool = false,
-        musicAppOnly: Bool = false
+        application: ApplicationAudioTarget? = nil
     ) async throws {
         let operation = beginOperation()
         await operationGate.enter()
@@ -187,7 +189,7 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable {
                 generation: generation,
                 operation: operation,
                 audioOnly: audioOnly,
-                musicAppOnly: musicAppOnly
+                application: application
             )
             await operationGate.leave()
         } catch {
@@ -208,23 +210,25 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable {
         generation: UInt64,
         operation: UInt64,
         audioOnly: Bool,
-        musicAppOnly: Bool
+        application: ApplicationAudioTarget?
     ) async throws {
         await performStop()
         try ensureOperationIsCurrent(operation)
 
-        if audioOnly || musicAppOnly {
+        if audioOnly || application != nil {
             let tap = CoreAudioTapCapture()
             withStateLock { audioTap = tap; tapGeneration = generation; tapSampleCount = 0 }
             do {
-                try tap.start(sampleRate: sampleRate, musicAppOnly: musicAppOnly) { [weak self] sample in
+                if let application {
+                    try watchApplicationTermination(application, generation: generation, operation: operation)
+                }
+                try tap.start(sampleRate: sampleRate, application: application) { [weak self] sample in
                     self?.deliverTapSample(sample, generation: generation)
                 }
                 try ensureOperationIsCurrent(operation)
             } catch {
-                withStateLock { audioTap = nil; tapGeneration = nil }
-                tap.stop()
-                if musicAppOnly { throw Self.musicAppCaptureError(error) }
+                stopAudioTap()
+                if let application { throw Self.applicationCaptureError(error, application: application) }
                 throw error
             }
             return
@@ -302,12 +306,7 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable {
     }
 
     private func performStop() async {
-        let tap = withStateLock {
-            let tap = audioTap
-            audioTap = nil; tapGeneration = nil
-            return tap
-        }
-        tap?.stop()
+        stopAudioTap()
         let stream = withStateLock {
             let stream = activeStream?.stream
             activeStream = nil
@@ -319,14 +318,73 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable {
         try? await stream.stopCapture()
     }
 
-    private static func musicAppCaptureError(_ error: Error) -> Error {
+    private func stopAudioTap() {
+        if let observer = applicationTerminationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            applicationTerminationObserver = nil
+        }
+        let tap = withStateLock {
+            let tap = audioTap
+            audioTap = nil
+            tapGeneration = nil
+            return tap
+        }
+        tap?.stop()
+    }
+
+    deinit {
+        if let observer = applicationTerminationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+    }
+
+    private func watchApplicationTermination(
+        _ application: ApplicationAudioTarget,
+        generation: UInt64,
+        operation: UInt64
+    ) throws {
+        let processIDs = application.runningProcessIdentifiers
+        guard !processIDs.isEmpty else {
+            throw CaptureError.applicationAudioUnavailable(appName: application.name)
+        }
+
+        applicationTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let self,
+                  let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.bundleIdentifier == application.bundleIdentifier,
+                  processIDs.contains(app.processIdentifier)
+            else { return }
+
+            let delegate = self.withStateLock { () -> SystemAudioCaptureDelegate? in
+                guard self.operationGeneration == operation, self.tapGeneration == generation else { return nil }
+                self.operationGeneration &+= 1
+                self.tapGeneration = nil
+                return self.delegateStorage
+            }
+            delegate?.systemAudioCapture(
+                self,
+                didFail: CaptureError.applicationAudioUnavailable(appName: application.name),
+                generation: generation
+            )
+        }
+
+        guard !application.runningProcessIdentifiers.isDisjoint(with: processIDs) else {
+            throw CaptureError.applicationAudioUnavailable(appName: application.name)
+        }
+    }
+
+    private static func applicationCaptureError(_ error: Error, application: ApplicationAudioTarget) -> Error {
         switch error {
-        case CoreAudioTapCapture.MusicAppError.requiresNewerMacOS:
-            CaptureError.musicAppCaptureRequiresNewerMacOS
-        case CoreAudioTapCapture.MusicAppError.audioUnavailable:
-            CaptureError.musicAppAudioUnavailable
+        case CoreAudioTapCapture.ApplicationError.requiresNewerMacOS:
+            CaptureError.applicationAudioRequiresNewerMacOS
+        case CoreAudioTapCapture.ApplicationError.audioUnavailable:
+            CaptureError.applicationAudioUnavailable(appName: application.name)
         case let failure as CoreAudioTapCapture.Failure:
-            CaptureError.musicAppAudioTapFailed(status: failure.status)
+            CaptureError.applicationAudioTapFailed(appName: application.name, status: failure.status)
         default:
             error
         }
@@ -476,9 +534,9 @@ enum CaptureError: LocalizedError, Equatable {
     case microphoneUnavailable
     case microphoneInterrupted
     case microphoneRuntimeFailure
-    case musicAppCaptureRequiresNewerMacOS
-    case musicAppAudioUnavailable
-    case musicAppAudioTapFailed(status: Int32)
+    case applicationAudioRequiresNewerMacOS
+    case applicationAudioUnavailable(appName: String)
+    case applicationAudioTapFailed(appName: String, status: Int32)
     case noDisplay
 
     var errorDescription: String? {
@@ -503,21 +561,21 @@ enum CaptureError: LocalizedError, Equatable {
                 japanese: "マイクのキャプチャが予期せず停止しました。",
                 chineseSimplified: "麦克风捕获意外停止。"
             )
-        case .musicAppCaptureRequiresNewerMacOS:
-            AppText.musicAppCaptureRequiresNewerMacOS
-        case .musicAppAudioUnavailable:
+        case .applicationAudioRequiresNewerMacOS:
+            AppText.applicationAudioRequiresNewerMacOS
+        case .applicationAudioUnavailable(let appName):
             AppText.localized(
-                english: "Start playback in the Music app, then start listening again.",
-                korean: "음악 앱에서 재생을 시작한 후 다시 듣기를 시작하세요.",
-                japanese: "「ミュージック」アプリで再生を開始してから、聞き取りをやり直してください。",
-                chineseSimplified: "请先在「音乐」App 中播放音频，再重新开始监听。"
+                english: "Play audio in \(appName), then start listening again.",
+                korean: "\(appName)에서 오디오를 재생한 뒤 다시 듣기를 시작하세요.",
+                japanese: "「\(appName)」で音声を再生してから、聞き取りをやり直してください。",
+                chineseSimplified: "请先在「\(appName)」中播放音频，再重新开始监听。"
             )
-        case .musicAppAudioTapFailed(let status):
+        case .applicationAudioTapFailed(let appName, let status):
             AppText.localized(
-                english: "Music app audio capture failed (\(status)). Check system audio recording permission and try again.",
-                korean: "음악 앱 오디오 캡처에 실패했습니다(\(status)). 시스템 오디오 녹음 권한을 확인하고 다시 시도하세요.",
-                japanese: "「ミュージック」アプリの音声収録に失敗しました（\(status)）。システムオーディオの収録許可を確認して再試行してください。",
-                chineseSimplified: "采集「音乐」App 的音频失败（\(status)）。请检查系统音频录制权限后重试。"
+                english: "Audio capture for \(appName) failed (\(status)). Check System Audio Recording permission and try again.",
+                korean: "\(appName)의 오디오 캡처에 실패했습니다(\(status)). 시스템 오디오 녹음 권한을 확인하고 다시 시도하세요.",
+                japanese: "「\(appName)」の音声収録に失敗しました（\(status)）。システムオーディオの収録許可を確認して再試行してください。",
+                chineseSimplified: "采集「\(appName)」的音频失败（\(status)）。请检查系统音频录制权限后重试。"
             )
         case .noDisplay:
             AppText.noActiveDisplay

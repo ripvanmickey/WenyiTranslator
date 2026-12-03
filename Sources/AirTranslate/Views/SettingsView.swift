@@ -420,7 +420,7 @@ struct SettingsView: View {
                 controlBelowLabel: true
             ) {
                 Picker(AppText.audioInputSource, selection: lockedSessionConfigurationBinding($session.audioInputSource)) {
-                    ForEach(AudioInputSource.allCases) { source in
+                    ForEach(AudioInputSource.selectableCases) { source in
                         Text(source.title).tag(source)
                     }
                 }
@@ -1510,19 +1510,11 @@ enum SettingsCopy {
         )
     }
     static var audioInputDetail: String {
-        if PlatformSupport.supportsAudioTap {
-            return AppText.localized(
-                english: "Mac Audio captures system playback. Music listens only to the Music app. Microphone captures the selected input device.",
-                korean: "PC 소리는 시스템 재생음을, 음악은 음악 앱 소리만, 마이크는 선택한 입력 장치의 소리를 캡처합니다.",
-                japanese: "「Mac音声」はシステムの再生音を、「ミュージック」はミュージックアプリの音声のみを、「マイク」は選択した入力デバイスの音声を収録します。",
-                chineseSimplified: "Mac 音频监听系统播放的声音，音乐仅监听 macOS「音乐」App，麦克风监听所选输入设备。"
-            )
-        }
-        return AppText.localized(
-            english: "Mac Audio captures system playback. Microphone captures the selected input device. The Music input requires macOS 14.2 or later.",
-            korean: "PC 소리는 시스템 재생음을, 마이크는 선택한 입력 장치의 소리를 캡처합니다. 음악 입력은 macOS 14.2 이상이 필요합니다.",
-            japanese: "「Mac音声」はシステムの再生音を、「マイク」は選択した入力デバイスの音声を収録します。「ミュージック」入力には macOS 14.2 以降が必要です。",
-            chineseSimplified: "Mac 音频监听系统播放的声音，麦克风监听所选输入设备。音乐输入需要 macOS 14.2 或以上。"
+        AppText.localized(
+            english: "Mac Audio captures system playback. Microphone uses the selected input device. To listen to one app, open Media → Local.",
+            korean: "PC 소리는 시스템 재생음을, 마이크는 선택한 입력 장치의 소리를 캡처합니다. 특정 앱만 들으려면 미디어 → 로컬을 여세요.",
+            japanese: "「Mac音声」はシステムの再生音を、「マイク」は選択した入力デバイスの音声を収録します。アプリを指定するには「メディア → ローカル」を開きます。",
+            chineseSimplified: "Mac 音频监听系统播放的声音，麦克风使用所选输入设备。指定 App 请打开「媒体 → 本地」。"
         )
     }
     static var skipMusicWhileListening: String {

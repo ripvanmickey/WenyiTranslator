@@ -3,9 +3,11 @@ import Foundation
 enum AudioInputSource: String, CaseIterable, Identifiable {
     case systemAudio
     case microphone
-    case musicApp
+    case application
 
     var id: String { rawValue }
+
+    static let selectableCases: [Self] = [.systemAudio, .microphone]
 
     var usesSystemAudioCapture: Bool { self != .microphone }
 
@@ -15,8 +17,8 @@ enum AudioInputSource: String, CaseIterable, Identifiable {
             AppText.systemAudioInput
         case .microphone:
             AppText.microphoneInput
-        case .musicApp:
-            AppText.musicAppInput
+        case .application:
+            AppText.applicationAudioInput
         }
     }
 }

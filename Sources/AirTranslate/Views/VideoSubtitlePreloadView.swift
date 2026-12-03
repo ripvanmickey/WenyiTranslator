@@ -5,7 +5,6 @@ import AirTranslateCore
 struct VideoSubtitlePreloadView: View {
     @Bindable var model: VideoSubtitlePreloadStore
     @Bindable var session: TranslationSessionStore
-    var onClose: () -> Void = {}
     @Environment(\.openSettings) private var openSettings
     @State private var pendingCacheRemoval: VideoSubtitleCacheScope?
     @State private var modelConfiguration: ModelConfiguration?
@@ -26,15 +25,6 @@ struct VideoSubtitlePreloadView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) {
-                    Image(systemName: "play.rectangle").font(.system(size: 21)).foregroundStyle(AirTranslateDesign.Palette.accent)
-                    Text(AppText.ui("媒体", "Media", "メディア")).font(.system(size: 22, weight: .semibold))
-                    Spacer()
-                    Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 13)) }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .disabled(model.isConfigurationLocked).help(AppText.ui("关闭媒体设置", "Close Media Settings", "メディア設定を閉じる"))
-                        .accessibilityIdentifier("closeMediaSidebar")
-                }
                 note(AppText.ui("继续在 Chrome／Safari 播放 YouTube，字幕跟随视频时间显示。", "Play YouTube in Chrome or Safari. Captions follow the video timeline.", "Chrome／Safari で YouTube を再生すると、動画の時刻に合わせて字幕を表示します。"))
 
                 browserSyncSection
@@ -103,11 +93,9 @@ struct VideoSubtitlePreloadView: View {
                 }
             }
             .font(.system(size: 13))
-            .padding(.horizontal, 28).padding(.vertical, 26)
+            .padding(.horizontal, 28).padding(.vertical, 18)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(AirTranslateDesign.Palette.canvas)
-        .accessibilityIdentifier("mediaSettingsSidebar")
         .task(id: model.cacheSelectionKey) { await model.restoreCachedSelection() }
         .onAppear {
             ASRModelManager.shared.refresh()

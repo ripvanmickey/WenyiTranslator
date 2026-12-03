@@ -56,35 +56,29 @@ struct CaptureControlStateTests {
     }
 
     @Test @MainActor
-    func musicAppUsesSystemAudioCaptureAndRestoresIndependentlyOfTheMacAudioSetting() throws {
+    func legacyMusicInputOpensLocalMediaWithoutStartingAnotherAudioSource() throws {
         let suiteName = "CaptureControlStateTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("musicApp", forKey: "audioInputSource")
 
-        func makeSession() -> TranslationSessionStore {
-            TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
-        }
-
-        #expect(AudioInputSource.musicApp.usesSystemAudioCapture)
-        #expect(AudioInputSource.systemAudio.usesSystemAudioCapture)
-        #expect(!AudioInputSource.microphone.usesSystemAudioCapture)
-
-        let session = makeSession()
+        let session = TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
+        #expect(session.mediaWorkspaceTab == .local)
+        #expect(session.usesLocalApplicationAudio)
         #expect(session.audioInputSource == .systemAudio)
-        session.audioOnlySystemCapture = false
-        session.audioInputSource = .musicApp
-
-        let restored = makeSession()
-        #expect(restored.audioInputSource == .musicApp)
-        #expect(!restored.audioOnlySystemCapture)
+        #expect(session.effectiveAudioInputSource == .application)
+        #expect(session.selectedApplicationAudioTarget == nil)
+        #expect(!session.canToggleSelectedLiveCapture)
+        session.start()
+        #expect(!session.isRunning && !session.isStarting)
     }
 
     @Test
-    func musicAppErrorsOfferRetryOrTheSystemAudioPermission() {
-        let denied = CaptureError.musicAppAudioTapFailed(status: kAudioDevicePermissionsError)
-        #expect(CaptureStartRecoveryAction.forFailure(denied, audioInputSource: .musicApp) == .privacy(.systemAudioRecording))
+    func applicationAudioErrorsOfferRetryOrTheSystemAudioPermission() {
+        let denied = CaptureError.applicationAudioTapFailed(appName: "Fixture", status: kAudioDevicePermissionsError)
+        #expect(CaptureStartRecoveryAction.forFailure(denied, audioInputSource: .application) == .privacy(.systemAudioRecording))
         #expect(CaptureStartRecoveryAction.forFailure(
-            CaptureError.musicAppAudioUnavailable, audioInputSource: .musicApp
+            CaptureError.applicationAudioUnavailable(appName: "Fixture"), audioInputSource: .application
         ) == .retry)
     }
 

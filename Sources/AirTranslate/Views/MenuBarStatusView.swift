@@ -19,7 +19,7 @@ struct MenuBarStatusView: View {
                 session.stop()
             }
         }
-        .disabled(!session.captureControlState.canToggleCapture)
+        .disabled(!session.canToggleSelectedLiveCapture)
 
         if session.isRunning {
             Button(session.isPaused ? AppText.resume : AppText.pause,

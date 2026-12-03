@@ -270,7 +270,7 @@ enum MainInputSelection: Hashable, Identifiable {
     case media
 
     static var selectableCases: [Self] {
-        AudioInputSource.allCases.map(Self.audio) + [.media]
+        AudioInputSource.selectableCases.map(Self.audio) + [.media]
     }
 
     var id: Self { self }
@@ -281,30 +281,17 @@ enum MainInputSelection: Hashable, Identifiable {
         }
     }
 
-    var accessibilityTitle: String {
-        if self == .audio(.musicApp) {
-            return AppText.localized(
-                english: "Music app audio only",
-                korean: "음악 앱 소리만",
-                japanese: "ミュージックアプリの音声のみ",
-                chineseSimplified: "仅监听音乐 App"
-            )
-        }
-        return title
-    }
 }
 
 struct ConsoleBarView: View {
     @Bindable var session: TranslationSessionStore
-    @Binding var isMediaInputSelected: Bool
     var media: VideoSubtitlePreloadStore? = nil
     @Environment(\.openSettings) private var openSettings
     @State private var showsInputLockedAlert = false
     @FocusState private var isCaptureFocused: Bool
 
-    init(session: TranslationSessionStore, isMediaInputSelected: Binding<Bool> = .constant(false), media: VideoSubtitlePreloadStore? = nil) {
+    init(session: TranslationSessionStore, media: VideoSubtitlePreloadStore? = nil) {
         self.session = session
-        self._isMediaInputSelected = isMediaInputSelected
         self.media = media
     }
 
@@ -338,7 +325,7 @@ struct ConsoleBarView: View {
 
     @ViewBuilder
     private var outputControl: some View {
-        if isMediaInputSelected, let media {
+        if session.usesStreamingMedia, let media {
             Picker(AppText.outputMode, selection: Binding(
                 get: { media.showsTranslation }, set: { media.showsTranslation = $0 }
             )) {
@@ -362,7 +349,7 @@ struct ConsoleBarView: View {
             }
             audioSourceControl
 
-            if !isMediaInputSelected && session.audioInputSource == .microphone {
+            if session.mediaWorkspaceTab == nil && session.audioInputSource == .microphone {
                 microphoneControl
             }
 
@@ -376,7 +363,7 @@ struct ConsoleBarView: View {
 
     private var captureButton: some View {
         Button {
-            if isMediaInputSelected {
+            if session.usesStreamingMedia {
                 media?.performMainAction()
             } else if session.isRunning || session.isStarting {
                 session.stop()
@@ -385,17 +372,17 @@ struct ConsoleBarView: View {
             }
         } label: {
             HStack(spacing: AirTranslateDesign.Spacing.xs) {
-                if isMediaInputSelected ? media?.isPreparing == true : session.captureControlState.phase.showsProgress {
+                if session.usesStreamingMedia ? media?.isPreparing == true : session.captureControlState.phase.showsProgress {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Image(systemName: isMediaInputSelected ? (media?.isConfigurationLocked == true ? "stop.fill" : "play.fill") : session.captureControlState.phase.actionSystemImage)
+                    Image(systemName: session.usesStreamingMedia ? (media?.isConfigurationLocked == true ? "stop.fill" : "play.fill") : session.captureControlState.phase.actionSystemImage)
                 }
 
                 Text(captureTitle)
                     .lineLimit(1)
 
-                if !isMediaInputSelected && session.captureControlState.phase == .running {
+                if !session.usesStreamingMedia && session.captureControlState.phase == .running {
                     AudioLevelWaveform(
                         level: session.latestAudioLevel,
                         date: Date(),
@@ -410,7 +397,7 @@ struct ConsoleBarView: View {
             }
         }
         .buttonStyle(AirPillButtonStyle(kind: captureButtonKind))
-        .disabled(isMediaInputSelected ? media?.canPerformMainAction != true : !session.captureControlState.canToggleCapture)
+        .disabled(session.usesStreamingMedia ? media?.canPerformMainAction != true : !session.canToggleSelectedLiveCapture)
         .airFocusRing(cornerRadius: 22, focus: $isCaptureFocused)
         .defaultFocus($isCaptureFocused, true)
         .help(captureTitle)
@@ -419,12 +406,12 @@ struct ConsoleBarView: View {
     }
 
     private var pauseButton: some View {
-        let paused = isMediaInputSelected ? (media?.isPaused ?? true) : session.isPaused
-        let title = isMediaInputSelected
+        let paused = session.usesStreamingMedia ? (media?.isPaused ?? true) : session.isPaused
+        let title = session.usesStreamingMedia
             ? (paused ? AppText.ui("播放视频", "Play video", "動画を再生") : AppText.ui("暂停视频", "Pause video", "動画を一時停止"))
             : (paused ? AppText.resume : AppText.pause)
         return Button {
-            if isMediaInputSelected {
+            if session.usesStreamingMedia {
                 Task { await media?.togglePlayback() }
             } else { session.isPaused ? session.resume() : session.pause() }
         } label: {
@@ -432,7 +419,7 @@ struct ConsoleBarView: View {
         }
         .buttonStyle(AirIconButton())
         .airFocusRing(cornerRadius: 18)
-        .disabled(isMediaInputSelected ? media?.canTogglePlayback != true : !session.captureControlState.canTogglePause)
+        .disabled(session.usesStreamingMedia ? media?.canTogglePlayback != true : !session.captureControlState.canTogglePause)
         .help(title)
         .accessibilityLabel(title)
     }
@@ -467,9 +454,7 @@ struct ConsoleBarView: View {
     private var audioSourcePicker: some View {
         Picker(AppText.audioInputSource, selection: mainInputSelection) {
             ForEach(MainInputSelection.selectableCases) { source in
-                Text(source.title)
-                    .accessibilityLabel(source.accessibilityTitle)
-                    .tag(source)
+                Text(source.title).tag(source)
             }
         }
         .labelsHidden()
@@ -521,11 +506,7 @@ struct ConsoleBarView: View {
     }
 
     private var isConfigurationAvailable: Bool {
-        !SidebarSessionConfigurationAccess.isLocked(
-            isRunning: session.isRunning,
-            isStarting: session.isStarting,
-            isMediaActive: media?.isConfigurationLocked == true
-        )
+        !session.isLiveCaptureConfigurationLocked && media?.isConfigurationLocked != true
     }
 
     private var segmentedControlPresentation: SidebarSegmentedControlPresentation {
@@ -536,7 +517,7 @@ struct ConsoleBarView: View {
     }
 
     private var captureTitle: String {
-        if isMediaInputSelected {
+        if session.usesStreamingMedia {
             return media?.isConfigurationLocked == true
                 ? AppText.ui("停止", "Stop", "停止") : AppText.ui("开始", "Start", "開始")
         }
@@ -544,12 +525,12 @@ struct ConsoleBarView: View {
     }
 
     private var captureStateDescription: String {
-        if isMediaInputSelected { return media?.connectionStatus ?? captureTitle }
+        if session.usesStreamingMedia { return media?.connectionStatus ?? captureTitle }
         return session.captureControlState.statusTitle(statusMessage: session.statusMessage)
     }
 
     private var captureButtonKind: AirPillButtonKind {
-        if isMediaInputSelected { return media?.isConfigurationLocked == true ? .stop : .start }
+        if session.usesStreamingMedia { return media?.isConfigurationLocked == true ? .stop : .start }
         if session.captureControlState.phase == .paused { return .paused }
         if session.isRunning || session.isStarting { return .stop }
         return .start
@@ -557,14 +538,17 @@ struct ConsoleBarView: View {
 
     private var mainInputSelection: Binding<MainInputSelection> {
         Binding {
-            isMediaInputSelected ? .media : .audio(session.audioInputSource)
+            session.mediaWorkspaceTab != nil ? .media : .audio(session.audioInputSource)
         } set: { selection in
             guard isConfigurationAvailable else {
                 showsInputLockedAlert = true
                 return
             }
-            isMediaInputSelected = selection == .media
-            if case .audio(let source) = selection {
+            switch selection {
+            case .media:
+                session.mediaWorkspaceTab = session.lastMediaWorkspaceTab
+            case .audio(let source):
+                session.mediaWorkspaceTab = nil
                 session.audioInputSource = source
             }
         }

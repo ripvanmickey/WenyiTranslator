@@ -7,7 +7,6 @@ struct AirTranslateApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var session = TranslationSessionStore(usesOpenAILiveByDefault: true)
     @State private var videoSubtitles = VideoSubtitlePreloadStore()
-    @State private var isMediaInputSelected = false
 
     init() {
         appDelegate.session = session
@@ -15,10 +14,10 @@ struct AirTranslateApp: App {
 
     var body: some Scene {
         WindowGroup(AppText.appName, id: AirTranslateWindowID.main) {
-            ContentView(session: session, videoSubtitles: videoSubtitles, isMediaInputSelected: $isMediaInputSelected)
+            ContentView(session: session, videoSubtitles: videoSubtitles)
                 .environment(\.locale, AppText.interfaceLocale)
                 .frame(
-                    minWidth: MediaWorkspaceLayout.minimumWindowWidth(media: isMediaInputSelected),
+                    minWidth: MediaWorkspaceLayout.minimumWindowWidth(media: session.mediaWorkspaceTab != nil),
                     minHeight: AirTranslateDesign.mainWindowMinimumHeight
                 )
                 .tint(AirTranslateDesign.Palette.accent)
@@ -27,7 +26,7 @@ struct AirTranslateApp: App {
         .windowToolbarStyle(.unifiedCompact(showsTitle: true))
         .commands {
             CommandGroup(replacing: .newItem) {}
-            CaptureCommands(session: session, videoSubtitles: videoSubtitles, isMediaInputSelected: $isMediaInputSelected)
+            CaptureCommands(session: session, videoSubtitles: videoSubtitles)
             CaptionCommands(session: session)
         }
 
@@ -58,12 +57,11 @@ struct AirTranslateApp: App {
 private struct CaptureCommands: Commands {
     @Bindable var session: TranslationSessionStore
     @Bindable var videoSubtitles: VideoSubtitlePreloadStore
-    @Binding var isMediaInputSelected: Bool
 
     var body: some Commands {
         CommandMenu(AppText.capture) {
-            Button(isMediaInputSelected ? videoSubtitles.mainActionTitle : session.captureControlState.phase.actionTitle) {
-                if isMediaInputSelected {
+            Button(session.usesStreamingMedia ? videoSubtitles.mainActionTitle : session.captureControlState.phase.actionTitle) {
+                if session.usesStreamingMedia {
                     videoSubtitles.performMainAction()
                 } else if session.isRunning || session.isStarting {
                     session.stop()
@@ -72,14 +70,14 @@ private struct CaptureCommands: Commands {
                 }
             }
             .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(isMediaInputSelected ? !videoSubtitles.canPerformMainAction : !session.captureControlState.canToggleCapture)
+            .disabled(session.usesStreamingMedia ? !videoSubtitles.canPerformMainAction : !session.canToggleSelectedLiveCapture)
 
-            Button((isMediaInputSelected ? videoSubtitles.isPaused : session.isPaused) ? AppText.resume : AppText.pause) {
-                if isMediaInputSelected { Task { await videoSubtitles.togglePlayback() } }
+            Button((session.usesStreamingMedia ? videoSubtitles.isPaused : session.isPaused) ? AppText.resume : AppText.pause) {
+                if session.usesStreamingMedia { Task { await videoSubtitles.togglePlayback() } }
                 else { session.isPaused ? session.resume() : session.pause() }
             }
             .keyboardShortcut(.space, modifiers: [.command, .shift])
-            .disabled(isMediaInputSelected ? !videoSubtitles.canTogglePlayback : !session.captureControlState.canTogglePause)
+            .disabled(session.usesStreamingMedia ? !videoSubtitles.canTogglePlayback : !session.captureControlState.canTogglePause)
         }
     }
 }

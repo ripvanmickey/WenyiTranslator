@@ -303,8 +303,8 @@ enum AppText {
             chineseSimplified: "麦克风"
         )
     }
-    static var musicAppInput: String {
-        localized(english: "Music", korean: "음악", japanese: "ミュージック", chineseSimplified: "音乐")
+    static var applicationAudioInput: String {
+        localized(english: "App Audio", korean: "앱 오디오", japanese: "アプリ音声", chineseSimplified: "应用音频")
     }
     static var microphoneInputDevice: String {
         localized(
@@ -1425,22 +1425,15 @@ enum AppText {
             japanese: "収録を開始して Mac で音声を再生します。必要に応じて画面収録、システム音声の収録、音声認識を許可してください。", chineseSimplified: "开始监听后，在 Mac 上播放音频，并允许屏幕录制、系统音频录制和语音识别权限。"
         )
     }
-    static var musicAppCaptureRequiresNewerMacOS: String {
-        localized(
-            english: "Listening to the Music app requires macOS 14.2 or later.",
-            korean: "음악 앱을 들으려면 macOS 14.2 이상이 필요합니다.",
-            japanese: "「ミュージック」アプリの音声を聞き取るには macOS 14.2 以降が必要です。",
-            chineseSimplified: "监听「音乐」App 需要 macOS 14.2 或以上。"
-        )
+    static var applicationAudioRequiresNewerMacOS: String {
+        ui("监听应用音频需要 macOS 14.2 或以上。", "App audio capture requires macOS 14.2 or later.", "アプリ音声の収録には macOS 14.2 以降が必要です。")
     }
-    static var musicAppNoCaptionsDescription: String {
-        guard PlatformSupport.supportsAudioTap else { return musicAppCaptureRequiresNewerMacOS }
-        return localized(
-            english: "Play audio in the Music app, then start listening. Allow System Audio Recording when macOS asks.",
-            korean: "음악 앱에서 오디오를 재생한 뒤 듣기를 시작하세요. macOS가 요청하면 시스템 오디오 녹음을 허용하세요.",
-            japanese: "「ミュージック」アプリで音声を再生してから聞き取りを開始してください。macOS に求められたらシステム音声の収録を許可してください。",
-            chineseSimplified: "在「音乐」App 中播放音频，再开始监听。macOS 提示时，请允许系统音频录制。"
-        )
+    static var chooseApplicationAudioTarget: String {
+        ui("请选择正在运行的 App。", "Choose a running app.", "起動中のアプリを選択してください。")
+    }
+    static var applicationAudioNoCaptionsDescription: String {
+        guard PlatformSupport.supportsAudioTap else { return applicationAudioRequiresNewerMacOS }
+        return ui("在所选 App 播放音频，再开始监听。", "Play audio in the selected app, then start listening.", "選択したアプリで音声を再生してから、聞き取りを開始してください。")
     }
     static func gptTranscriptionNoCaptionsDescription(for source: AudioInputSource) -> String {
         switch source {
@@ -1458,8 +1451,8 @@ enum AppText {
                 japanese: "キャプチャを開始し、macOSから求められたらマイクへのアクセスを許可してください。",
                 chineseSimplified: "开始捕获，并在 macOS 提示时允许麦克风访问。"
             )
-        case .musicApp:
-            musicAppNoCaptionsDescription
+        case .application:
+            applicationAudioNoCaptionsDescription
         }
     }
     static var openPrivacySettings: String {
@@ -1559,8 +1552,8 @@ enum AppText {
             localized(english: "Starting Mac audio capture...", korean: "Mac 오디오 캡처 시작 중...", japanese: "Mac の音声収録を開始中…", chineseSimplified: "正在启动 Mac 音频采集…")
         case .microphone:
             localized(english: "Starting microphone capture...", korean: "마이크 캡처 시작 중...", japanese: "マイクの収録を開始中…", chineseSimplified: "正在启动麦克风采集…")
-        case .musicApp:
-            localized(english: "Starting Music app audio capture...", korean: "음악 앱 오디오 캡처 시작 중...", japanese: "「ミュージック」アプリの音声収録を開始中…", chineseSimplified: "正在启动「音乐」App 音频采集…")
+        case .application:
+            localized(english: "Starting app audio capture...", korean: "앱 오디오 캡처 시작 중...", japanese: "アプリ音声の収録を開始中…", chineseSimplified: "正在启动应用音频采集…")
         }
     }
     static func listeningForSpeech(from source: AudioInputSource) -> String {
@@ -1569,8 +1562,8 @@ enum AppText {
             localized(english: "Listening to Mac audio, waiting for speech...", korean: "Mac 오디오를 듣는 중, 음성을 기다리는 중...", japanese: "Mac の音声から発話を検出中…", chineseSimplified: "正在监听 Mac 音频，等待语音…")
         case .microphone:
             localized(english: "Listening to microphone, waiting for speech...", korean: "마이크를 듣는 중, 음성을 기다리는 중...", japanese: "マイク入力から発話を検出中…", chineseSimplified: "正在监听麦克风，等待语音…")
-        case .musicApp:
-            localized(english: "Listening to the Music app, waiting for speech...", korean: "음악 앱을 듣는 중, 음성을 기다리는 중...", japanese: "「ミュージック」アプリの音声から発話を検出中…", chineseSimplified: "正在监听「音乐」App，等待语音…")
+        case .application:
+            localized(english: "Listening to the selected app, waiting for speech...", korean: "선택한 앱의 음성을 기다리는 중...", japanese: "選択したアプリの音声から発話を検出中…", chineseSimplified: "正在监听所选 App，等待语音…")
         }
     }
     static var translating: String { localized(english: "Translating...", korean: "번역 중...", japanese: "翻訳中…", chineseSimplified: "正在翻译…") }
@@ -1823,7 +1816,7 @@ enum AppText {
                 korean: "마이크 오디오 수신 중(\(sampleCount) 샘플), 음성을 기다리는 중...",
                 japanese: "マイク音声を受信中（\(sampleCount) サンプル）。発話を待機しています…", chineseSimplified: "已接收麦克风音频（\(sampleCount) 个采样），等待语音…"
             )
-        case .musicApp:
+        case .application:
             listeningForSpeech(from: source)
         }
     }
@@ -1842,12 +1835,12 @@ enum AppText {
                 korean: "마이크 무음에 가까운 오디오 수신 중(\(sampleCount) 샘플, \(level) dB). 마이크 권한 또는 입력 레벨을 확인하세요.",
                 japanese: "マイク入力が小さすぎます（\(sampleCount) サンプル、\(level) dB）。権限または入力レベルを確認してください。", chineseSimplified: "麦克风声音较小（\(sampleCount) 个采样，\(level) dB），请检查麦克风权限或输入音量。"
             )
-        case .musicApp:
+        case .application:
             localized(
-                english: "Waiting for Music app audio. Check playback and System Audio Recording permission.",
-                korean: "음악 앱 오디오를 기다리는 중입니다. 재생 상태와 시스템 오디오 녹음 권한을 확인하세요.",
-                japanese: "「ミュージック」アプリの音声を待機中です。再生とシステム音声の収録権限を確認してください。",
-                chineseSimplified: "正在等待「音乐」App 音频。请检查播放状态和系统音频录制权限。"
+                english: "Waiting for app audio. Check playback and System Audio Recording permission.",
+                korean: "앱 오디오를 기다리는 중입니다. 재생 상태와 시스템 오디오 녹음 권한을 확인하세요.",
+                japanese: "アプリの音声を待機中です。再生とシステム音声の収録権限を確認してください。",
+                chineseSimplified: "正在等待所选 App 的音频。请检查播放状态和系统音频录制权限。"
             )
         }
     }
@@ -1866,12 +1859,12 @@ enum AppText {
                 korean: "마이크 오디오 수신 중(\(sampleCount) 샘플, \(level) dB), 실시간 기록 중...",
                 japanese: "マイク音声を受信して文字起こし中（\(sampleCount) サンプル、\(level) dB）…", chineseSimplified: "正在接收麦克风音频（\(sampleCount) 个采样，\(level) dB）并实时识别…"
             )
-        case .musicApp:
+        case .application:
             localized(
-                english: "Receiving Music app audio (\(sampleCount) samples, \(level) dB), transcribing live...",
-                korean: "음악 앱 오디오 수신 중(\(sampleCount) 샘플, \(level) dB), 실시간 기록 중...",
-                japanese: "「ミュージック」アプリの音声を受信して文字起こし中（\(sampleCount) サンプル、\(level) dB）…",
-                chineseSimplified: "正在接收「音乐」App 音频（\(sampleCount) 个采样，\(level) dB）并实时识别…"
+                english: "Receiving app audio (\(sampleCount) samples, \(level) dB), transcribing live...",
+                korean: "앱 오디오 수신 중(\(sampleCount) 샘플, \(level) dB), 실시간 기록 중...",
+                japanese: "アプリの音声を受信して文字起こし中（\(sampleCount) サンプル、\(level) dB）…",
+                chineseSimplified: "正在接收所选 App 的音频（\(sampleCount) 个采样，\(level) dB）并实时识别…"
             )
         }
     }

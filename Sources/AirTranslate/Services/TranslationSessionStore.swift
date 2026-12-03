@@ -71,10 +71,10 @@ enum CaptureStartRecoveryAction: Equatable {
                 return .privacy(.screenRecording)
             case .microphoneNotGranted:
                 return .privacy(.microphone)
-            case .musicAppAudioTapFailed(let status) where status == kAudioDevicePermissionsError:
+            case .applicationAudioTapFailed(_, let status) where status == kAudioDevicePermissionsError:
                 return .privacy(.systemAudioRecording)
             case .microphoneUnavailable, .microphoneInterrupted, .microphoneRuntimeFailure, .noDisplay,
-                 .musicAppCaptureRequiresNewerMacOS, .musicAppAudioUnavailable, .musicAppAudioTapFailed:
+                 .applicationAudioRequiresNewerMacOS, .applicationAudioUnavailable, .applicationAudioTapFailed:
                 return .retry
             }
         }
@@ -148,6 +148,7 @@ private enum SettingsKey {
     static let skipsMusicWhileListening = "skipsMusicWhileListening"
     static let localRecognitionEngine = "localRecognitionEngine"
     static let audioInputSource = "audioInputSource"
+    static let mediaWorkspaceTab = "mediaWorkspaceTab"
     static let selectedMicrophoneInputDeviceID = "selectedMicrophoneInputDeviceID"
     static let isAppleSourceAutoDetectionEnabled = "isAppleSourceAutoDetectionEnabled"
 }
@@ -226,6 +227,7 @@ struct StartConfiguration: Equatable {
     let audioOnlySystemCapture: Bool
     let skipsMusicWhileListening: Bool
     let audioInputSource: AudioInputSource
+    let applicationAudioTarget: ApplicationAudioTarget?
     let microphoneDeviceUniqueID: String?
     let sourceLanguage: LanguageOption
     let targetLanguage: LanguageOption
@@ -253,6 +255,7 @@ struct StartConfiguration: Equatable {
 
     init(
         audioInputSource: AudioInputSource,
+        applicationAudioTarget: ApplicationAudioTarget? = nil,
         recognitionEngine: LocalRecognitionEngine = .apple,
         speechActivity: SpeechActivitySettings = .balanced,
         nemotronRuntimeFolder: String = "",
@@ -289,6 +292,7 @@ struct StartConfiguration: Equatable {
         self.audioOnlySystemCapture = audioOnlySystemCapture
         self.skipsMusicWhileListening = skipsMusicWhileListening
         self.audioInputSource = audioInputSource
+        self.applicationAudioTarget = applicationAudioTarget
         self.microphoneDeviceUniqueID = microphoneDeviceUniqueID
         self.sourceLanguage = sourceLanguage
         self.targetLanguage = targetLanguage
@@ -996,10 +1000,10 @@ final class TranslationSessionStore {
         }
         let recognitionReport = usesManagedSpeechRecognition ? "\n\n" + managedSpeechTranscriber.diagnosticsSummary() : ""
         let captureMode: String
-        switch audioInputSource {
+        switch effectiveAudioInputSource {
         case .systemAudio: captureMode = audioOnlySystemCapture ? "纯音频 Tap" : "兼容方式"
         case .microphone: captureMode = AudioInputSource.microphone.title
-        case .musicApp: captureMode = AudioInputSource.musicApp.title
+        case .application: captureMode = selectedApplicationAudioTarget?.name ?? AudioInputSource.application.title
         }
         return "识别引擎：\(recognitionEngineTitle)\n采集：\(captureMode)\n模型：\(localTranslation.activeModelID)\n语言：\(languageSummary)\n识别（音频帧末端→文字）：\(summary(readings.compactMap(\.recognitionMS)))\n排队：\(summary(readings.compactMap(\.queueMS)))\n翻译请求→首段译文：\(summary(readings.compactMap(\.translationFirstMS)))\n音频帧末端→首段译文：\(summary(readings.compactMap(\.frameToTranslationMS)))\n\n这是识别音频范围末端的时序估算，不是人工标注的句尾延迟。暂停、重启或切换模型后应清空再测。只保留最近 1000 条数字样本，不含音频、原文、译文或密钥。" + recognitionReport
     }
@@ -1299,6 +1303,37 @@ final class TranslationSessionStore {
     }
     var audioInputSource = AudioInputSource.systemAudio {
         didSet { persistSelectedSettings() }
+    }
+    var mediaWorkspaceTab: MediaWorkspaceTab? {
+        didSet {
+            if let mediaWorkspaceTab { lastMediaWorkspaceTab = mediaWorkspaceTab }
+            guard mediaWorkspaceTab != oldValue else { return }
+            dismissCaptureStartFailure()
+            persistSelectedSettings()
+        }
+    }
+    private(set) var lastMediaWorkspaceTab = MediaWorkspaceTab.streaming
+    var selectedApplicationAudioTarget: ApplicationAudioTarget? {
+        didSet {
+            if selectedApplicationAudioTarget != oldValue { dismissCaptureStartFailure() }
+        }
+    }
+    var usesStreamingMedia: Bool { mediaWorkspaceTab == .streaming }
+    var usesLocalApplicationAudio: Bool { mediaWorkspaceTab == .local }
+    var effectiveAudioInputSource: AudioInputSource {
+        usesLocalApplicationAudio ? .application : audioInputSource
+    }
+    var isLiveCaptureConfigurationLocked: Bool { captureControlState.phase != .idle }
+    var canToggleSelectedLiveCapture: Bool {
+        guard !usesStreamingMedia, captureControlState.canToggleCapture else { return false }
+        return !usesLocalApplicationAudio || isRunning || isStarting
+            || (PlatformSupport.supportsAudioTap && selectedApplicationAudioTarget != nil)
+    }
+    var applicationAudioEmptyDescription: String {
+        if PlatformSupport.supportsAudioTap && selectedApplicationAudioTarget == nil {
+            return AppText.chooseApplicationAudioTarget
+        }
+        return AppText.applicationAudioNoCaptionsDescription
     }
     var selectedMicrophoneInputDeviceID = MicrophoneInputDevice.systemDefaultID {
         didSet { persistSelectedSettings() }
@@ -1751,7 +1786,26 @@ final class TranslationSessionStore {
     }
 
     func start() {
-        guard !isRunning, !isStarting else { return }
+        guard !usesStreamingMedia, !isLiveCaptureConfigurationLocked else { return }
+        if usesLocalApplicationAudio {
+            guard PlatformSupport.supportsAudioTap else {
+                presentCaptureStartFailure(AppText.applicationAudioRequiresNewerMacOS, recoveryAction: nil)
+                return
+            }
+            guard let selectedApplicationAudioTarget else {
+                presentCaptureStartFailure(AppText.chooseApplicationAudioTarget, recoveryAction: nil)
+                return
+            }
+            do {
+                try systemAudioCapture.validateApplicationCapture(selectedApplicationAudioTarget)
+            } catch {
+                presentCaptureStartFailure(
+                    AppText.startFailed(error.localizedDescription),
+                    recoveryAction: .forFailure(error, audioInputSource: .application)
+                )
+                return
+            }
+        }
         cancelSavedTitleGeneration()
         cancelTranscriptCleanup()
 
@@ -1831,8 +1885,8 @@ final class TranslationSessionStore {
                 : AppText.checkingScreenPermission
         case .microphone:
             statusMessage = AppText.checkingMicrophonePermission
-        case .musicApp:
-            statusMessage = AppText.startingCapture(for: .musicApp)
+        case .application:
+            statusMessage = AppText.startingCapture(for: .application)
         }
 
         captureStartTask = Task { @MainActor [weak self] in
@@ -1844,9 +1898,6 @@ final class TranslationSessionStore {
                     self.captureStopTask = nil
                 }
                 try validatePipelineStart(generation: generation, configuration: configuration)
-                if configuration.audioInputSource == .musicApp {
-                    try systemAudioCapture.validateMusicAppCapture()
-                }
                 if configuration.openAITranslationModel.isEnabled || configuration.openAITranscriptionModel.isEnabled {
                     statusMessage = AppText.ui("正在读取 OpenAI 密钥…", "Reading the OpenAI key…", "OpenAI キーを読み取り中…")
                     // Check access without interrupting capture with a Keychain prompt.
@@ -1897,12 +1948,18 @@ final class TranslationSessionStore {
 
                 statusMessage = AppText.startingCapture(for: configuration.audioInputSource)
                 switch configuration.audioInputSource {
-                case .systemAudio, .musicApp:
+                case .systemAudio:
                     try await systemAudioCapture.start(
                         sampleRate: configuration.sampleRate,
                         generation: generation,
-                        audioOnly: configuration.audioOnlySystemCapture,
-                        musicAppOnly: configuration.audioInputSource == .musicApp
+                        audioOnly: configuration.audioOnlySystemCapture
+                    )
+                case .application:
+                    guard let application = configuration.applicationAudioTarget else { throw CancellationError() }
+                    try await systemAudioCapture.start(
+                        sampleRate: configuration.sampleRate,
+                        generation: generation,
+                        application: application
                     )
                 case .microphone:
                     try await microphoneAudioCapture.start(
@@ -2234,7 +2291,8 @@ final class TranslationSessionStore {
 
     private func currentStartConfiguration() -> StartConfiguration {
         StartConfiguration(
-            audioInputSource: audioInputSource,
+            audioInputSource: effectiveAudioInputSource,
+            applicationAudioTarget: usesLocalApplicationAudio ? selectedApplicationAudioTarget : nil,
             recognitionEngine: recognitionEngine,
             speechActivity: speechActivity,
             nemotronRuntimeFolder: nemotronRuntimeFolder,
@@ -2529,7 +2587,7 @@ final class TranslationSessionStore {
         setCaptionersPaused(false)
         isPaused = false
         lastRecognitionAt = Date()
-        captureStatusCopy = .listening(audioInputSource)
+        captureStatusCopy = .listening(effectiveAudioInputSource)
     }
 
     func confirmAutoDetectionLanguageChange() {
@@ -2546,7 +2604,7 @@ final class TranslationSessionStore {
         setCaptionersPaused(false)
         isPaused = false
         lastRecognitionAt = Date()
-        captureStatusCopy = .listening(audioInputSource)
+        captureStatusCopy = .listening(effectiveAudioInputSource)
 
         if didSaveTranscript {
             showToast(AppText.transcriptSavedToast)
@@ -2569,7 +2627,7 @@ final class TranslationSessionStore {
         setCaptionersPaused(false)
         isPaused = false
         lastRecognitionAt = Date()
-        captureStatusCopy = .listening(audioInputSource)
+        captureStatusCopy = .listening(effectiveAudioInputSource)
     }
 
     func showAppleSourceAutoDetectionUnavailableNotice() {
@@ -2589,12 +2647,12 @@ final class TranslationSessionStore {
     }
 
     func openPrivacySettings() {
-        switch audioInputSource {
+        switch effectiveAudioInputSource {
         case .systemAudio:
             openPrivacySettings(audioOnlySystemCapture ? .systemAudioRecording : .screenRecording)
         case .microphone:
             openPrivacySettings(.microphone)
-        case .musicApp:
+        case .application:
             openPrivacySettings(.systemAudioRecording)
         }
     }
@@ -3164,7 +3222,7 @@ final class TranslationSessionStore {
                 floatingNoticeText = nil
             }
             if statusMessage == AppText.translationDisabledForSpeechOnly {
-                captureStatusCopy = isRunning ? .listening(audioInputSource) : .ready
+                captureStatusCopy = isRunning ? .listening(effectiveAudioInputSource) : .ready
             }
             transcribeOnlyNoticeDismissTask = nil
         }
@@ -3871,7 +3929,8 @@ final class TranslationSessionStore {
         activeCaptionerGeneration = generation
 
         if configuration.openAITranscriptionModel.isEnabled {
-            let context = configuration.isUsingGPTTranscriptionMode ? await videoTranscriptionContext?() : nil
+            let context = configuration.isUsingGPTTranscriptionMode && configuration.audioInputSource != .application
+                ? await videoTranscriptionContext?() : nil
             try validatePipelineStart(generation: generation, configuration: configuration)
             try await openAITranscriber.start(
                 language: configuration.sourceLanguage,
@@ -4347,7 +4406,7 @@ final class TranslationSessionStore {
         let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
-        guard audioInputSource.usesSystemAudioCapture, !isTranscribeOnlyMode else {
+        guard effectiveAudioInputSource.usesSystemAudioCapture, !isTranscribeOnlyMode else {
             presentGPTLiveTranscript(text, language: update.language, isFinal: update.isFinal)
             return
         }
@@ -4538,7 +4597,7 @@ final class TranslationSessionStore {
                 )
                 isReconnectingNariSTT = false
                 isPaused = false
-                captureStatusCopy = .listening(audioInputSource)
+                captureStatusCopy = .listening(effectiveAudioInputSource)
             } catch is CancellationError {
             } catch {
                 receiveNariError(error, service: service, generation: generation)
@@ -4742,7 +4801,7 @@ final class TranslationSessionStore {
                 )
                 isReconnectingQwenTranslation = false
                 isPaused = false
-                captureStatusCopy = .listening(audioInputSource)
+                captureStatusCopy = .listening(effectiveAudioInputSource)
             } catch is CancellationError {
             } catch {
                 receiveQwenError(error, service: service, generation: generation)
@@ -4846,7 +4905,7 @@ final class TranslationSessionStore {
                 )
                 isReconnectingGrokSTT = false
                 isPaused = false
-                captureStatusCopy = .listening(audioInputSource)
+                captureStatusCopy = .listening(effectiveAudioInputSource)
             } catch is CancellationError {
             } catch {
                 receiveGrokError(error, service: service, generation: generation)
@@ -5291,9 +5350,16 @@ final class TranslationSessionStore {
         }
         audioOnlySystemCapture = defaults.bool(forKey: SettingsKey.audioOnlySystemCapture)
         skipsMusicWhileListening = defaults.bool(forKey: SettingsKey.skipsMusicWhileListening)
-        if let audioInputSourceID = defaults.string(forKey: SettingsKey.audioInputSource),
-           let source = AudioInputSource(rawValue: audioInputSourceID) {
-            audioInputSource = source
+        let savedAudioInput = defaults.string(forKey: SettingsKey.audioInputSource)
+        let savedTab = defaults.string(forKey: SettingsKey.mediaWorkspaceTab).flatMap(MediaWorkspaceTab.init(rawValue:))
+        if savedAudioInput == "musicApp" {
+            mediaWorkspaceTab = .local
+        } else {
+            if let savedAudioInput, let source = AudioInputSource(rawValue: savedAudioInput),
+               AudioInputSource.selectableCases.contains(source) {
+                audioInputSource = source
+            }
+            mediaWorkspaceTab = savedTab
         }
         if let deviceID = defaults.string(forKey: SettingsKey.selectedMicrophoneInputDeviceID) {
             selectedMicrophoneInputDeviceID = deviceID
@@ -5487,6 +5553,7 @@ final class TranslationSessionStore {
         defaults.set(audioOnlySystemCapture, forKey: SettingsKey.audioOnlySystemCapture)
         defaults.set(skipsMusicWhileListening, forKey: SettingsKey.skipsMusicWhileListening)
         defaults.set(audioInputSource.id, forKey: SettingsKey.audioInputSource)
+        defaults.set(mediaWorkspaceTab?.rawValue, forKey: SettingsKey.mediaWorkspaceTab)
         defaults.set(selectedMicrophoneInputDeviceID, forKey: SettingsKey.selectedMicrophoneInputDeviceID)
         defaults.set(isAppleSourceAutoDetectionEnabled, forKey: SettingsKey.isAppleSourceAutoDetectionEnabled)
     }
@@ -9431,7 +9498,7 @@ extension TranslationSessionStore: SystemAudioCaptureDelegate {
 
     private func audioStatusMessage(sampleCount: Int, level: Float?) -> String {
         guard let level else {
-            return AppText.receivingAudioWaiting(sampleCount: sampleCount, source: audioInputSource)
+            return AppText.receivingAudioWaiting(sampleCount: sampleCount, source: effectiveAudioInputSource)
         }
 
         let roundedLevel = Int(level.rounded())
@@ -9439,14 +9506,14 @@ extension TranslationSessionStore: SystemAudioCaptureDelegate {
             return AppText.receivingSilentAudio(
                 sampleCount: sampleCount,
                 level: roundedLevel,
-                source: audioInputSource
+                source: effectiveAudioInputSource
             )
         }
 
         return AppText.receivingAudioTranscribing(
             sampleCount: sampleCount,
             level: roundedLevel,
-            source: audioInputSource
+            source: effectiveAudioInputSource
         )
     }
 }
