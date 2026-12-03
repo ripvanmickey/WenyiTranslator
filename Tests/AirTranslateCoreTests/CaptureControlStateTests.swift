@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import Foundation
 import Testing
 @testable import AirTranslate
@@ -52,6 +53,39 @@ struct CaptureControlStateTests {
         let state = CaptureControlState(isRunning: true, isStarting: false, isPaused: false)
         #expect(state.statusTitle(statusMessage: "Silent input; check permissions") == AppText.listening)
         #expect(state.phase == .running)
+    }
+
+    @Test @MainActor
+    func musicAppUsesSystemAudioCaptureAndRestoresIndependentlyOfTheMacAudioSetting() throws {
+        let suiteName = "CaptureControlStateTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        func makeSession() -> TranslationSessionStore {
+            TranslationSessionStore(modelAvailabilityProvider: { _, _ in [:] }, settingsDefaults: defaults)
+        }
+
+        #expect(AudioInputSource.musicApp.usesSystemAudioCapture)
+        #expect(AudioInputSource.systemAudio.usesSystemAudioCapture)
+        #expect(!AudioInputSource.microphone.usesSystemAudioCapture)
+
+        let session = makeSession()
+        #expect(session.audioInputSource == .systemAudio)
+        session.audioOnlySystemCapture = false
+        session.audioInputSource = .musicApp
+
+        let restored = makeSession()
+        #expect(restored.audioInputSource == .musicApp)
+        #expect(!restored.audioOnlySystemCapture)
+    }
+
+    @Test
+    func musicAppErrorsOfferRetryOrTheSystemAudioPermission() {
+        let denied = CaptureError.musicAppAudioTapFailed(status: kAudioDevicePermissionsError)
+        #expect(CaptureStartRecoveryAction.forFailure(denied, audioInputSource: .musicApp) == .privacy(.systemAudioRecording))
+        #expect(CaptureStartRecoveryAction.forFailure(
+            CaptureError.musicAppAudioUnavailable, audioInputSource: .musicApp
+        ) == .retry)
     }
 
     @Test @MainActor

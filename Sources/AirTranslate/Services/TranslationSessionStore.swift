@@ -1,6 +1,7 @@
 import AVFAudio
 import AppKit
 import AirTranslateCore
+import CoreAudio
 import Foundation
 import Observation
 import SwiftUI
@@ -70,7 +71,10 @@ enum CaptureStartRecoveryAction: Equatable {
                 return .privacy(.screenRecording)
             case .microphoneNotGranted:
                 return .privacy(.microphone)
-            case .microphoneUnavailable, .microphoneInterrupted, .microphoneRuntimeFailure, .noDisplay:
+            case .musicAppAudioTapFailed(let status) where status == kAudioDevicePermissionsError:
+                return .privacy(.systemAudioRecording)
+            case .microphoneUnavailable, .microphoneInterrupted, .microphoneRuntimeFailure, .noDisplay,
+                 .musicAppCaptureRequiresNewerMacOS, .musicAppAudioUnavailable, .musicAppAudioTapFailed:
                 return .retry
             }
         }
@@ -991,7 +995,13 @@ final class TranslationSessionStore {
             return String(format: "P50 %.0f ms · P95 %.0f ms · %d 个样本", median, p95, sorted.count)
         }
         let recognitionReport = usesManagedSpeechRecognition ? "\n\n" + managedSpeechTranscriber.diagnosticsSummary() : ""
-        return "识别引擎：\(recognitionEngineTitle)\n采集：\(audioOnlySystemCapture ? "纯音频 Tap" : "兼容方式")\n模型：\(localTranslation.activeModelID)\n语言：\(languageSummary)\n识别（音频帧末端→文字）：\(summary(readings.compactMap(\.recognitionMS)))\n排队：\(summary(readings.compactMap(\.queueMS)))\n翻译请求→首段译文：\(summary(readings.compactMap(\.translationFirstMS)))\n音频帧末端→首段译文：\(summary(readings.compactMap(\.frameToTranslationMS)))\n\n这是识别音频范围末端的时序估算，不是人工标注的句尾延迟。暂停、重启或切换模型后应清空再测。只保留最近 1000 条数字样本，不含音频、原文、译文或密钥。" + recognitionReport
+        let captureMode: String
+        switch audioInputSource {
+        case .systemAudio: captureMode = audioOnlySystemCapture ? "纯音频 Tap" : "兼容方式"
+        case .microphone: captureMode = AudioInputSource.microphone.title
+        case .musicApp: captureMode = AudioInputSource.musicApp.title
+        }
+        return "识别引擎：\(recognitionEngineTitle)\n采集：\(captureMode)\n模型：\(localTranslation.activeModelID)\n语言：\(languageSummary)\n识别（音频帧末端→文字）：\(summary(readings.compactMap(\.recognitionMS)))\n排队：\(summary(readings.compactMap(\.queueMS)))\n翻译请求→首段译文：\(summary(readings.compactMap(\.translationFirstMS)))\n音频帧末端→首段译文：\(summary(readings.compactMap(\.frameToTranslationMS)))\n\n这是识别音频范围末端的时序估算，不是人工标注的句尾延迟。暂停、重启或切换模型后应清空再测。只保留最近 1000 条数字样本，不含音频、原文、译文或密钥。" + recognitionReport
     }
 
     private var storedLocalTranslation = LocalTranslationConfiguration()
@@ -1814,9 +1824,16 @@ final class TranslationSessionStore {
         isPaused = false
         setCaptionersPaused(false)
         isStarting = true
-        statusMessage = configuration.audioInputSource == .microphone
-            ? AppText.checkingMicrophonePermission
-            : (configuration.audioOnlySystemCapture ? AppText.ui("准备纯音频采集…", "Preparing audio-only capture…", "音声のみの収録を準備中…") : AppText.checkingScreenPermission)
+        switch configuration.audioInputSource {
+        case .systemAudio:
+            statusMessage = configuration.audioOnlySystemCapture
+                ? AppText.ui("准备纯音频采集…", "Preparing audio-only capture…", "音声のみの収録を準備中…")
+                : AppText.checkingScreenPermission
+        case .microphone:
+            statusMessage = AppText.checkingMicrophonePermission
+        case .musicApp:
+            statusMessage = AppText.startingCapture(for: .musicApp)
+        }
 
         captureStartTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1827,6 +1844,9 @@ final class TranslationSessionStore {
                     self.captureStopTask = nil
                 }
                 try validatePipelineStart(generation: generation, configuration: configuration)
+                if configuration.audioInputSource == .musicApp {
+                    try systemAudioCapture.validateMusicAppCapture()
+                }
                 if configuration.openAITranslationModel.isEnabled || configuration.openAITranscriptionModel.isEnabled {
                     statusMessage = AppText.ui("正在读取 OpenAI 密钥…", "Reading the OpenAI key…", "OpenAI キーを読み取り中…")
                     // Check access without interrupting capture with a Keychain prompt.
@@ -1877,11 +1897,12 @@ final class TranslationSessionStore {
 
                 statusMessage = AppText.startingCapture(for: configuration.audioInputSource)
                 switch configuration.audioInputSource {
-                case .systemAudio:
+                case .systemAudio, .musicApp:
                     try await systemAudioCapture.start(
                         sampleRate: configuration.sampleRate,
                         generation: generation,
-                        audioOnly: configuration.audioOnlySystemCapture
+                        audioOnly: configuration.audioOnlySystemCapture,
+                        musicAppOnly: configuration.audioInputSource == .musicApp
                     )
                 case .microphone:
                     try await microphoneAudioCapture.start(
@@ -2312,7 +2333,7 @@ final class TranslationSessionStore {
         generation: UInt64,
         configuration: StartConfiguration
     ) async {
-        if configuration.audioInputSource == .systemAudio,
+        if configuration.audioInputSource.usesSystemAudioCapture,
            SystemAudioCapture.isUserStoppedError(error) {
             handleSystemAudioCaptureStoppedByUser(generation: generation)
             return
@@ -2568,7 +2589,14 @@ final class TranslationSessionStore {
     }
 
     func openPrivacySettings() {
-        openPrivacySettings(audioInputSource == .microphone ? .microphone : (audioOnlySystemCapture ? .systemAudioRecording : .screenRecording))
+        switch audioInputSource {
+        case .systemAudio:
+            openPrivacySettings(audioOnlySystemCapture ? .systemAudioRecording : .screenRecording)
+        case .microphone:
+            openPrivacySettings(.microphone)
+        case .musicApp:
+            openPrivacySettings(.systemAudioRecording)
+        }
     }
 
     func openPrivacySettings(_ pane: PrivacySettingsPane) {
@@ -4319,7 +4347,7 @@ final class TranslationSessionStore {
         let text = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
-        guard audioInputSource == .systemAudio, !isTranscribeOnlyMode else {
+        guard audioInputSource.usesSystemAudioCapture, !isTranscribeOnlyMode else {
             presentGPTLiveTranscript(text, language: update.language, isFinal: update.isFinal)
             return
         }

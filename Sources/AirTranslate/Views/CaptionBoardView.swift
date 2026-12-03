@@ -59,6 +59,9 @@ private struct ModernCaptionTranscriptFeed: View {
     }
 
     private var emptyStateDescription: String {
+        if session.audioInputSource == .musicApp {
+            return AppText.musicAppNoCaptionsDescription
+        }
         if session.isUsingGeminiTranscriptionMode {
             return AppText.localized(
                 english: "Start capture to see automatically detected source captions.",
@@ -1243,7 +1246,12 @@ private struct LegacyCaptionTranscriptFeed: View {
     private var latestKey: String { session.lines.last.map { $0.id.uuidString + ":" + String($0.revision) } ?? "" }
     var body: some View {
         if !session.hasTranscriptContent && !session.isRunning {
-            StageEmptyStateView(session: session, description: AppText.noCaptionsDescription)
+            StageEmptyStateView(
+                session: session,
+                description: session.audioInputSource == .musicApp
+                    ? AppText.musicAppNoCaptionsDescription
+                    : AppText.noCaptionsDescription
+            )
         } else {
             GeometryReader { viewport in
                 ScrollViewReader { reader in

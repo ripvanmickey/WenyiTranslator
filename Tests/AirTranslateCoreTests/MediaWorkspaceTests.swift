@@ -1055,18 +1055,21 @@ struct MediaWorkspaceTests {
         #expect(cue.start == 0)
     }
 
-    @Test func localizedMediaTextAndControlsFitEnglishAndJapanese() {
+    @Test func localizedMediaTextAndControlsFitSupportedLanguages() {
         let original = InterfaceLocalization.shared.preference
         defer { InterfaceLocalization.shared.preference = original }
         let model = VideoSubtitlePreloadStore()
-        for (language, brand) in [(AppInterfaceLanguage.english, "Wenyi"), (.japanese, "聞訳"), (.chineseSimplified, "闻译")] {
+        let localizedBrands: [(AppInterfaceLanguage, String)] = [
+            (.english, "Wenyi"), (.japanese, "聞訳"), (.chineseSimplified, "闻译")
+        ]
+        for (language, brand) in localizedBrands {
             InterfaceLocalization.shared.preference = language
             #expect(AppText.appName == brand)
             #expect(AppText.openAirTranslate.contains(brand))
             #expect(AppText.quitAirTranslate.contains(brand))
             let metrics = ConsoleLayoutMetrics.current
             let font = NSFont.systemFont(ofSize: 14, weight: .medium)
-            let inputWidth = MainInputSelection.allCases.reduce(CGFloat(0)) { $0 + ($1.title as NSString).size(withAttributes: [.font: font]).width + 24 }
+            let inputWidth = MainInputSelection.selectableCases.reduce(CGFloat(0)) { $0 + ($1.title as NSString).size(withAttributes: [.font: font]).width + 24 }
             let outputWidth = [ConsoleLayoutMetrics.originalOnly, ConsoleLayoutMetrics.bilingual].reduce(CGFloat(0)) { $0 + ($1 as NSString).size(withAttributes: [.font: font]).width + 24 }
             #expect(inputWidth <= metrics.inputWidth)
             #expect(outputWidth <= metrics.outputWidth)
@@ -1319,7 +1322,7 @@ struct MediaWorkspaceTests {
         #expect(model.activeCue?.source == "こんにちは")
         model.showsTranslation = true
         #expect(model.activeCue?.translation == "你好")
-        #expect(MainInputSelection.allCases == [.systemAudio, .microphone, .media])
+        #expect(MainInputSelection.selectableCases == [.audio(.systemAudio), .audio(.microphone), .audio(.musicApp), .media])
     }
     @Test func captionHistoryIncludesEarlierCuesAndOnlyUsesTheSelectedDocument() {
         let model = VideoSubtitlePreloadStore()

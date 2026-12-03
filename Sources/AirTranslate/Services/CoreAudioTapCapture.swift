@@ -1,9 +1,17 @@
+import AppKit
 import AVFoundation
 import CoreAudio
 
 /// Pure audio capture. Lifecycle calls are serialized by SystemAudioCapture's gate.
 /// No screen capture, playback muting, default-device changes, or automatic fallback.
 final class CoreAudioTapCapture: @unchecked Sendable {
+    private static let musicBundleID = "com.apple.Music"
+
+    enum MusicAppError: Error {
+        case requiresNewerMacOS
+        case audioUnavailable
+    }
+
     struct Failure: LocalizedError {
         let stage: String
         let status: OSStatus
@@ -16,21 +24,28 @@ final class CoreAudioTapCapture: @unchecked Sendable {
     private var ioProc: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "AirTranslate.CoreAudioTap.samples")
 
-    func start(sampleRate: Int, deliver: @escaping @Sendable (CMSampleBuffer) -> Void) throws {
+    static func validateMusicAppCapture() throws {
+        _ = try musicTapDescription()
+    }
+
+    func start(
+        sampleRate: Int,
+        musicAppOnly: Bool = false,
+        deliver: @escaping @Sendable (CMSampleBuffer) -> Void
+    ) throws {
         guard #available(macOS 14.2, *) else {
+            if musicAppOnly { throw MusicAppError.requiresNewerMacOS }
             throw NSError(domain: "Wenyi.Audio", code: 142, userInfo: [NSLocalizedDescriptionKey: "纯音频采集需要 macOS 14.2或以上。请在音频设置中改用兼容方式，或使用麦克风。"])
         }
         stop()
         do {
-            // Exclude our own output so synthesized audio is not re-transcribed.
-            // macOS 26 can exclude by bundle ID, including before our process
-            // has created an audio device. A silent app may have no process object yet.
-            let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-            if #available(macOS 26.0, *), let bundleID = Bundle.main.bundleIdentifier { description.bundleIDs = [bundleID] }
-            description.name = "AirTranslate audio only"
+            let description = try musicAppOnly ? Self.musicTapDescription() : Self.systemTapDescription()
             description.isPrivate = true
             description.muteBehavior = .unmuted
             try check(AudioHardwareCreateProcessTap(description, &tap), "创建音频 Tap")
+            guard tap != kAudioObjectUnknown else {
+                throw Failure(stage: "创建音频 Tap", status: Int32(kAudioHardwareBadObjectError))
+            }
             var format = AudioStreamBasicDescription()
             var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -56,6 +71,54 @@ final class CoreAudioTapCapture: @unchecked Sendable {
         } catch {
             stop()
             throw error
+        }
+    }
+
+    private static func systemTapDescription() -> CATapDescription {
+        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        // Exclude our own output even before our process has created an audio device.
+        if #available(macOS 26.0, *), let bundleID = Bundle.main.bundleIdentifier {
+            description.bundleIDs = [bundleID]
+        }
+        description.name = "AirTranslate audio only"
+        return description
+    }
+
+    private static func musicTapDescription() throws -> CATapDescription {
+        guard #available(macOS 14.2, *) else {
+            throw MusicAppError.requiresNewerMacOS
+        }
+        let processIDs = musicAudioProcessIDs()
+        guard !processIDs.isEmpty else {
+            throw MusicAppError.audioUnavailable
+        }
+
+        let description = CATapDescription(stereoMixdownOfProcesses: processIDs)
+        if #available(macOS 26.0, *) {
+            description.bundleIDs = [musicBundleID]
+            description.isProcessRestoreEnabled = true
+        }
+        description.name = "AirTranslate Music app audio"
+        return description
+    }
+
+    private static func musicAudioProcessIDs() -> [AudioObjectID] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: musicBundleID).compactMap { app in
+            var pid = app.processIdentifier
+            guard pid > 0, !app.isTerminated else { return nil }
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var objectID = AudioObjectID(kAudioObjectUnknown)
+            var size = UInt32(MemoryLayout<AudioObjectID>.size)
+            let status = AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject), &address,
+                UInt32(MemoryLayout<pid_t>.size), &pid, &size, &objectID
+            )
+            guard status == noErr, objectID != kAudioObjectUnknown else { return nil }
+            return objectID
         }
     }
 

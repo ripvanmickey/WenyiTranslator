@@ -469,9 +469,7 @@ struct SettingsView: View {
 
             SettingsControlRow(
                 title: AppText.microphoneInputDevice,
-                detail: session.audioInputSource == .microphone
-                    ? SettingsCopy.microphoneDeviceDetail
-                    : SettingsCopy.microphoneDeviceUnavailableForSystemAudioDetail,
+                detail: SettingsCopy.microphoneDeviceDetail,
                 systemImage: "mic",
                 controlBelowLabel: true
             ) {
@@ -1512,10 +1510,19 @@ enum SettingsCopy {
         )
     }
     static var audioInputDetail: String {
-        AppText.localized(
-            english: "Mac audio captures system playback. Microphone captures the selected input device.",
-            korean: "PC 소리는 시스템 재생음을, 마이크는 선택한 입력 장치를 캡처합니다.",
-            japanese: "「Mac の音声」はシステムの再生音を、「マイク」は選択した入力デバイスの音声を収録します。", chineseSimplified: "Mac 音频采集系统播放的声音，麦克风采集所选输入设备的声音。"
+        if PlatformSupport.supportsAudioTap {
+            return AppText.localized(
+                english: "Mac Audio captures system playback. Music listens only to the Music app. Microphone captures the selected input device.",
+                korean: "PC 소리는 시스템 재생음을, 음악은 음악 앱 소리만, 마이크는 선택한 입력 장치의 소리를 캡처합니다.",
+                japanese: "「Mac音声」はシステムの再生音を、「ミュージック」はミュージックアプリの音声のみを、「マイク」は選択した入力デバイスの音声を収録します。",
+                chineseSimplified: "Mac 音频监听系统播放的声音，音乐仅监听 macOS「音乐」App，麦克风监听所选输入设备。"
+            )
+        }
+        return AppText.localized(
+            english: "Mac Audio captures system playback. Microphone captures the selected input device. The Music input requires macOS 14.2 or later.",
+            korean: "PC 소리는 시스템 재생음을, 마이크는 선택한 입력 장치의 소리를 캡처합니다. 음악 입력은 macOS 14.2 이상이 필요합니다.",
+            japanese: "「Mac音声」はシステムの再生音を、「マイク」は選択した入力デバイスの音声を収録します。「ミュージック」入力には macOS 14.2 以降が必要です。",
+            chineseSimplified: "Mac 音频监听系统播放的声音，麦克风监听所选输入设备。音乐输入需要 macOS 14.2 或以上。"
         )
     }
     static var skipMusicWhileListening: String {
@@ -1528,10 +1535,10 @@ enum SettingsCopy {
     }
     static var skipMusicWhileListeningDetail: String {
         AppText.localized(
-            english: "For Mac Audio and Microphone, skip captions when there is only music or singing. Keep speech, including speech over background music. Captions may appear slightly later. Stop listening to change this setting.",
-            korean: "PC 소리와 마이크 입력에서 음악이나 노래만 들리는 구간의 자막을 건너뜁니다. 배경 음악 위에 말소리가 들리면 자막을 계속 표시합니다. 자막 표시가 조금 늦어질 수 있습니다. 듣기를 중지한 후 변경할 수 있습니다.",
-            japanese: "「Mac の音声」と「マイク」で、音楽や歌声だけの区間の字幕をスキップします。BGM に重なる話し声は引き続き字幕にします。表示が少し遅れることがあります。変更するには聞き取りを停止してください。",
-            chineseSimplified: "适用于 Mac 音频和麦克风监听。只有音乐或歌唱时跳过字幕。背景音乐中有人讲话时仍会出字幕。开启后字幕可能稍晚显示，停止监听后可更改。"
+            english: "During live listening, skip captions when there is only music or singing. Keep speech, including speech over background music. Captions may appear slightly later. Stop listening to change this setting.",
+            korean: "실시간 듣기 중 음악이나 노래만 들리는 구간의 자막을 건너뜁니다. 배경 음악 위에 말소리가 들리면 자막을 계속 표시합니다. 자막 표시가 조금 늦어질 수 있습니다. 듣기를 중지한 후 변경할 수 있습니다.",
+            japanese: "リアルタイムの聞き取りで、音楽や歌声だけの区間の字幕をスキップします。BGM に重なる話し声は引き続き字幕にします。表示が少し遅れることがあります。変更するには聞き取りを停止してください。",
+            chineseSimplified: "实时监听时，只有音乐或歌唱的片段会跳过字幕。背景音乐中有人讲话时仍会出字幕。开启后字幕可能稍晚显示，停止监听后可更改。"
         )
     }
     static var microphoneDeviceDetail: String {
@@ -1540,14 +1547,6 @@ enum SettingsCopy {
             korean: "마이크 입력을 선택했을 때 사용할 수 있습니다.",
             japanese: "マイク入力を選択したときに使用できます。",
             chineseSimplified: "仅在选择麦克风输入时可用。"
-        )
-    }
-    static var microphoneDeviceUnavailableForSystemAudioDetail: String {
-        AppText.localized(
-            english: "Not used for Mac Audio. Switch the audio input to Microphone to choose a device.",
-            korean: "PC 소리에서는 마이크 장치를 사용하지 않습니다. 장치를 선택하려면 오디오 입력을 마이크로 바꾸세요.",
-            japanese: "Mac音声ではマイクデバイスを使用しません。デバイスを選ぶには入力をマイクに切り替えてください。",
-            chineseSimplified: "Mac 音频不使用麦克风设备。要选择设备，请将音频输入切换为麦克风。"
         )
     }
     static var outputModeDetail: String {

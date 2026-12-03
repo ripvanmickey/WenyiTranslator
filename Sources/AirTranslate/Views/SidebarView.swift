@@ -265,15 +265,32 @@ struct StageHeaderView: View {
     }
 }
 
-enum MainInputSelection: String, CaseIterable, Identifiable {
-    case systemAudio, microphone, media
-    var id: String { rawValue }
+enum MainInputSelection: Hashable, Identifiable {
+    case audio(AudioInputSource)
+    case media
+
+    static var selectableCases: [Self] {
+        AudioInputSource.allCases.map(Self.audio) + [.media]
+    }
+
+    var id: Self { self }
     var title: String {
         switch self {
-        case .systemAudio: AudioInputSource.systemAudio.title
-        case .microphone: AudioInputSource.microphone.title
+        case .audio(let source): source.title
         case .media: AppText.ui("媒体", "Media", "メディア")
         }
+    }
+
+    var accessibilityTitle: String {
+        if self == .audio(.musicApp) {
+            return AppText.localized(
+                english: "Music app audio only",
+                korean: "음악 앱 소리만",
+                japanese: "ミュージックアプリの音声のみ",
+                chineseSimplified: "仅监听音乐 App"
+            )
+        }
+        return title
     }
 }
 
@@ -421,15 +438,15 @@ struct ConsoleBarView: View {
     }
 
     private var audioSourceControl: some View {
-        Picker(AppText.audioInputSource, selection: mainInputSelection) {
-            ForEach(MainInputSelection.allCases) { source in
-                Text(source.title).tag(source)
-            }
+        ViewThatFits(in: .horizontal) {
+            audioSourcePicker
+                .pickerStyle(.segmented)
+                .frame(width: ConsoleLayoutMetrics.current.inputWidth)
+            audioSourcePicker
+                .pickerStyle(.menu)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .pickerStyle(.segmented)
         .controlSize(.large)
-        .labelsHidden()
-        .frame(width: ConsoleLayoutMetrics.current.inputWidth)
         .opacity(isConfigurationAvailable ? 1 : 0.65)
         .allowsHitTesting(isConfigurationAvailable)
         .accessibilityRespondsToUserInteraction(isConfigurationAvailable)
@@ -445,6 +462,17 @@ struct ConsoleBarView: View {
                 .accessibilityIdentifier("lockedMainInputSelection")
             }
         }
+    }
+
+    private var audioSourcePicker: some View {
+        Picker(AppText.audioInputSource, selection: mainInputSelection) {
+            ForEach(MainInputSelection.selectableCases) { source in
+                Text(source.title)
+                    .accessibilityLabel(source.accessibilityTitle)
+                    .tag(source)
+            }
+        }
+        .labelsHidden()
     }
 
     @ViewBuilder
@@ -529,15 +557,15 @@ struct ConsoleBarView: View {
 
     private var mainInputSelection: Binding<MainInputSelection> {
         Binding {
-            isMediaInputSelected ? .media : session.audioInputSource == .microphone ? .microphone : .systemAudio
+            isMediaInputSelected ? .media : .audio(session.audioInputSource)
         } set: { selection in
             guard isConfigurationAvailable else {
                 showsInputLockedAlert = true
                 return
             }
             isMediaInputSelected = selection == .media
-            if selection != .media {
-                session.audioInputSource = selection == .microphone ? .microphone : .systemAudio
+            if case .audio(let source) = selection {
+                session.audioInputSource = source
             }
         }
     }
