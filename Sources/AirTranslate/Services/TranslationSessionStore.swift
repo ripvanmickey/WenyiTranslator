@@ -141,6 +141,7 @@ private enum SettingsKey {
     static let savedTranscriptContentMode = "savedTranscriptContentMode"
     static let sessionDurationMode = "sessionDurationMode"
     static let audioOnlySystemCapture = "audioOnlySystemCapture"
+    static let skipsMusicWhileListening = "skipsMusicWhileListening"
     static let localRecognitionEngine = "localRecognitionEngine"
     static let audioInputSource = "audioInputSource"
     static let selectedMicrophoneInputDeviceID = "selectedMicrophoneInputDeviceID"
@@ -219,6 +220,7 @@ struct StartConfiguration: Equatable {
     let speechActivity: SpeechActivitySettings
     let nemotronRuntimeFolder: String
     let audioOnlySystemCapture: Bool
+    let skipsMusicWhileListening: Bool
     let audioInputSource: AudioInputSource
     let microphoneDeviceUniqueID: String?
     let sourceLanguage: LanguageOption
@@ -251,6 +253,7 @@ struct StartConfiguration: Equatable {
         speechActivity: SpeechActivitySettings = .balanced,
         nemotronRuntimeFolder: String = "",
         audioOnlySystemCapture: Bool = false,
+        skipsMusicWhileListening: Bool = false,
         microphoneDeviceUniqueID: String?,
         sourceLanguage: LanguageOption,
         targetLanguage: LanguageOption,
@@ -280,6 +283,7 @@ struct StartConfiguration: Equatable {
         self.speechActivity = speechActivity
         self.nemotronRuntimeFolder = nemotronRuntimeFolder
         self.audioOnlySystemCapture = audioOnlySystemCapture
+        self.skipsMusicWhileListening = skipsMusicWhileListening
         self.audioInputSource = audioInputSource
         self.microphoneDeviceUniqueID = microphoneDeviceUniqueID
         self.sourceLanguage = sourceLanguage
@@ -450,6 +454,20 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
         let grokTranscriber: GrokRealtimeTranscriber
         let nariTranscriber: NariRealtimeTranscriber
         let qwenTranslator: QwenRealtimeTranslationService
+        let musicFilter: LiveMusicFilter?
+        var isMusicFilterPaused = false
+
+        func deliver(_ sampleBuffer: CMSampleBuffer) {
+            managedSpeechTranscriber?.append(sampleBuffer)
+            transcriber.append(sampleBuffer)
+            openAITranscriber.append(sampleBuffer)
+            geminiLiveTranslator.append(sampleBuffer)
+            metaVoiceTranscriber.append(sampleBuffer)
+            azureMAITranscriber.append(sampleBuffer)
+            grokTranscriber.append(sampleBuffer)
+            nariTranscriber.append(sampleBuffer)
+            qwenTranslator.append(sampleBuffer)
+        }
     }
 
     private let lock = NSLock()
@@ -465,7 +483,8 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
         azureMAITranscriber: AzureMAITranscriber,
         grokTranscriber: GrokRealtimeTranscriber,
         nariTranscriber: NariRealtimeTranscriber,
-        qwenTranslator: QwenRealtimeTranslationService
+        qwenTranslator: QwenRealtimeTranslationService,
+        skipsMusicWhileListening: Bool
     ) {
         lock.lock()
         pipeline = Pipeline(
@@ -478,33 +497,42 @@ private final class AudioSamplePipelineRegistry: @unchecked Sendable {
             metaVoiceTranscriber: metaVoiceTranscriber,
             grokTranscriber: grokTranscriber,
             nariTranscriber: nariTranscriber,
-            qwenTranslator: qwenTranslator
+            qwenTranslator: qwenTranslator,
+            musicFilter: skipsMusicWhileListening ? LiveMusicFilter() : nil
         )
         lock.unlock()
     }
 
-    func clear() {
-        lock.lock()
-        pipeline = nil
-        lock.unlock()
+    func clear(flushMusicFilter: Bool = false) {
+        lock.withLock {
+            if flushMusicFilter, let pipeline, let musicFilter = pipeline.musicFilter {
+                musicFilter.finish().forEach(pipeline.deliver)
+            }
+            pipeline = nil
+        }
+    }
+
+    func setMusicFilterPaused(_ isPaused: Bool) {
+        lock.withLock {
+            guard let pipeline, let musicFilter = pipeline.musicFilter,
+                  pipeline.isMusicFilterPaused != isPaused else { return }
+            self.pipeline?.isMusicFilterPaused = isPaused
+            if isPaused { musicFilter.finish().forEach(pipeline.deliver) }
+        }
     }
 
     func append(_ sampleBuffer: CMSampleBuffer, generation: UInt64) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let pipeline, pipeline.generation == generation else { return }
+        lock.withLock {
+            guard let pipeline, pipeline.generation == generation else { return }
 
-        // clear() waits for any in-flight append to finish before the MainActor
-        // stops or replaces these backends.
-        pipeline.managedSpeechTranscriber?.append(sampleBuffer)
-        pipeline.transcriber.append(sampleBuffer)
-        pipeline.openAITranscriber.append(sampleBuffer)
-        pipeline.geminiLiveTranslator.append(sampleBuffer)
-        pipeline.metaVoiceTranscriber.append(sampleBuffer)
-        pipeline.azureMAITranscriber.append(sampleBuffer)
-        pipeline.grokTranscriber.append(sampleBuffer)
-        pipeline.nariTranscriber.append(sampleBuffer)
-        pipeline.qwenTranslator.append(sampleBuffer)
+            // clear() waits for an in-flight delivery before the MainActor replaces the backends.
+            if let musicFilter = pipeline.musicFilter {
+                guard !pipeline.isMusicFilterPaused else { return }
+                musicFilter.append(sampleBuffer).forEach(pipeline.deliver)
+            } else {
+                pipeline.deliver(sampleBuffer)
+            }
+        }
     }
 }
 
@@ -1256,6 +1284,9 @@ final class TranslationSessionStore {
     var audioOnlySystemCapture = false {
         didSet { persistSelectedSettings() }
     }
+    var skipsMusicWhileListening = false {
+        didSet { persistSelectedSettings() }
+    }
     var audioInputSource = AudioInputSource.systemAudio {
         didSet { persistSelectedSettings() }
     }
@@ -1840,7 +1871,8 @@ final class TranslationSessionStore {
                     azureMAITranscriber: azureMAITranscriber,
                     grokTranscriber: grokTranscriber,
                     nariTranscriber: nariTranscriber,
-                    qwenTranslator: qwenTranslator
+                    qwenTranslator: qwenTranslator,
+                    skipsMusicWhileListening: configuration.skipsMusicWhileListening
                 )
 
                 statusMessage = AppText.startingCapture(for: configuration.audioInputSource)
@@ -1900,6 +1932,7 @@ final class TranslationSessionStore {
 
     func stop() {
         guard (isRunning || isStarting), !isFinishingLocalTranslation, !isFinishingOpenAITranscription else { return }
+        audioSamplePipelineRegistry.setMusicFilterPaused(true)
         if isUsingGPTTranscriptionMode, isRunning {
             statusMessage = AppText.finishingCapture
             audioSamplePipelineRegistry.clear()
@@ -2185,6 +2218,7 @@ final class TranslationSessionStore {
             speechActivity: speechActivity,
             nemotronRuntimeFolder: nemotronRuntimeFolder,
             audioOnlySystemCapture: audioOnlySystemCapture,
+            skipsMusicWhileListening: skipsMusicWhileListening,
             microphoneDeviceUniqueID: selectedMicrophoneDevice.uniqueID,
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
@@ -2269,6 +2303,7 @@ final class TranslationSessionStore {
             return
         }
 
+        audioSamplePipelineRegistry.setMusicFilterPaused(true)
         finishPipeline(statusOverride: nil)
     }
 
@@ -4391,6 +4426,7 @@ final class TranslationSessionStore {
     }
 
     private func setCaptionersPaused(_ isPaused: Bool) {
+        if isPaused { audioSamplePipelineRegistry.setMusicFilterPaused(true) }
         managedSpeechTranscriber.setPaused(isPaused)
         transcriber.setPaused(isPaused)
         openAITranscriber.setPaused(isPaused)
@@ -4400,6 +4436,7 @@ final class TranslationSessionStore {
         grokTranscriber.setPaused(isPaused)
         nariTranscriber.setPaused(isPaused)
         qwenTranslator.setPaused(isPaused)
+        if !isPaused { audioSamplePipelineRegistry.setMusicFilterPaused(false) }
     }
 
     private func configureNariCallbacks(service: NariRealtimeTranscriber, generation: UInt64) {
@@ -4419,7 +4456,7 @@ final class TranslationSessionStore {
     }
 
     private func pauseNariCapture() {
-        audioSamplePipelineRegistry.clear()
+        audioSamplePipelineRegistry.clear(flushMusicFilter: true)
         nariTranscriber.setPaused(true)
         isPaused = true
         stopSpeaking()
@@ -4468,7 +4505,8 @@ final class TranslationSessionStore {
                     metaVoiceTranscriber: metaVoiceTranscriber, azureMAITranscriber: azureMAITranscriber,
                     grokTranscriber: grokTranscriber,
                     nariTranscriber: service,
-                    qwenTranslator: qwenTranslator
+                    qwenTranslator: qwenTranslator,
+                    skipsMusicWhileListening: configuration.skipsMusicWhileListening
                 )
                 isReconnectingNariSTT = false
                 isPaused = false
@@ -4490,7 +4528,7 @@ final class TranslationSessionStore {
         }
         isFinishingNariSTT = true
         statusMessage = NariCopy.finishing
-        audioSamplePipelineRegistry.clear()
+        audioSamplePipelineRegistry.clear(flushMusicFilter: true)
         nariTranscriber.setPaused(true)
         let previousTransition = nariTransitionTask
         let service = nariTranscriber
@@ -4620,7 +4658,7 @@ final class TranslationSessionStore {
     }
 
     private func pauseQwenCapture() {
-        audioSamplePipelineRegistry.clear()
+        audioSamplePipelineRegistry.clear(flushMusicFilter: true)
         qwenTranslator.setPaused(true)
         isPaused = true
         stopSpeaking()
@@ -4671,7 +4709,8 @@ final class TranslationSessionStore {
                     metaVoiceTranscriber: metaVoiceTranscriber, azureMAITranscriber: azureMAITranscriber,
                     grokTranscriber: grokTranscriber,
                     nariTranscriber: nariTranscriber,
-                    qwenTranslator: service
+                    qwenTranslator: service,
+                    skipsMusicWhileListening: configuration.skipsMusicWhileListening
                 )
                 isReconnectingQwenTranslation = false
                 isPaused = false
@@ -4693,7 +4732,7 @@ final class TranslationSessionStore {
         }
         isFinishingQwenTranslation = true
         statusMessage = QwenCopy.finishing
-        audioSamplePipelineRegistry.clear()
+        audioSamplePipelineRegistry.clear(flushMusicFilter: true)
         qwenTranslator.setPaused(true)
         let previousTransition = qwenTransitionTask
         let service = qwenTranslator
@@ -4725,7 +4764,7 @@ final class TranslationSessionStore {
     }
 
     private func pauseGrokCapture() {
-        audioSamplePipelineRegistry.clear()
+        audioSamplePipelineRegistry.clear(flushMusicFilter: true)
         grokTranscriber.setPaused(true)
         isPaused = true
         stopSpeaking()
@@ -4774,7 +4813,8 @@ final class TranslationSessionStore {
                     metaVoiceTranscriber: metaVoiceTranscriber, azureMAITranscriber: azureMAITranscriber,
                     grokTranscriber: service,
                     nariTranscriber: nariTranscriber,
-                    qwenTranslator: qwenTranslator
+                    qwenTranslator: qwenTranslator,
+                    skipsMusicWhileListening: configuration.skipsMusicWhileListening
                 )
                 isReconnectingGrokSTT = false
                 isPaused = false
@@ -4796,7 +4836,7 @@ final class TranslationSessionStore {
         }
         isFinishingGrokSTT = true
         statusMessage = GrokCopy.finishing
-        audioSamplePipelineRegistry.clear()
+        audioSamplePipelineRegistry.clear(flushMusicFilter: true)
         grokTranscriber.setPaused(true)
         let previousTransition = grokTransitionTask
         let service = grokTranscriber
@@ -5222,6 +5262,7 @@ final class TranslationSessionStore {
             nemotronRuntimeFolder = folder
         }
         audioOnlySystemCapture = defaults.bool(forKey: SettingsKey.audioOnlySystemCapture)
+        skipsMusicWhileListening = defaults.bool(forKey: SettingsKey.skipsMusicWhileListening)
         if let audioInputSourceID = defaults.string(forKey: SettingsKey.audioInputSource),
            let source = AudioInputSource(rawValue: audioInputSourceID) {
             audioInputSource = source
@@ -5416,6 +5457,7 @@ final class TranslationSessionStore {
         defaults.set(contextualCaptionCorrectionEnabled, forKey: "contextualCaptionCorrectionEnabled")
         defaults.set(nemotronRuntimeFolder, forKey: "nemotronRuntimeFolder")
         defaults.set(audioOnlySystemCapture, forKey: SettingsKey.audioOnlySystemCapture)
+        defaults.set(skipsMusicWhileListening, forKey: SettingsKey.skipsMusicWhileListening)
         defaults.set(audioInputSource.id, forKey: SettingsKey.audioInputSource)
         defaults.set(selectedMicrophoneInputDeviceID, forKey: SettingsKey.selectedMicrophoneInputDeviceID)
         defaults.set(isAppleSourceAutoDetectionEnabled, forKey: SettingsKey.isAppleSourceAutoDetectionEnabled)

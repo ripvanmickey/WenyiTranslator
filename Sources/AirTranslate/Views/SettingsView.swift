@@ -440,6 +440,20 @@ struct SettingsView: View {
             }
 
             SettingsControlRow(
+                title: SettingsCopy.skipMusicWhileListening,
+                detail: SettingsCopy.skipMusicWhileListeningDetail,
+                systemImage: "music.note",
+                controlBelowLabel: true
+            ) {
+                Toggle(SettingsCopy.skipMusicWhileListening, isOn: lockedSessionConfigurationBinding($session.skipsMusicWhileListening))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(AirTranslateDesign.Palette.accent)
+                    .disabled(isSessionConfigurationLocked)
+                    .accessibilityLabel(SettingsCopy.skipMusicWhileListening)
+            }
+
+            SettingsControlRow(
                 title: AppText.ui("纯音频采集（实验）", "Audio-Only Capture (Experimental)", "音声のみの収録（実験的）"),
                 detail: PlatformSupport.supportsAudioTap ? AppText.ui("开启后仅采集 Mac 系统声音，不启动屏幕捕获。首次使用需允许系统音频录制；不保证受保护的视频可用。失败时不会自动切回屏幕捕获。停止采集后可更改。", "Capture only Mac system audio. Allow system audio recording on first use. Protected video may be unavailable, and failures do not fall back to screen capture. Stop capture to change this setting.", "Mac のシステム音声のみを収録します。初回はシステム音声の収録を許可してください。保護された動画は利用できない場合があり、失敗時に画面収録へは切り替わりません。変更するには収録を停止してください。") : AppText.ui("纯音频采集需要 macOS 14.2或以上。当前可用麦克风或屏幕捕获兼容方式；兼容方式可能影响受保护视频的播放。", "Audio-only capture requires macOS 14.2 or later. Microphone and screen capture remain available. Screen capture may affect protected playback.", "音声のみの収録には macOS 14.2 以降が必要です。マイクまたは画面収録を利用できます。画面収録は保護された動画の再生に影響する場合があります。"),
                 systemImage: "waveform",
@@ -1502,6 +1516,22 @@ enum SettingsCopy {
             english: "Mac audio captures system playback. Microphone captures the selected input device.",
             korean: "PC 소리는 시스템 재생음을, 마이크는 선택한 입력 장치를 캡처합니다.",
             japanese: "「Mac の音声」はシステムの再生音を、「マイク」は選択した入力デバイスの音声を収録します。", chineseSimplified: "Mac 音频采集系统播放的声音，麦克风采集所选输入设备的声音。"
+        )
+    }
+    static var skipMusicWhileListening: String {
+        AppText.localized(
+            english: "Skip Music and Singing",
+            korean: "음악과 노래 건너뛰기",
+            japanese: "音楽と歌声をスキップ",
+            chineseSimplified: "跳过音乐和歌唱"
+        )
+    }
+    static var skipMusicWhileListeningDetail: String {
+        AppText.localized(
+            english: "For Mac Audio and Microphone, skip captions when there is only music or singing. Keep speech, including speech over background music. Captions may appear slightly later. Stop listening to change this setting.",
+            korean: "PC 소리와 마이크 입력에서 음악이나 노래만 들리는 구간의 자막을 건너뜁니다. 배경 음악 위에 말소리가 들리면 자막을 계속 표시합니다. 자막 표시가 조금 늦어질 수 있습니다. 듣기를 중지한 후 변경할 수 있습니다.",
+            japanese: "「Mac の音声」と「マイク」で、音楽や歌声だけの区間の字幕をスキップします。BGM に重なる話し声は引き続き字幕にします。表示が少し遅れることがあります。変更するには聞き取りを停止してください。",
+            chineseSimplified: "适用于 Mac 音频和麦克风监听。只有音乐或歌唱时跳过字幕。背景音乐中有人讲话时仍会出字幕。开启后字幕可能稍晚显示，停止监听后可更改。"
         )
     }
     static var microphoneDeviceDetail: String {
